@@ -29,6 +29,7 @@ enum {
     MAX_INSPECT_RANGES = 16,
     MAX_INSPECT_TOTAL = 16384,
     MAX_INPUT_EVENTS = 1024,
+    MAX_PC_SEQUENCE = 32,
     MAX_TIMEOUT_MS = 3600000,
     CYCLE_SLICE = 256,
     MAC_CLOCK_HZ = 7833600,
@@ -132,6 +133,8 @@ struct request {
     bool stop_at_pc;
     uint32_t target_pc;
     uint32_t target_pc_visits;
+    uint32_t pc_sequence[MAX_PC_SEQUENCE];
+    size_t pc_sequence_length;
     struct inspection ram_step_range;
     uint32_t ram_step_target;
     bool pc_after_set;
@@ -180,10 +183,17 @@ struct pc_visits {
     uint64_t first_cycle, last_cycle;
 };
 
+struct pc_sequence {
+    uint32_t addresses[MAX_PC_SEQUENCE];
+    uint64_t cycles[MAX_PC_SEQUENCE];
+    size_t length, count;
+};
+
 struct machine {
     mac128k *mac;
     pc286 *pc;
     struct pc_visits visits;
+    struct pc_sequence sequence;
     uint8_t rom_sha256[32];
 };
 
@@ -320,6 +330,21 @@ static bool parse_fields(const wchar_t *text, uint32_t *fields, size_t count)
         }
     }
     return *text == '\0';
+}
+
+static bool parse_pc_sequence(const wchar_t *text, struct request *request)
+{
+    for (;;) {
+        uint32_t address;
+        if (request->pc_sequence_length == MAX_PC_SEQUENCE ||
+            !parse_number(&text, &address) || address > 0xffffff)
+            return false;
+        request->pc_sequence[request->pc_sequence_length++] = address;
+        if (*text == '\0')
+            return true;
+        if (*text++ != ':')
+            return false;
+    }
 }
 
 /* 1=handled, 0=not a series option, -1=invalid. */
@@ -714,6 +739,9 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
             if (!parse_fields(value, fields, 1) || !fields[0])
                 return "until-pc-visits requires a positive count";
             request->target_pc_visits = fields[0];
+        } else if (wcscmp(option, L"--until-pc-sequence") == 0 && !request->pc_sequence_length) {
+            if (!parse_pc_sequence(value, request))
+                return "until-pc-sequence requires 1 to 32 colon-separated 24-bit addresses";
         } else if (wcscmp(option, L"--until-pc-after") == 0 && !request->pc_after_set) {
             if (!parse_fields(value, fields, 1)) {
                 return "until-pc-after requires a guest cycle";
@@ -743,8 +771,9 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
         request->cycle_limit == 0 || request->timeout_ms == 0) {
         return "machine, cycles, and timeout-ms are required";
     }
-    if (request->pc_after_set && (!request->stop_at_pc || request->pc_after_cycle > request->cycle_limit)) {
-        return "until-pc-after requires until-pc and a cycle no greater than cycles";
+    if (request->pc_after_set && ((!request->stop_at_pc && !request->pc_sequence_length) ||
+                                  request->pc_after_cycle > request->cycle_limit)) {
+        return "until-pc-after requires until-pc or until-pc-sequence and a cycle no greater than cycles";
     }
     if (request->target_pc_visits && !request->stop_at_pc)
         return "until-pc-visits requires until-pc";
@@ -790,7 +819,8 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
     if (!request->video_limit_set) request->video_limit = 300;
     if (request->ram_step_target && request->machine != MACHINE_MAC128K)
         return "until-mac-ram-steps requires mac128k";
-    if ((request->until.width != 0) + request->stop_at_pc + request->stop_at_post + (request->ram_step_target != 0) > 1) {
+    if ((request->until.width != 0) + request->stop_at_pc + request->stop_at_post +
+        (request->ram_step_target != 0) + (request->pc_sequence_length != 0) > 1) {
         return "choose one stop condition";
     }
     if (request->input_event_count != 0 &&
@@ -1374,7 +1404,7 @@ static void print_result(const char *status, enum machine_kind machine,
                          const mac128k_cpu_state *cpu, const mac128k_floppy_state *floppy,
                          const mac128k_floppy_checksum_fault *floppy_fault,
                          const mac128k_floppy_write_state *floppy_write, const mac128k_ram_steps *ram_steps,
-                         const struct pc_visits *visits)
+                         const struct pc_visits *visits, const struct pc_sequence *sequence)
 {
     printf("{\"status\":\"%s\",\"cycles\":%" PRIu64 ",\"pc\":%" PRIu32,
            status, state.cycles, state.pc);
@@ -1382,6 +1412,15 @@ static void print_result(const char *status, enum machine_kind machine,
         printf(",\"pc_visits\":{\"address\":%u,\"target\":%u,\"count\":%u,"
                "\"first_cycle\":%" PRIu64 ",\"last_cycle\":%" PRIu64 "}",
                visits->address, visits->target, visits->count, visits->first_cycle, visits->last_cycle);
+    }
+    if (sequence && sequence->length) {
+        printf(",\"pc_sequence\":{\"addresses\":[");
+        for (size_t i = 0; i < sequence->length; ++i)
+            printf("%s%u", i ? "," : "", sequence->addresses[i]);
+        printf("],\"count\":%zu,\"cycles\":[", sequence->count);
+        for (size_t i = 0; i < sequence->count; ++i)
+            printf("%s%" PRIu64, i ? "," : "", sequence->cycles[i]);
+        printf("]}");
     }
     if (machine == MACHINE_MAC128K) {
         printf(",\"machine\":\"mac128k\",\"vbl\":%" PRIu64, state.vbl);
@@ -1553,7 +1592,7 @@ static void print_result(const char *status, enum machine_kind machine,
 static int request_error(const char *error)
 {
     print_result("error", MACHINE_UNSET, (struct machine_state){0}, error, NULL,
-                 NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+                 NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     return 2;
 }
 
@@ -1727,19 +1766,36 @@ static bool reached_pc(const struct request *request, struct pc_visits *visits,
     return visits->count == visits->target;
 }
 
+static bool reached_pc_sequence(const struct request *request, struct pc_sequence *sequence,
+                                const struct machine_state *state)
+{
+    if (!sequence->length || state->halted || state->cycles < request->pc_after_cycle ||
+        state->pc != sequence->addresses[sequence->count])
+        return false;
+    /* One expected address per distinct CPU boundary, including adjacent
+       repeated addresses. Live polling cannot consume the same boundary twice. */
+    if (!sequence->count || sequence->cycles[sequence->count - 1] != state->cycles)
+        sequence->cycles[sequence->count++] = state->cycles;
+    return sequence->count == sequence->length;
+}
+
 static struct run_result run_machine(struct machine *machine, const struct request *request,
                                      struct mouse_session *mouse, HANDLE cancel_event, video_capture *video,
                                      struct frame_series *series)
 {
     machine->visits.address = request->target_pc;
     machine->visits.target = request->target_pc_visits;
+    machine->sequence.length = request->pc_sequence_length;
+    memcpy(machine->sequence.addresses, request->pc_sequence,
+           request->pc_sequence_length * sizeof request->pc_sequence[0]);
     LARGE_INTEGER frequency, start;
     if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&start)) {
         return (struct run_result){"error", "cannot start monotonic timer", 2};
     }
     const double timeout_ticks = (double)frequency.QuadPart * request->timeout_ms / 1000.0;
     const LONGLONG pump_interval = frequency.QuadPart * LIVE_PUMP_INTERVAL_MS / 1000;
-    const bool step_each_instruction = request->until.width != 0 || request->stop_at_pc || request->stop_at_post;
+    const bool step_each_instruction = request->until.width != 0 || request->stop_at_pc ||
+                                       request->stop_at_post || request->pc_sequence_length != 0;
     const mac128k_ram_steps *ram_steps = mac128k_get_ram_steps(machine->mac);
     const bool use_predicate = step_each_instruction || ram_steps;
     uint64_t cycle_limit = request->cycle_limit;
@@ -1806,6 +1862,7 @@ static struct run_result run_machine(struct machine *machine, const struct reque
         }
         if ((ram_steps && ram_steps->returned == ram_steps->target) ||
             reached_pc(request, &machine->visits, &state) ||
+            reached_pc_sequence(request, &machine->sequence, &state) ||
             (request->stop_at_post && state.post_written && state.post == request->target_post) ||
             matches(machine, request->until)) {
             return (struct run_result){"condition_met", NULL, 0};
@@ -2524,6 +2581,7 @@ int wmain(int argc, wchar_t **argv)
              "  --boot-drive hard-disk|floppy selects the pc286 built-in firmware boot device.\n"
              "  --floppy-out NEW_PATH enables private floppy writes and snapshots only a successful run.\n"
              "Stop: --until ADDRESS:WIDTH:VALUE --until-pc ADDRESS [--until-pc-after CYCLE] [--until-pc-visits N] --until-post BYTE --cancel-event NAME\n"
+             "      --until-pc-sequence ADDRESS[:ADDRESS...] [--until-pc-after CYCLE] (1-32 addresses; Mac/286)\n"
              "  --until-mac-ram-steps START:LENGTH:COUNT stops after CPU steps beginning in the low RAM range.\n"
              "Output: --inspect ADDRESS:LENGTH (repeatable) --frame PATH (Mac PBM, PC PPM), JSON on stdout\n"
              "  --mac-cpu-state 1 adds stopped Mac D0-D7/A0-A7/PC/SR values (A7 is the active stack).\n"
@@ -2774,7 +2832,7 @@ int wmain(int argc, wchar_t **argv)
                  &mouse, video, &request.series,request.keyboard_witness_path?&keyboard:NULL,
                  request.display_witness_path?&display:NULL,request.keyboard_fault_set?&keyboard_fault:NULL,
                  cpu_observed?&cpu:NULL,floppy_observed?&floppy:NULL,floppy_fault_observed?&floppy_fault:NULL,
-                 floppy_write_observed?&floppy_write:NULL, mac128k_get_ram_steps(machine.mac), &machine.visits);
+                 floppy_write_observed?&floppy_write:NULL, mac128k_get_ram_steps(machine.mac), &machine.visits, &machine.sequence);
     free(request.series.data);
     close_mouse_session(&mouse);
     destroy_machine(&machine);

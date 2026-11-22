@@ -229,6 +229,13 @@ Add `--until-pc-visits N` to count repeated entries to the installed
 286 dispatcher or a known Macintosh trap entry in a single cold run.
 An unreachable count still returns the observed total, including zero.
 
+Use `--until-pc-sequence ENTRY:CONTINUATION:ENTRY:CONTINUATION` to observe
+several known PCs in order during the same Mac/286 run. It reports each matched
+cycle and retains a partial prefix on failure. This is a sole stop predicate,
+optionally filtered by `--until-pc-after`; intermediate observations contain
+addresses and cycles only. See [ordered PC observations](pc-stop-cycle.md#observe-pcs-in-order)
+for bounds, terminal-state exclusions and a ROM service example.
+
 For disk entry, use `--until-mac-ram-steps START:LENGTH:COUNT` to stop just
 after modeled CPU steps from the specified low-RAM range. Omit `--inspect`
 and trace options when collecting only the numeric PC and step counts.

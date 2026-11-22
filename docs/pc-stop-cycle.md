@@ -8,7 +8,8 @@ run still resets the guest; use identical images and input schedules when
 comparing two boundaries. NES does not accept this new option.
 
 CYCLE is an unsigned integer, including zero, no greater than `--cycles`.
-The option requires `--until-pc` and cannot repeat, including repeated zero.
+The option requires `--until-pc` (or the ordered sequence below) and cannot
+repeat, including repeated zero.
 The default is zero, retaining the existing stop behavior. Normal cancellation,
 fault, timeout, halt, replay and cycle limits remain. An unreached PC returns
 the existing unsuccessful predicate result. At a matching cycle-limit boundary,
@@ -38,6 +39,65 @@ instruction there completed. Only the address and cycle clock are sampled.
 
 For example, an installed 286 workload can stop on its third entry to a native
 dispatcher by passing `--until-pc $DispatcherPC --until-pc-visits 3`.
+
+## Observe PCs in order
+
+`--until-pc-sequence A:B:C` observes one ordered sequence within a single
+Mac128K or PC286 run. Supply 1–32 colon-separated unsigned 24-bit addresses
+(decimal or `0x` hexadecimal). The next expected address matches the first
+eligible CPU boundary at that PC; unrelated boundaries are ignored without
+resetting earlier progress. At most one sequence entry matches each distinct
+modeled cycle, so adjacent repeated addresses require later visits. A reset
+boundary may count. Terminal faults and 286 HLT do not add a match. Addresses
+use the selected profile's normal `pc` value; this does not normalize aliases.
+
+For example, after determining the addresses in your own ROM, require two
+service entries and their caller continuations in one run:
+
+```powershell
+$sequence = ('0x{0:x}:0x{1:x}:0x{0:x}:0x{1:x}' -f $ServicePC, $ContinuationPC)
+& $exe --machine mac128k --rom $rom --floppy $disk --cycles 4000000 --timeout-ms 5000 --until-pc-sequence $sequence
+```
+
+This is the sole stop predicate: do not combine it with `--until`, `--until-pc`,
+`--until-pc-visits`, `--until-post` or `--until-mac-ram-steps`. Optional
+`--until-pc-after CYCLE` ignores all earlier boundaries, inclusively enabling
+matching at CYCLE and later. Its existing unsigned32/budget bound applies.
+The list option cannot repeat. NES does not accept it.
+
+The optional JSON `pc_sequence` object has `addresses` (the whole request),
+`count` (matched prefix length), and `cycles` (one absolute modeled cycle per
+matched entry). Unmatched entries have no cycle value. Successful completion
+reports `condition_met`, stops before executing the last matching address,
+and retains normal final-state output. A halt, fault, cancellation, timeout or
+cycle limit retains the matched prefix and the usual unsuccessful exit code.
+Condition-before-cycle-budget ordering remains unchanged. No guest bytes or
+register snapshots are collected at intermediate points; `--mac-cpu-state 1`
+still describes only the final stopped state.
+
+This checks ordering of PC observations, not instruction retirement, exact
+call/return pairing, absence of intervening calls, or physical execution.
+Repeated stopped-CPU dispatch boundaries with advancing modeled cycles can
+count. It neither resumes another process nor substitutes for assessing the
+guest's result. Original Mac call/return and 286 CALL/RET fixtures in
+`tests/test_pc_sequence.py` cover repeated addresses, reset, ordering, inclusive
+thresholds, partial progress, budget equality and terminal HLT exclusion.
+
+The 2026-11-22 active-profile twins in
+`C:/Repos/.task-temp/boothush-pc-sequence-20261122-a` are byte-identical,
+SHA-256 `20c4e0e49372554e43c1409704ff51b54aca7f285cb93685dc5bb6c808905569`.
+`report.json` records before/after build inputs and commands (report SHA-256
+`da7ac465c39e43af2dcd619366589921f8c65461f04119707fb3f63be25e0366`).
+These rebuild the active profiles while retaining the pinned x64 media archive;
+the unrelated pre-existing CMake/x64 working changes were preserved. This is
+not a source-complete distribution build or physical/proprietary-media test.
+`tests.log` records 66 cases: 62 passed, two unsupplied optional fixtures and
+two explicitly disabled long-run cases skipped. Test inputs are hashed before
+and after in that directory. Reproduce from `tests` with `BOOTHUSH_EXE` set:
+
+```powershell
+python -B -m unittest -v test_pc_sequence test_run_controls test_mac_cpu_state test_pc286 test_boot test_long_cycles test_mac_ram_alias
+```
 
 ## Verification, 2026-11-16
 
