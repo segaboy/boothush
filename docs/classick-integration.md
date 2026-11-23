@@ -8,6 +8,13 @@ ClasSICK is BootHush's immediate integration priority. BootHush's broader goal i
 
 BootHush is a Windows command-line test runner. The local checkout contains the current interface and tests. The usual built executable on this machine is `C:\Repos\boothush\out\windows\boothush.exe`. A checkout and an executable are separate artifacts. Check the source revision with `git -C C:\Repos\boothush rev-parse HEAD`, inspect the executable with `--help` and `--version`, and use `Get-FileHash` to identify its bytes. Rebuild it from the checkout when the source or build provenance is uncertain. Build instructions and the complete command reference are in the [README](../README.md).
 
+For a Macintosh ROM with shared exception handlers, pass
+`--until-pc $handler --mac-exception-vector 1` to distinguish a delivered
+exception from a guest branch to that handler. `mac_exception.entry_vector`
+is numeric at the delivery boundary. Compare `count` across matched stops
+to detect earlier exceptions as well. The [exception observation reference](mac-cpu-state.md#exception-vector-at-a-stop)
+defines the fields and the treatment of incomplete handler fetches.
+
 To test an installed 286 runtime with a transport floppy attached, pass
 `--hard-disk INSTALLED.img --boot-drive hard-disk --floppy TRANSPORT.img`.
 The built-in firmware enters the fixed-disk boot sector with DL=80h even if

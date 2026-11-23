@@ -45,6 +45,16 @@ typedef struct {
 bool mac128k_watch_ram_steps(mac128k *machine, uint32_t address, uint32_t length, uint32_t target);
 const mac128k_ram_steps *mac128k_get_ram_steps(const mac128k *machine);
 
+/* Synchronous CPU exceptions whose handler prefetch completed. at_entry lasts
+   for the delivery boundary only. A zero count has no last vector. */
+typedef struct {
+    uint64_t count;
+    uint16_t last_vector;
+    bool at_entry;
+} mac128k_exception_state;
+void mac128k_enable_exception_observation(mac128k *machine);
+const mac128k_exception_state *mac128k_get_exception_state(const mac128k *machine);
+
 /* Side-effect-free IWM snapshot. Counters cover this machine's lifetime and
    count modeled device activity, not completed guest sector reads or boot. */
 typedef struct {

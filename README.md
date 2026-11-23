@@ -146,6 +146,11 @@ without stepping or reading the guest bus. A7 is the active stack pointer.
 The default result is unchanged. See [register observations](docs/mac-cpu-state.md)
 for the JSON layout, native call/interrupt checks and scope limits.
 
+Mac-only `--mac-exception-vector 1` adds a synchronous exception count, the
+last vector delivered, and the vector delivered at the stopped boundary.
+A direct jump to a shared exception handler leaves the boundary vector null.
+See [exception observations](docs/mac-cpu-state.md#exception-vector-at-a-stop).
+
 PC runs with scheduled scancodes also report `pc_keyboard_input` counts for
 scheduled, accepted, rejected and pending bytes. Acceptance is into the model,
 not evidence of guest consumption. See the [PC/AT guide](docs/pc-at.md) for

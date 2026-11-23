@@ -101,12 +101,15 @@ struct SccChannel {
 class Cpu final : public moira::Moira {
 public:
     explicit Cpu(mac128k &machine) : machine_(machine) {}
+    void step();
 
 private:
     mac128k &machine_;
+    bool accepting_irq_ = false;
 
     void sync(int cycles) override;
     void willInterrupt(moira::u8 level) override;
+    void didExecute(moira::M68kException, moira::u16 vector) override;
     moira::u8 read8(moira::u32 address) const override;
     moira::u16 read16(moira::u32 address) const override;
     moira::u32 read32(moira::u32 address) const override;
@@ -151,6 +154,8 @@ struct mac128k {
     uint32_t fault_address = 0;
     const char *fault_operation = nullptr;
     mac128k_ram_steps ram_steps{};
+    bool observe_exceptions = false;
+    mac128k_exception_state exceptions{};
     uint8_t irq_level = 0;
     std::unique_ptr<mac128k_mouse_witness_event[]> witness;
     uint64_t witness_first = 0;
@@ -664,8 +669,28 @@ void Cpu::sync(int cycles)
 
 void Cpu::willInterrupt(moira::u8 level)
 {
+    accepting_irq_ = true;
     if (machine_.witness && machine_.witness_detail)
         machine_.observe(MAC128K_WITNESS_IRQ_ACCEPT, static_cast<uint64_t>(getClock()), 0, 0, level);
+}
+
+void Cpu::didExecute(moira::M68kException, moira::u16 vector)
+{
+    if (machine_.observe_exceptions) {
+        ++machine_.exceptions.count;
+        machine_.exceptions.last_vector = vector;
+        // Moira executes the first handler instruction in this same step if
+        // the IRQ vector fetch itself raised a synchronous address error.
+        machine_.exceptions.at_entry = !accepting_irq_;
+        accepting_irq_ = false;
+    }
+}
+
+void Cpu::step()
+{
+    accepting_irq_ = false;
+    machine_.exceptions.at_entry = false;
+    execute();
 }
 
 moira::u8 Cpu::read8(moira::u32 address) const
@@ -768,6 +793,16 @@ const mac128k_ram_steps *mac128k_get_ram_steps(const mac128k *machine)
     return machine && machine->ram_steps.target ? &machine->ram_steps : nullptr;
 }
 
+void mac128k_enable_exception_observation(mac128k *machine)
+{
+    machine->observe_exceptions = true;
+}
+
+const mac128k_exception_state *mac128k_get_exception_state(const mac128k *machine)
+{
+    return machine && machine->observe_exceptions ? &machine->exceptions : nullptr;
+}
+
 void mac128k_run(mac128k *machine, uint32_t cycles)
 {
     auto &steps = machine->ram_steps;
@@ -790,7 +825,7 @@ void mac128k_run(mac128k *machine, uint32_t cycles)
                 machine->observe(MAC128K_WITNESS_CPU_STEP,
                     static_cast<uint64_t>(machine->cpu.getClock()), instruction, 0,
                     static_cast<uint8_t>((machine->cpu.getSR() >> 8) & 7));
-            machine->cpu.execute();
+            machine->cpu.step();
             if (machine->witness && machine->witness_detail) machine->observe_cpu_mask(instruction);
             if (machine->cpu.isHalted()) {
                 machine->fault(machine->cpu.getPC(), "halt");

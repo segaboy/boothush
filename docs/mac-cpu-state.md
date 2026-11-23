@@ -1,5 +1,55 @@
 # Stopped Macintosh CPU observations
 
+## Exception vector at a stop
+
+`--mac-exception-vector 1` adds a `mac_exception` object. For example, a
+generated ROM that executes one illegal instruction and stops at the first
+instruction of its handler reports:
+
+```json
+{"mac_exception":{"count":1,"last_vector":4,"entry_vector":4}}
+```
+
+`count` accumulates synchronous 68000 exceptions from reset. `last_vector`
+is null until the CPU has stacked the exception frame and fetched the handler.
+`entry_vector` gives the vector only at that delivery boundary. After the next
+CPU step it returns to null, including when a branch lands on the handler
+again. Reset, hardware IRQs and BootHush machine faults do not increment
+the count. An unmapped handler fetch leaves the delivery incomplete.
+The observer adds no guest register values, memory bytes or addresses.
+
+The runner samples at the existing stop boundaries. In the current CPU timing
+profile an odd data-word access can deliver vector 3 in zero modeled cycles.
+A cycle-based PC stop can pass over that entry, then see a self-branch at the
+same address. In that case the count increases and `last_vector` is 3 while
+`entry_vector` is null. An instruction-count stop on the faulting RAM code
+can sample the earlier boundary directly.
+
+Use the same ROM, read-only disk, inputs and executable when comparing counts
+at two stops. A larger count at the second stop establishes an intervening
+delivery. A numeric `entry_vector` identifies how execution reached that
+specific boundary. The option works with both `--until-pc` and
+`--until-pc-sequence` and has no stop condition of its own.
+
+On 2026-11-23 the two Windows active-profile builds produced SHA-256
+`03e611545c3ece7c98a66a6dd3a1014a93fde675f94a8f03523c6a2130bed6cb`.
+The build inputs and test log are in
+`C:/Repos/.task-temp/boothush-mac-exception-20261123-b/`.
+With `BOOTHUSH_EXE` set to that executable, the following command in
+`tests/` passed 45 tests and skipped two optional external-fixture cases.
+
+```powershell
+python -B -m unittest -v test_mac_exception_vector test_pc_sequence test_mac_cpu_state test_boot test_pc286
+```
+
+Generated ROMs exercise address error, illegal instruction and Line A at a
+shared handler, an ordinary jump after RTE, successive exceptions, an
+incomplete handler fetch, and VIA interrupts with valid and odd vectors.
+Each successful observation was also run with the option omitted and the
+rest of the JSON compared, including the cycle count and PC.
+
+## Register snapshot
+
 `--mac-cpu-state 1` adds one `cpu` object to the normal Mac JSON result:
 
 ```json
