@@ -162,6 +162,8 @@ struct request {
     bool mouse_witness_cpu;
     bool mac_cpu_state;
     bool mac_exception_vector;
+    bool mac_transfer_set;
+    uint32_t mac_transfer_from;
     bool mac_floppy_state;
     bool mac_floppy_bad_checksum_set;
     bool mac_floppy_bad_checksum_once;
@@ -615,6 +617,10 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
         } else if (wcscmp(option, L"--mouse-witness-detail") == 0 && !request->mouse_witness_detail) {
             if (wcscmp(value, L"1") != 0) return "mouse-witness-detail requires 1";
             request->mouse_witness_detail = true;
+        } else if (wcscmp(option, L"--mac-transfer-origin") == 0 && !request->mac_transfer_set) {
+            if (!parse_fields(value, fields, 1)) return "mac-transfer-origin requires a start cycle";
+            request->mac_transfer_set = true;
+            request->mac_transfer_from = fields[0];
         } else if (wcscmp(option, L"--mac-exception-vector") == 0 && !request->mac_exception_vector) {
             if (wcscmp(value, L"1") != 0) return "mac-exception-vector requires 1";
             request->mac_exception_vector = true;
@@ -786,6 +792,9 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
     if(request->mac_cpu_state && request->machine!=MACHINE_MAC128K) return "mac-cpu-state requires mac128k";
     if (request->mac_exception_vector && request->machine != MACHINE_MAC128K)
         return "mac-exception-vector requires mac128k";
+    if (request->mac_transfer_set && (request->machine != MACHINE_MAC128K ||
+        (!request->stop_at_pc && !request->pc_sequence_length) || request->mac_transfer_from > request->cycle_limit))
+        return "mac-transfer-origin requires a Macintosh PC stop and a start cycle no greater than cycles";
     if(request->mac_floppy_state && request->machine!=MACHINE_MAC128K) return "mac-floppy-state requires mac128k";
     if(request->floppy_out_path && !request->floppy_path) return "floppy-out requires a floppy";
     if (request->boot_drive != PC286_BOOT_AUTO && (request->machine != MACHINE_PC286 || request->rom_path))
@@ -1401,6 +1410,28 @@ static bool matches(const struct machine *machine, struct predicate until)
     return actual == until.value;
 }
 
+static void print_transfer(const mac128k_transfer_state *transfer, bool stopped_at_target)
+{
+    printf(",\"mac_transfer\":");
+    if (!stopped_at_target) {
+        printf("null");
+        return;
+    }
+    const uint64_t dropped = transfer->read_count > MAC128K_TRANSFER_READS ?
+        transfer->read_count - MAC128K_TRANSFER_READS : 0;
+    printf("{\"from_cycle\":%" PRIu64 ",\"steps\":%" PRIu64 ",\"kind\":",
+           transfer->from_cycle, transfer->steps);
+    if (transfer->kind) printf("\"%s\"", transfer->kind);
+    else printf("null");
+    printf(",\"reads\":[");
+    for (uint64_t i = dropped; i < transfer->read_count; ++i) {
+        const mac128k_transfer_read *read = &transfer->reads[i % MAC128K_TRANSFER_READS];
+        printf("%s{\"step\":%" PRIu64 ",\"address\":%" PRIu32 ",\"width\":%u}",
+               i == dropped ? "" : ",", read->step, read->address, (unsigned)read->width);
+    }
+    printf("],\"dropped\":%" PRIu64 "}", dropped);
+}
+
 static void print_result(const char *status, enum machine_kind machine,
                          struct machine_state state, const char *error,
                          const uint8_t *bytes, const struct inspection *inspect, size_t inspect_count,
@@ -1411,7 +1442,7 @@ static void print_result(const char *status, enum machine_kind machine,
                          const mac128k_floppy_checksum_fault *floppy_fault,
                          const mac128k_floppy_write_state *floppy_write, const mac128k_ram_steps *ram_steps,
                          const struct pc_visits *visits, const struct pc_sequence *sequence,
-                         const mac128k_exception_state *exceptions)
+                         const mac128k_exception_state *exceptions, const mac128k_transfer_state *transfer)
 {
     printf("{\"status\":\"%s\",\"cycles\":%" PRIu64 ",\"pc\":%" PRIu32,
            status, state.cycles, state.pc);
@@ -1431,6 +1462,7 @@ static void print_result(const char *status, enum machine_kind machine,
     }
     if (machine == MACHINE_MAC128K) {
         printf(",\"machine\":\"mac128k\",\"vbl\":%" PRIu64, state.vbl);
+        if (transfer) print_transfer(transfer, strcmp(status, "condition_met") == 0);
         if (exceptions) {
             printf(",\"mac_exception\":{\"count\":%" PRIu64 ",\"last_vector\":", exceptions->count);
             if (exceptions->count) printf("%u", (unsigned)exceptions->last_vector);
@@ -1608,7 +1640,7 @@ static void print_result(const char *status, enum machine_kind machine,
 static int request_error(const char *error)
 {
     print_result("error", MACHINE_UNSET, (struct machine_state){0}, error, NULL,
-                 NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+                 NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     return 2;
 }
 
@@ -2602,6 +2634,7 @@ int wmain(int argc, wchar_t **argv)
              "Output: --inspect ADDRESS:LENGTH (repeatable) --frame PATH (Mac PBM, PC PPM), JSON on stdout\n"
              "  --mac-cpu-state 1 adds stopped Mac D0-D7/A0-A7/PC/SR values (A7 is the active stack).\n"
              "  --mac-exception-vector 1 reports synchronous exception count, last vector and delivery at this boundary.\n"
+             "  --mac-transfer-origin START_CYCLE reports recent data-read addresses and the final step class at a Mac PC stop.\n"
         "  --mac-floppy-state 1 adds a side-effect-free modeled IWM snapshot and activity counters.\n"
         "  --mac-floppy-bad-checksum TRACK:SECTOR injects a persistent synthetic sector checksum error.\n"
         "  --mac-floppy-bad-checksum-once TRACK:SECTOR alters only the first matching checksum nibble returned.\n"
@@ -2649,6 +2682,7 @@ int wmain(int argc, wchar_t **argv)
     struct machine machine = {0};
     error = create_machine(&machine, &request);
     if (!error && request.mac_exception_vector) mac128k_enable_exception_observation(machine.mac);
+    if (!error && request.mac_transfer_set) mac128k_watch_transfer(machine.mac, request.mac_transfer_from);
     if (!error && request.ram_step_target &&
         !mac128k_watch_ram_steps(machine.mac, request.ram_step_range.address,
                                  request.ram_step_range.length, request.ram_step_target))
@@ -2851,7 +2885,7 @@ int wmain(int argc, wchar_t **argv)
                  request.display_witness_path?&display:NULL,request.keyboard_fault_set?&keyboard_fault:NULL,
                  cpu_observed?&cpu:NULL,floppy_observed?&floppy:NULL,floppy_fault_observed?&floppy_fault:NULL,
                  floppy_write_observed?&floppy_write:NULL, mac128k_get_ram_steps(machine.mac), &machine.visits, &machine.sequence,
-                 mac128k_get_exception_state(machine.mac));
+                 mac128k_get_exception_state(machine.mac), mac128k_get_transfer(machine.mac));
     free(request.series.data);
     close_mouse_session(&mouse);
     destroy_machine(&machine);

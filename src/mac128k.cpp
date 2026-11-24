@@ -106,6 +106,7 @@ public:
 private:
     mac128k &machine_;
     bool accepting_irq_ = false;
+    uint32_t read_cpu_bus(uint32_t address, uint8_t width, const char *operation) const;
 
     void sync(int cycles) override;
     void willInterrupt(moira::u8 level) override;
@@ -156,6 +157,7 @@ struct mac128k {
     mac128k_ram_steps ram_steps{};
     bool observe_exceptions = false;
     mac128k_exception_state exceptions{};
+    mac128k_transfer_state transfer{UINT64_MAX, 0, 0, nullptr, {}};
     uint8_t irq_level = 0;
     std::unique_ptr<mac128k_mouse_witness_event[]> witness;
     uint64_t witness_first = 0;
@@ -670,42 +672,77 @@ void Cpu::sync(int cycles)
 void Cpu::willInterrupt(moira::u8 level)
 {
     accepting_irq_ = true;
+    if (machine_.transfer.steps) machine_.transfer.kind = "interrupt";
     if (machine_.witness && machine_.witness_detail)
         machine_.observe(MAC128K_WITNESS_IRQ_ACCEPT, static_cast<uint64_t>(getClock()), 0, 0, level);
 }
 
 void Cpu::didExecute(moira::M68kException, moira::u16 vector)
 {
+    if (machine_.transfer.steps)
+        machine_.transfer.kind = accepting_irq_ ? "other" : "exception";
     if (machine_.observe_exceptions) {
         ++machine_.exceptions.count;
         machine_.exceptions.last_vector = vector;
         // Moira executes the first handler instruction in this same step if
         // the IRQ vector fetch itself raised a synchronous address error.
         machine_.exceptions.at_entry = !accepting_irq_;
-        accepting_irq_ = false;
     }
+    accepting_irq_ = false;
+}
+
+static const char *transfer_kind(uint16_t opcode)
+{
+    if (opcode == 0x4e75) return "rts";
+    if (opcode == 0x4e73) return "rte";
+    if (opcode == 0x4e77) return "rtr";
+    const bool jsr = (opcode & 0xffc0) == 0x4e80;
+    if (jsr || (opcode & 0xffc0) == 0x4ec0) {
+        const unsigned ea = opcode & 63;
+        if (ea == 56 || ea == 57) return jsr ? "jsr_direct" : "jmp_direct";
+        if (ea == 58 || ea == 59) return jsr ? "jsr_pc_relative" : "jmp_pc_relative";
+        return jsr ? "jsr_indirect" : "jmp_indirect";
+    }
+    if ((opcode & 0xff00) == 0x6100) return "bsr";
+    if ((opcode & 0xf000) == 0x6000 || (opcode & 0xf0f8) == 0x50c8) return "branch";
+    return "other";
 }
 
 void Cpu::step()
 {
     accepting_irq_ = false;
     machine_.exceptions.at_entry = false;
+    if (static_cast<uint64_t>(getClock()) >= machine_.transfer.from_cycle) {
+        ++machine_.transfer.steps;
+        machine_.transfer.kind = (flags & moira::State::STOPPED) ? "other" : transfer_kind(getIRD());
+    }
     execute();
+}
+
+uint32_t Cpu::read_cpu_bus(uint32_t address, uint8_t width, const char *operation) const
+{
+    const uint32_t result = machine_.read_bus(address, width, operation);
+    auto &transfer = machine_.transfer;
+    if (transfer.steps && (readFC() & 3) == 1) {
+        transfer.reads[transfer.read_count % MAC128K_TRANSFER_READS] = {transfer.steps, address, width};
+        ++transfer.read_count;
+    }
+    return result;
 }
 
 moira::u8 Cpu::read8(moira::u32 address) const
 {
-    return static_cast<moira::u8>(machine_.read_bus(address, 1, "read8"));
+    return static_cast<moira::u8>(read_cpu_bus(address, 1, "read8"));
 }
 
 moira::u16 Cpu::read16(moira::u32 address) const
 {
-    return static_cast<moira::u16>(machine_.read_bus(address, 2, "read16"));
+    return static_cast<moira::u16>(read_cpu_bus(address, 2, "read16"));
 }
 
 moira::u32 Cpu::read32(moira::u32 address) const
 {
-    return machine_.read_bus(address, 4, "read32");
+    return read_cpu_bus(address, 4, "read32");
 }
 
 void Cpu::write8(moira::u32 address, moira::u8 value) const
@@ -801,6 +838,16 @@ void mac128k_enable_exception_observation(mac128k *machine)
 const mac128k_exception_state *mac128k_get_exception_state(const mac128k *machine)
 {
     return machine && machine->observe_exceptions ? &machine->exceptions : nullptr;
+}
+
+void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle)
+{
+    machine->transfer = {from_cycle, 0, 0, nullptr, {}};
+}
+
+const mac128k_transfer_state *mac128k_get_transfer(const mac128k *machine)
+{
+    return machine && machine->transfer.from_cycle != UINT64_MAX ? &machine->transfer : nullptr;
 }
 
 void mac128k_run(mac128k *machine, uint32_t cycles)

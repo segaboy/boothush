@@ -15,6 +15,14 @@ is numeric at the delivery boundary. Compare `count` across matched stops
 to detect earlier exceptions as well. The [exception observation reference](mac-cpu-state.md#exception-vector-at-a-stop)
 defines the fields and the treatment of incomplete handler fetches.
 
+To investigate a return or indirect call, first obtain the cycle of a known
+ROM boundary with `--until-pc`. With the same executable, ROM, read-only
+media and inputs, use that cycle as `--mac-transfer-origin START_CYCLE` on
+an ordered PC stop ending at the destination of interest. The last-step
+class distinguishes a subroutine return from an indirect jump. The read
+addresses can identify a low-memory slot touched shortly before the transfer.
+See [transfer observation fields and limits](mac-cpu-state.md#reads-leading-to-a-pc-stop).
+
 To test an installed 286 runtime with a transport floppy attached, pass
 `--hard-disk INSTALLED.img --boot-drive hard-disk --floppy TRANSPORT.img`.
 The built-in firmware enters the fixed-disk boot sector with DL=80h even if

@@ -55,6 +55,21 @@ typedef struct {
 void mac128k_enable_exception_observation(mac128k *machine);
 const mac128k_exception_state *mac128k_get_exception_state(const mac128k *machine);
 
+enum { MAC128K_TRANSFER_READS = 32 };
+typedef struct {
+    uint64_t step;
+    uint32_t address;
+    uint8_t width;
+} mac128k_transfer_read;
+typedef struct {
+    uint64_t from_cycle, steps, read_count;
+    const char *kind;
+    /* Read number i (zero based) occupies i % MAC128K_TRANSFER_READS. */
+    mac128k_transfer_read reads[MAC128K_TRANSFER_READS];
+} mac128k_transfer_state;
+void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle);
+const mac128k_transfer_state *mac128k_get_transfer(const mac128k *machine);
+
 /* Side-effect-free IWM snapshot. Counters cover this machine's lifetime and
    count modeled device activity, not completed guest sector reads or boot. */
 typedef struct {

@@ -151,6 +151,11 @@ last vector delivered, and the vector delivered at the stopped boundary.
 A direct jump to a shared exception handler leaves the boundary vector null.
 See [exception observations](docs/mac-cpu-state.md#exception-vector-at-a-stop).
 
+To investigate a transfer into a known Mac PC, add
+`--mac-transfer-origin START_CYCLE` to its PC stop. The result identifies
+the last CPU step's control-flow class and recent data-read addresses.
+See [Mac transfer observations](docs/mac-cpu-state.md#reads-leading-to-a-pc-stop).
+
 PC runs with scheduled scancodes also report `pc_keyboard_input` counts for
 scheduled, accepted, rejected and pending bytes. Acceptance is into the model,
 not evidence of guest consumption. See the [PC/AT guide](docs/pc-at.md) for

@@ -48,6 +48,56 @@ incomplete handler fetch, and VIA interrupts with valid and odd vectors.
 Each successful observation was also run with the option omitted and the
 rest of the JSON compared, including the cycle count and PC.
 
+## Reads leading to a PC stop
+
+`--mac-transfer-origin START_CYCLE` works with a Macintosh `--until-pc`
+or `--until-pc-sequence` stop. Choose the cycle of the instruction at which
+the observation should begin. The first CPU step starting at or after that
+cycle is step 1. This generated example loads a longword from RAM address
+0x580 at step 1, then reaches the destination by jumping through an address
+register at step 2.
+
+```json
+{"from_cycle":100,"steps":2,"kind":"jmp_indirect","reads":[{"step":1,"address":1408,"width":2},{"step":1,"address":1410,"width":2}],"dropped":0}
+```
+
+The `mac_transfer` field holds this object at a successful PC stop. A stop
+before the observation starts has zero steps, empty reads and a null kind.
+An unreached target, timeout or machine fault yields a null object.
+
+| Field | Interpretation |
+| --- | --- |
+| `kind` | The final CPU step at the stop. Jumps and calls distinguish `jmp_direct`, `jmp_indirect`, `jmp_pc_relative` and their `jsr_` counterparts. Other classes are `rts`, `rte`, `rtr`, `bsr`, `branch`, `exception`, `interrupt` and `other`. A conditional branch can fall through. |
+| `reads` | The last 32 successful CPU data-space bus reads in time order. Rows contain only the relative step, logical bus address and width in bytes. A 68000 longword produces two word reads. Stack and vector-table accesses are included. Instruction fetches and PC-relative operands fetched in program space are excluded. |
+| `dropped` | Number of earlier data reads omitted from the observation. |
+
+The observer reuses the CPU's prefetch queue and function-code pins. It
+performs no guest bus access of its own. Read addresses and step order can
+establish that a slot was accessed during the interval. They cannot prove
+which read supplied a register used in a later instruction. For an IRQ
+handler with an odd address the CPU can deliver an address error and execute
+the first handler instruction in one step. Such a mixed step is `other`.
+A delivery that consumes zero modeled cycles can be followed by a handler
+step before the PC stop samples again. In this case, the last-step class
+describes that handler step, with the vector reads grouped under an earlier
+step number.
+
+On 2026-11-24, two Windows active-profile builds matched at SHA-256
+`9615e7142b3e5e78a71090302dac8d8b09c638d21881f0d7c81677d2e27228a6`.
+The input hashes, commands and test output are retained under
+`C:/Repos/.task-temp/boothush-transfer-origin-20261124-a/`.
+Set `BOOTHUSH_EXE` to the built executable and run from `tests/`:
+
+```powershell
+python -B -m unittest -v test_mac_transfer_origin test_mac_exception_vector test_pc_sequence test_mac_cpu_state test_boot test_pc286
+```
+
+53 tests passed, with two optional fixture skips. The authored zero-target
+case read an unrelated byte, loaded a longword from a different RAM slot and
+called through an address register. The observer distinguished the two reads
+by step and classified the final call. The suite also verified stack reads
+at RTS, RTE and RTR, exact window edges and chronological retention on overflow.
+
 ## Register snapshot
 
 `--mac-cpu-state 1` adds one `cpu` object to the normal Mac JSON result:
