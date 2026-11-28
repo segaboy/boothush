@@ -21,6 +21,9 @@ media and inputs, use that cycle as `--mac-transfer-origin START_CYCLE` on
 an ordered PC stop ending at the destination of interest. The last-step
 class distinguishes a subroutine return from an indirect jump. The read
 addresses can identify a low-memory slot touched shortly before the transfer.
+Add `--mac-transfer-writes 1` to check whether the caller initialized a stack
+slot before the call. Compare the writes with reads on return. The two
+histories omit transferred values and count dropped events separately.
 See [transfer observation fields and limits](mac-cpu-state.md#reads-leading-to-a-pc-stop).
 
 To test an installed 286 runtime with a transport floppy attached, pass

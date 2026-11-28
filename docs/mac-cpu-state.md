@@ -71,6 +71,12 @@ An unreached target, timeout or machine fault yields a null object.
 | `reads` | The last 32 successful CPU data-space bus reads in time order. Rows contain only the relative step, logical bus address and width in bytes. A 68000 longword produces two word reads. Stack and vector-table accesses are included. Instruction fetches and PC-relative operands fetched in program space are excluded. |
 | `dropped` | Number of earlier data reads omitted from the observation. |
 
+With `--mac-transfer-writes 1`, the same object includes `writes` and
+`writes_dropped`. They describe the last 32 successful CPU data-space writes
+in chronological order, using the same step, logical address and byte-width
+fields. The write ring has its own capacity. Stack pushes and exception
+frame writes can appear. The report omits the values written.
+
 The observer reuses the CPU's prefetch queue and function-code pins. It
 performs no guest bus access of its own. Read addresses and step order can
 establish that a slot was accessed during the interval. They cannot prove

@@ -97,6 +97,36 @@ class MacTransferOriginTests(BootHushTestCase):
                                      [read_event(1, addr) for addr in
                                       range(0x3FFA if extra else 0x3FFC, 0x4000, 2)])
 
+    def test_write_history_is_optional_and_has_its_own_capacity(self):
+        word_stores = b''.join(struct.pack('>HH', 0x31c0, SLOT + i*2) for i in range(40))
+        # MOVE.B D0,(slot).W, MOVE.W (slot).W,D0, then forty word writes.
+        program = struct.pack('>4H', 0x11c0, SLOT, 0x3038, SLOT) + word_stores
+        first = self.install(b'', program + SPIN)
+        start = self.cycle_at(first)
+        end = ('--until-pc', hex(first + len(program)), '--mac-transfer-origin', str(start))
+        ordinary = self.boot(*end)
+        observed = self.boot(*end, '--mac-transfer-writes', '1')
+        report = observed['mac_transfer']
+        self.assertEqual(report.pop('writes_dropped'), 9)
+        self.assertEqual(report.pop('writes'), [read_event(i + 3, SLOT + i*2) for i in range(8, 40)])
+        self.assertEqual(observed, ordinary)
+        self.assertEqual(report['reads'], [read_event(2, SLOT)])
+        self.assertEqual(report['dropped'], 0)
+
+        # Starting inside the preceding byte-store instruction excludes it.
+        pre = ('--until-pc', hex(first + 8), '--mac-transfer-writes', '1')
+        for offset, expected in ((0, [read_event(1, SLOT, 1)]), (1, [])):
+            row = self.boot(*pre, '--mac-transfer-origin', str(start + offset))
+            self.assertEqual(row['mac_transfer']['writes'], expected)
+            self.assertEqual(row['mac_transfer']['writes_dropped'], 0)
+
+    def test_write_history_requires_an_explicit_transfer_window(self):
+        self.install(b'', SPIN)
+        for args in (('--mac-transfer-writes', '1'),
+                     ('--mac-transfer-writes', '0', '--mac-transfer-origin', '0'),
+                     ('--mac-transfer-writes', '1', '--mac-transfer-origin', '0', '--mac-transfer-writes', '1')):
+            self.assertEqual(self.boot('--until-pc', hex(TARGET), *args, exit_code=2)['status'], 'error')
+
     def test_completed_line_a_delivery_and_timer_interrupt(self):
         # Both vectors lead to the same loop. Synchronous Line A has an observable
         # entry boundary. IRQ delivery costs zero cycles in this timing profile, so

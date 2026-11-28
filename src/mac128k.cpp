@@ -107,6 +107,7 @@ private:
     mac128k &machine_;
     bool accepting_irq_ = false;
     uint32_t read_cpu_bus(uint32_t address, uint8_t width, const char *operation) const;
+    void write_cpu_bus(uint32_t address, uint8_t width, uint32_t value, const char *operation) const;
 
     void sync(int cycles) override;
     void willInterrupt(moira::u8 level) override;
@@ -157,7 +158,7 @@ struct mac128k {
     mac128k_ram_steps ram_steps{};
     bool observe_exceptions = false;
     mac128k_exception_state exceptions{};
-    mac128k_transfer_state transfer{UINT64_MAX, 0, 0, nullptr, {}};
+    mac128k_transfer_state transfer{UINT64_MAX, 0, 0, nullptr, {}, false, 0, {}};
     uint8_t irq_level = 0;
     std::unique_ptr<mac128k_mouse_witness_event[]> witness;
     uint64_t witness_first = 0;
@@ -745,19 +746,29 @@ moira::u32 Cpu::read32(moira::u32 address) const
     return read_cpu_bus(address, 4, "read32");
 }
 
+void Cpu::write_cpu_bus(uint32_t address, uint8_t width, uint32_t value, const char *operation) const
+{
+    machine_.write_bus(address, width, value, operation);
+    auto &transfer = machine_.transfer;
+    if (transfer.observe_writes && transfer.steps && (readFC() & 3) == 1) {
+        transfer.writes[transfer.write_count % MAC128K_TRANSFER_READS] = {transfer.steps, address, width};
+        ++transfer.write_count;
+    }
+}
+
 void Cpu::write8(moira::u32 address, moira::u8 value) const
 {
-    machine_.write_bus(address, 1, value, "write8");
+    write_cpu_bus(address, 1, value, "write8");
 }
 
 void Cpu::write16(moira::u32 address, moira::u16 value) const
 {
-    machine_.write_bus(address, 2, value, "write16");
+    write_cpu_bus(address, 2, value, "write16");
 }
 
 void Cpu::write32(moira::u32 address, moira::u32 value) const
 {
-    machine_.write_bus(address, 4, value, "write32");
+    write_cpu_bus(address, 4, value, "write32");
 }
 
 } // namespace
@@ -842,7 +853,12 @@ const mac128k_exception_state *mac128k_get_exception_state(const mac128k *machin
 
 void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle)
 {
-    machine->transfer = {from_cycle, 0, 0, nullptr, {}};
+    machine->transfer = {from_cycle, 0, 0, nullptr, {}, false, 0, {}};
+}
+
+void mac128k_enable_transfer_writes(mac128k *machine)
+{
+    machine->transfer.observe_writes = true;
 }
 
 const mac128k_transfer_state *mac128k_get_transfer(const mac128k *machine)

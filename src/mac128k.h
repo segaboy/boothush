@@ -61,13 +61,18 @@ typedef struct {
     uint32_t address;
     uint8_t width;
 } mac128k_transfer_read;
+typedef mac128k_transfer_read mac128k_transfer_access;
 typedef struct {
     uint64_t from_cycle, steps, read_count;
     const char *kind;
     /* Read number i (zero based) occupies i % MAC128K_TRANSFER_READS. */
     mac128k_transfer_read reads[MAC128K_TRANSFER_READS];
+    bool observe_writes;
+    uint64_t write_count;
+    mac128k_transfer_access writes[MAC128K_TRANSFER_READS];
 } mac128k_transfer_state;
 void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle);
+void mac128k_enable_transfer_writes(mac128k *machine);
 const mac128k_transfer_state *mac128k_get_transfer(const mac128k *machine);
 
 /* Side-effect-free IWM snapshot. Counters cover this machine's lifetime and
