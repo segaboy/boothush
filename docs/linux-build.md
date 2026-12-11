@@ -1,0 +1,49 @@
+# Native Linux build (headless)
+
+BootHush's Windows build is unchanged. This page covers a second, headless build for Linux hosts, so that
+developers and automation can run the Mac 128K, 286 PC and NES profiles on a Linux workstation, VM or CI
+runner without Windows or Wine.
+
+## What it is
+
+`Makefile.linux` compiles the same emulator sources as the CMake build, using GCC or Clang and GNU Make.
+CMake is not required. A small Win32 compatibility layer in `platform/linux/shim/` supplies the Windows APIs
+that `src/main.c`, `src/video_capture.c` and the SHA-256 code in `src/x64_media.cpp` call: file I/O, timers,
+the Ctrl+C handler and SHA-256. The `wmain` entry point is wrapped by a UTF-8 `main`. The CLI, option set and
+JSON output are the Windows ones. No emulator source changed. Outside `platform/linux/`, only
+`scripts/run_human_session.py` (a file hash that also works on Python 3.10) and four Windows-only test skips differ.
+
+```sh
+make -f Makefile.linux -j4          # writes out/linux/boothush (set OUT=DIR to build elsewhere)
+out/linux/boothush --version
+make -f Makefile.linux -j4 check    # 15 C++ unit tests, then the Python suite against that binary
+```
+
+Needs GCC 11 or later with C++20, GNU Make and Python 3.10 or later for the tests. Use a writable
+`BOOTHUSH_TEST_TMP`.
+
+## Tested state
+
+On Ubuntu 22.04 with GCC 11.4 and Python 3.10, `make check` passed: 15 C++ unit tests (device, x64
+model, NES CPU and the public NES C API) and 253 Python tests, 37 of them skipped (4 are the Windows-only
+tests below). It built the working tree that included the x64 firmware-model sources. The NES reference
+test (which needs `third_party/agnes`) is not wired into `Makefile.linux`. Guest results from this build are
+results of a Linux developer build. They are not the qualified Windows builds that ClasSICK scripts
+identify by SHA-256, and those scripts do not accept it.
+
+## Not available on Linux
+
+- `--live`, `--live-mouse`, `--window-mouse` and the PC keyboard window. The live-window functions return
+  "unavailable", so these options report an error. Scheduled guest input (`--mouse-motion`,
+  `--mouse-button`, `--key`) is unaffected.
+- `--cancel-event`, which names a Windows event. Use the process timeout or a signal (SIGINT or SIGTERM
+  reach the same stop handler as Ctrl+C).
+- Capture conversion with FFmpeg (`--frame`/`--video` conversion that shells out beside the executable).
+  Raw capture output is unaffected.
+- `--x64-capability`, which asks the Windows Hypervisor Platform. It reports that the library is missing.
+
+## Windows-only tests
+
+Tests that need Windows named events (`test_cancel_before_readiness`, `test_cancellation_event`) or the
+invisible test window (`test_window_ready_and_unreached`, `test_invisible_window_drag_records_and_replays`)
+are skipped when `os.name` is not `nt`.

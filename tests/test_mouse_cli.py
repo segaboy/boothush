@@ -86,6 +86,7 @@ class MacMouseCliTests(BootHushTestCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn(expected, result.stdout)
 
+    @unittest.skipUnless(os.name == "nt", "needs Windows named events or invisible window messages")
     def test_invisible_window_drag_records_and_replays(self):
         self.rom.write_bytes(make_mouse_probe_rom())
         trace = self.scratch / "window.bhmouse"

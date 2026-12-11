@@ -1,3 +1,5 @@
+import os
+import unittest
 from test_boot import BootHushTestCase
 import test_pc286
 
@@ -44,6 +46,7 @@ class DevelopmentControls(BootHushTestCase):
         self.assertGreater(delayed["input_schedule"]["ready_cycle"], 0)
         self.assertEqual(delayed["mouse"]["steps"], 2)
 
+    @unittest.skipUnless(os.name == "nt", "needs Windows named events or invisible window messages")
     def test_cancel_before_readiness(self):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
@@ -58,6 +61,7 @@ class DevelopmentControls(BootHushTestCase):
         self.assertEqual(result["status"], "cancelled")
         self.assertFalse(result["input_schedule"]["ready"])
 
+    @unittest.skipUnless(os.name == "nt", "needs Windows named events or invisible window messages")
     def test_window_ready_and_unreached(self):
         trace = self.scratch / "window.bhmouse"
         result = self.boot("--input-after", "0xb00:4:0x1234abcd", "--window-mouse", "0:100:100:0",

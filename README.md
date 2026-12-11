@@ -50,6 +50,8 @@ cmake --build $build
 ctest --test-dir $build --output-on-failure
 ```
 
+A headless native Linux build (GCC and GNU Make, no CMake, no Wine) is described in [Linux build](docs/linux-build.md).
+
 Choose a writable build directory. To build the executable without Python, add `-DBUILD_TESTING=OFF` when configuring. Default tests generate their own ROMs and disk images.
 
 For the current Mac/286 development scope, the [active-profile twin build](docs/active-profile-build-20261115.md) rebuilds those components and NES while retaining the identified prebuilt x64 media dependency. It is an engineering build, not a source-complete distribution build.

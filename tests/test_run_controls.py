@@ -1,3 +1,5 @@
+import os
+import unittest
 import ctypes
 from ctypes import wintypes
 import uuid
@@ -71,6 +73,7 @@ class RunControlTests(BootHushTestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.boot(*args, exit_code=2)['status'], 'error')
 
+    @unittest.skipUnless(os.name == "nt", "needs Windows named events or invisible window messages")
     def test_cancellation_event(self):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateEventW.argtypes = [

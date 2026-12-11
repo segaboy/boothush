@@ -12,7 +12,10 @@ import time
 
 def sha(path):
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(block)
+        return digest.hexdigest()
 
 
 def save(path, value):
