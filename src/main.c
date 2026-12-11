@@ -165,6 +165,8 @@ struct request {
     bool mac_transfer_set;
     bool mac_transfer_writes;
     uint32_t mac_transfer_from;
+    bool mac_transfer_memory_set;
+    uint32_t mac_transfer_memory_address, mac_transfer_memory_length;
     bool mac_floppy_state;
     bool mac_floppy_bad_checksum_set;
     bool mac_floppy_bad_checksum_once;
@@ -625,6 +627,12 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
         } else if (wcscmp(option, L"--mac-transfer-writes") == 0 && !request->mac_transfer_writes) {
             if (wcscmp(value, L"1") != 0) return "mac-transfer-writes requires 1";
             request->mac_transfer_writes = true;
+        } else if (wcscmp(option, L"--mac-transfer-memory") == 0 && !request->mac_transfer_memory_set) {
+            if (!parse_fields(value, fields, 2) || !fields[1] || fields[0] >= 0x1000000 ||
+                fields[1] > 0x1000000 - fields[0]) return "mac-transfer-memory requires a nonempty 24-bit address:length range";
+            request->mac_transfer_memory_set = true;
+            request->mac_transfer_memory_address = fields[0];
+            request->mac_transfer_memory_length = fields[1];
         } else if (wcscmp(option, L"--mac-exception-vector") == 0 && !request->mac_exception_vector) {
             if (wcscmp(value, L"1") != 0) return "mac-exception-vector requires 1";
             request->mac_exception_vector = true;
@@ -798,6 +806,8 @@ static const char *parse_request(int argc, wchar_t **argv, struct request *reque
         return "mac-exception-vector requires mac128k";
     if (request->mac_transfer_writes && !request->mac_transfer_set)
         return "mac-transfer-writes requires mac-transfer-origin";
+    if (request->mac_transfer_memory_set && !request->mac_transfer_set)
+        return "mac-transfer-memory requires mac-transfer-origin";
     if (request->mac_transfer_set && (request->machine != MACHINE_MAC128K ||
         (!request->stop_at_pc && !request->pc_sequence_length) || request->mac_transfer_from > request->cycle_limit))
         return "mac-transfer-origin requires a Macintosh PC stop and a start cycle no greater than cycles";
@@ -1439,6 +1449,8 @@ static void print_transfer(const mac128k_transfer_state *transfer, bool stopped_
            transfer->from_cycle, transfer->steps);
     if (transfer->kind) printf("\"%s\"", transfer->kind);
     else printf("null");
+    if (transfer->memory_length)
+        printf(",\"memory_filter\":{\"address\":%u,\"length\":%u}", transfer->memory_address, transfer->memory_length);
     print_accesses("reads", "dropped", transfer->reads, transfer->read_count);
     if (transfer->observe_writes)
         print_accesses("writes", "writes_dropped", transfer->writes, transfer->write_count);
@@ -2649,6 +2661,7 @@ int wmain(int argc, wchar_t **argv)
              "  --mac-exception-vector 1 reports synchronous exception count, last vector and delivery at this boundary.\n"
              "  --mac-transfer-origin START_CYCLE reports recent data-read addresses and the final step class at a Mac PC stop.\n"
              "  --mac-transfer-writes 1 includes recent data-write addresses in that observation.\n"
+             "  --mac-transfer-memory ADDRESS:LENGTH retains only overlapping literal bus accesses.\n"
         "  --mac-floppy-state 1 adds a side-effect-free modeled IWM snapshot and activity counters.\n"
         "  --mac-floppy-bad-checksum TRACK:SECTOR injects a persistent synthetic sector checksum error.\n"
         "  --mac-floppy-bad-checksum-once TRACK:SECTOR alters only the first matching checksum nibble returned.\n"
@@ -2698,6 +2711,8 @@ int wmain(int argc, wchar_t **argv)
     if (!error && request.mac_exception_vector) mac128k_enable_exception_observation(machine.mac);
     if (!error && request.mac_transfer_set) mac128k_watch_transfer(machine.mac, request.mac_transfer_from);
     if (!error && request.mac_transfer_writes) mac128k_enable_transfer_writes(machine.mac);
+    if (!error && request.mac_transfer_memory_set)
+        mac128k_filter_transfer_memory(machine.mac, request.mac_transfer_memory_address, request.mac_transfer_memory_length);
     if (!error && request.ram_step_target &&
         !mac128k_watch_ram_steps(machine.mac, request.ram_step_range.address,
                                  request.ram_step_range.length, request.ram_step_target))

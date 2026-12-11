@@ -127,6 +127,38 @@ class MacTransferOriginTests(BootHushTestCase):
                      ('--mac-transfer-writes', '1', '--mac-transfer-origin', '0', '--mac-transfer-writes', '1')):
             self.assertEqual(self.boot('--until-pc', hex(TARGET), *args, exit_code=2)['status'], 'error')
 
+    def test_memory_filter_preserves_matching_events_without_unrelated_overflow(self):
+        # An unaligned one-byte filter overlaps both word accesses. Neither
+        # neighboring byte access matches. Many unrelated reads cannot evict it.
+        program = (struct.pack('>4H', 0x3038, SLOT, 0x31c0, SLOT) +
+                   b''.join(struct.pack('>HH', 0x1038, 0x600+i) for i in range(40)) +
+                   struct.pack('>4H', 0x1038, SLOT, 0x1038, SLOT+2))
+        first = self.install(b'', program + SPIN)
+        start = self.cycle_at(first)
+        stop = ('--until-pc', hex(first+len(program)), '--mac-transfer-origin', str(start),
+                '--mac-transfer-writes', '1')
+        plain = self.boot(*stop)
+        filtered = self.boot(*stop, '--mac-transfer-memory', f'{SLOT+1}:1')
+        trace = filtered.pop('mac_transfer')
+        plain.pop('mac_transfer')
+        self.assertEqual(filtered, plain)
+        self.assertEqual(trace['memory_filter'], dict(address=SLOT+1, length=1))
+        self.assertEqual(trace['reads'], [read_event(1, SLOT)])
+        self.assertEqual(trace['writes'], [read_event(2, SLOT)])
+        self.assertEqual((trace['dropped'], trace['writes_dropped']), (0, 0))
+        self.assertEqual(trace['steps'], 44)
+        empty = self.boot(*stop, '--mac-transfer-memory', '0xffffff:1')['mac_transfer']
+        self.assertEqual((empty['reads'], empty['writes']), ([], []))
+
+    def test_memory_filter_requires_a_valid_range_and_transfer_window(self):
+        self.install(b'', SPIN)
+        for value in ('0:0', '0x1000000:1', '0xffffff:2', '0:4294967295', '-1:1', '0:1:2'):
+            self.assertEqual(self.boot('--until-pc', hex(TARGET), '--mac-transfer-origin', '0',
+                                       '--mac-transfer-memory', value, exit_code=2)['status'], 'error')
+        for extra in ((), ('--mac-transfer-origin', '0', '--mac-transfer-memory', '1:1')):
+            self.assertEqual(self.boot('--until-pc', hex(TARGET), '--mac-transfer-memory', '0:1',
+                                       *extra, exit_code=2)['status'], 'error')
+
     def test_completed_line_a_delivery_and_timer_interrupt(self):
         # Both vectors lead to the same loop. Synchronous Line A has an observable
         # entry boundary. IRQ delivery costs zero cycles in this timing profile, so

@@ -104,6 +104,49 @@ called through an address register. The observer distinguished the two reads
 by step and classified the final call. The suite also verified stack reads
 at RTS, RTE and RTR, exact window edges and chronological retention on overflow.
 
+## Filtering transfer accesses
+
+`--mac-transfer-memory ADDRESS:LENGTH` requires `--mac-transfer-origin` and
+the same Macintosh PC-stop predicate. Supply a nonempty range entirely within
+the 24-bit bus. One range is supported; duplicates and overflow are refused.
+An access is retained if any byte overlaps the half-open range. A partially
+overlapping word remains a complete word event with its original address.
+Addresses are literal bus addresses: mirrored RAM aliases are distinct.
+
+The optional `memory_filter` object reports `address` and `length`. Only
+matching accesses consume the separate 32-event read/write rings, so `dropped`
+and `writes_dropped` count matching events lost to those rings. CPU step counts
+and final transfer classification still cover the entire cycle window. The
+filter does not prevent a bus access, read device contents or alter execution;
+no accessed values appear in this diagnostic. Omitting it keeps the prior
+output and retention behavior.
+
+For example, `--mac-transfer-memory 0x220:2 --mac-transfer-writes 1` selects
+the two literal low-memory bytes at $0220 during an already specified window.
+This is an emulator observation, not proof of a guest service or hardware fidelity.
+
+### Verification, 2026-12-11
+
+The active-profile twins at `ports-20261211-a/boothush-twins-final` under
+the external task-output directory match SHA-256
+`b1bc722406ee0fb0d4eb62721f7d823a25fa37bee61b60e9c5a0c1287481a489`.
+The builder pins source/tool identities and retains the existing x64 media
+archive unchanged. The checkout's earlier CMake/x64 work remains outside this
+change. This is an active-profile build, not a source-complete distribution.
+An earlier twin attempt differed because the CLI help changed between its two
+builds; it was rejected. The fresh final pair passed the source-stability check.
+
+From `tests`, with `BOOTHUSH_EXE` set to the final twin, the six-module command
+above ran 59 tests: 57 passed and two optional ClasSICK fixtures were skipped.
+Two new filter methods check partial-word overlap, exact byte boundaries,
+unrelated-read overflow, empty results, malformed ranges and duplicate options.
+Filtered and unfiltered runs have identical remaining JSON results. Logs remain
+in `ports-20261211-a/boothush-tests.log` outside Git.
+
+The same executable passed Tilt's title-state checks across 114,838 CPU steps
+and its 15 gameplay scenarios. ClasSICK's paired SetApplBase controls and
+selected-disk observations use it as well; each project owns its detailed receipt.
+
 ## Register snapshot
 
 `--mac-cpu-state 1` adds one `cpu` object to the normal Mac JSON result:

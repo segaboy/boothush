@@ -70,9 +70,12 @@ typedef struct {
     bool observe_writes;
     uint64_t write_count;
     mac128k_transfer_access writes[MAC128K_TRANSFER_READS];
+    uint32_t memory_address, memory_length;
 } mac128k_transfer_state;
 void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle);
 void mac128k_enable_transfer_writes(mac128k *machine);
+/* Retain accesses overlapping this literal bus-address range. Zero disables. */
+void mac128k_filter_transfer_memory(mac128k *machine, uint32_t address, uint32_t length);
 const mac128k_transfer_state *mac128k_get_transfer(const mac128k *machine);
 
 /* Side-effect-free IWM snapshot. Counters cover this machine's lifetime and

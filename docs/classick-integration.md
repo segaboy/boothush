@@ -262,6 +262,13 @@ overlay, fault, and interrupt limitations.
 
 Both existing machines can record a bounded headless Y4M video, then use the bundled FFmpeg to make GIF, MP4 or PNG without relying on a system installation. See the [capture guide](headless-capture.md) for complete commands, bundle setup, timing and limits. The x64 profile is not implemented and cannot yet produce frames.
 
+For a public low-memory field, combine a Mac PC stop and
+`--mac-transfer-origin CYCLE --mac-transfer-memory ADDRESS:LENGTH`.
+Only overlapping data reads and optional writes occupy the bounded history.
+This keeps unrelated accesses from evicting the selected field. Literal bus
+addresses are retained; RAM mirrors are not collapsed. See the
+[transfer filter contract](mac-cpu-state.md#filtering-transfer-accesses).
+
 Mac captures use PBM. PC captures use RGB PPM. EGA graphics capture is available, and `--ega-font PATH` enables a fixed 80×25 text snapshot using a caller-supplied 3,584-byte font. The [EGA reference](ega.md) defines layout and limitations. The [PC/AT profile](pc-at.md) describes 286 hardware and media.
 
 For disk-boot investigation, `--mac-floppy-state 1` adds a side-effect-free

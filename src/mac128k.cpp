@@ -724,7 +724,9 @@ uint32_t Cpu::read_cpu_bus(uint32_t address, uint8_t width, const char *operatio
 {
     const uint32_t result = machine_.read_bus(address, width, operation);
     auto &transfer = machine_.transfer;
-    if (transfer.steps && (readFC() & 3) == 1) {
+    if (transfer.steps && (readFC() & 3) == 1 &&
+        (!transfer.memory_length || (address < transfer.memory_address + transfer.memory_length &&
+                                    uint64_t(address) + width > transfer.memory_address))) {
         transfer.reads[transfer.read_count % MAC128K_TRANSFER_READS] = {transfer.steps, address, width};
         ++transfer.read_count;
     }
@@ -750,7 +752,9 @@ void Cpu::write_cpu_bus(uint32_t address, uint8_t width, uint32_t value, const c
 {
     machine_.write_bus(address, width, value, operation);
     auto &transfer = machine_.transfer;
-    if (transfer.observe_writes && transfer.steps && (readFC() & 3) == 1) {
+    if (transfer.observe_writes && transfer.steps && (readFC() & 3) == 1 &&
+        (!transfer.memory_length || (address < transfer.memory_address + transfer.memory_length &&
+                                    uint64_t(address) + width > transfer.memory_address))) {
         transfer.writes[transfer.write_count % MAC128K_TRANSFER_READS] = {transfer.steps, address, width};
         ++transfer.write_count;
     }
@@ -859,6 +863,12 @@ void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle)
 void mac128k_enable_transfer_writes(mac128k *machine)
 {
     machine->transfer.observe_writes = true;
+}
+
+void mac128k_filter_transfer_memory(mac128k *machine, uint32_t address, uint32_t length)
+{
+    machine->transfer.memory_address = address;
+    machine->transfer.memory_length = length;
 }
 
 const mac128k_transfer_state *mac128k_get_transfer(const mac128k *machine)

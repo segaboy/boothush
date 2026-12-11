@@ -155,6 +155,7 @@ To investigate a transfer into a known Mac PC, add
 `--mac-transfer-origin START_CYCLE` to its PC stop. The result identifies
 the last CPU step's control-flow class and recent data-read addresses.
 Add `--mac-transfer-writes 1` to see which addresses the CPU wrote in the same interval.
+Use `--mac-transfer-memory ADDRESS:LENGTH` to keep accesses overlapping one literal bus range.
 See [Mac transfer observations](docs/mac-cpu-state.md#reads-leading-to-a-pc-stop).
 
 PC runs with scheduled scancodes also report `pc_keyboard_input` counts for
