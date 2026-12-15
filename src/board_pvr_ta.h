@@ -2,6 +2,7 @@
 #include "board_pvr_tiles.h"
 #include "board_memory.h"
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -135,11 +136,26 @@ private:
         const uint8_t *p=bank.data.data()+source;
         uint32_t pos=0;
         bool good=true;
+        // The DMA checks above guarantee whole, packet-aligned transfers.
+        // A word after list end still faults on its first 32-bit read.
         do {
-            uint32_t value=uint32_t(p[pos])|(uint32_t(p[pos+1])<<8)|
-                           (uint32_t(p[pos+2])<<16)|(uint32_t(p[pos+3])<<24);
-            pos+=4;
-            good=feed(value);
+            if (!collecting) {
+                pos+=4;
+                good=fail("TA list not open or too large");
+                break;
+            }
+            if constexpr (std::endian::native==std::endian::little) {
+                std::memcpy(packet.data(),p+pos,32);
+            } else {
+                for(unsigned i=0;i<8;++i) {
+                    const auto *src=p+pos+i*4;
+                    packet[i]=uint32_t(src[0])|(uint32_t(src[1])<<8)|
+                              (uint32_t(src[2])<<16)|(uint32_t(src[3])<<24);
+                }
+            }
+            pos+=32;
+            words+=8;
+            good=submit();
         } while(good && pos<bytes);
         mark_bank_read(bank,source,pos);
         bank.read_count+=pos/4-1;
@@ -153,6 +169,10 @@ private:
         packet[used++]=value;
         if(used<8) return true;
         used=0;
+        return submit();
+    }
+
+    bool submit() {
         const uint32_t code=packet[0];
         if(code==0) {
             if(strip || commands.empty() || !polygon) return fail("empty or truncated TA strip");
