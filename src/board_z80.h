@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstdint>
 #include <functional>
 
@@ -93,14 +94,22 @@ public:
         auto sz = [&](uint8_t v, uint8_t extra = 0) {
             f = static_cast<uint8_t>((v & 0x80 ? FLAG_S : 0) | (v == 0 ? FLAG_Z : 0) | extra);
         };
-        auto add8 = [&](uint8_t v) {
-            uint16_t s = static_cast<uint16_t>(a) + v;
-            a = static_cast<uint8_t>(s);
-            sz(a, s > 0xFF ? FLAG_C : 0);
+        auto logical = [&](uint8_t extra = 0) {
+            sz(a, extra | (std::popcount(a) % 2 == 0 ? FLAG_PV : 0));
         };
-        auto sub8 = [&](uint8_t v, bool store) {
-            uint8_t res = static_cast<uint8_t>(a - v);
-            sz(res, FLAG_N | (a < v ? FLAG_C : 0));
+        auto add8 = [&](uint8_t v, unsigned carry = 0) {
+            unsigned sum = a + v + carry;
+            uint8_t res = static_cast<uint8_t>(sum);
+            sz(res, (sum > 0xFF ? FLAG_C : 0) |
+                    ((a ^ v ^ res) & 0x10 ? FLAG_H : 0) |
+                    (~(a ^ v) & (a ^ res) & 0x80 ? FLAG_PV : 0));
+            a = res;
+        };
+        auto sub8 = [&](uint8_t v, bool store, unsigned borrow = 0) {
+            uint8_t res = static_cast<uint8_t>(a - v - borrow);
+            sz(res, FLAG_N | (a < v + borrow ? FLAG_C : 0) |
+                    ((a ^ v ^ res) & 0x10 ? FLAG_H : 0) |
+                    ((a ^ v) & (a ^ res) & 0x80 ? FLAG_PV : 0));
             if (store) a = res;
         };
 
@@ -114,12 +123,13 @@ public:
             uint8_t v = get_r(op & 7);
             switch ((op >> 3) & 7) {
             case 0: add8(v); break;
+            case 1: add8(v, f & FLAG_C); break;
             case 2: sub8(v, true); break;
-            case 4: a &= v; sz(a, FLAG_H); break;
-            case 5: a ^= v; sz(a); break;
-            case 6: a |= v; sz(a); break;
+            case 3: sub8(v, true, f & FLAG_C); break;
+            case 4: a &= v; logical(FLAG_H); break;
+            case 5: a ^= v; logical(); break;
+            case 6: a |= v; logical(); break;
             case 7: sub8(v, false); break;
-            default: faulted = true; fault_reason = "unsupported_z80_alu"; break;
             }
         } else {
             switch (op) {
@@ -144,14 +154,16 @@ public:
                 unsigned idx = (op >> 3) & 7;
                 uint8_t v = static_cast<uint8_t>(get_r(idx) + 1);
                 set_r(idx, v);
-                sz(v, f & FLAG_C);
+                if (idx == 6) ++cyc;  // INC (HL) takes 11 T-states.
+                sz(v, (f & FLAG_C) | ((v & 15) == 0 ? FLAG_H : 0) | (v == 0x80 ? FLAG_PV : 0));
                 break;
             }
             case 0x05: case 0x0D: case 0x15: case 0x1D: case 0x25: case 0x2D: case 0x35: case 0x3D: {
                 unsigned idx = (op >> 3) & 7;
                 uint8_t v = static_cast<uint8_t>(get_r(idx) - 1);
                 set_r(idx, v);
-                sz(v, (f & FLAG_C) | FLAG_N);
+                if (idx == 6) ++cyc;
+                sz(v, (f & FLAG_C) | FLAG_N | ((v & 15) == 15 ? FLAG_H : 0) | (v == 0x7F ? FLAG_PV : 0));
                 break;
             }
             case 0x06: case 0x0E: case 0x16: case 0x1E: case 0x26: case 0x2E: case 0x36: case 0x3E:
@@ -180,10 +192,12 @@ public:
             case 0xE1: set_hl(pop16()); cyc = 10; break;
             case 0xF1: { uint16_t v = pop16(); a = static_cast<uint8_t>(v >> 8); f = static_cast<uint8_t>(v); cyc = 10; break; }
             case 0xC6: add8(fetch8()); cyc = 7; break;
+            case 0xCE: add8(fetch8(), f & FLAG_C); cyc = 7; break;
             case 0xD6: sub8(fetch8(), true); cyc = 7; break;
-            case 0xE6: a &= fetch8(); sz(a, FLAG_H); cyc = 7; break;
-            case 0xEE: a ^= fetch8(); sz(a); cyc = 7; break;
-            case 0xF6: a |= fetch8(); sz(a); cyc = 7; break;
+            case 0xDE: sub8(fetch8(), true, f & FLAG_C); cyc = 7; break;
+            case 0xE6: a &= fetch8(); logical(FLAG_H); cyc = 7; break;
+            case 0xEE: a ^= fetch8(); logical(); cyc = 7; break;
+            case 0xF6: a |= fetch8(); logical(); cyc = 7; break;
             case 0xFE: sub8(fetch8(), false); cyc = 7; break;
             case 0xD3: { uint8_t port = fetch8(); if (io_write) io_write(port, a); cyc = 11; break; }
             case 0xDB: { uint8_t port = fetch8(); a = io_read ? io_read(port) : 0xFF; cyc = 11; break; }

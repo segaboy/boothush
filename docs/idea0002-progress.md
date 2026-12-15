@@ -1,6 +1,34 @@
 # IDEA-0002 Progress & Handoff
 
-## Current Highest Demonstrated Gates
+## 2026-12-14 audit of 64a84d2
+
+The v1 through v5 locks and original tests remain unchanged. The checked-in v5
+ledger contains 188 rows marked implemented and 33 unimplemented. These are
+backend registrations. It contains **zero game_proven rows**. The earlier
+157 figure below has no reproducible per-instance causal ledger here. Only
+the v1 driver currently produces a checked Sluice participation ledger.
+
+The audit added instruction, flag, delay-slot and fault probes for the ARM,
+MIPS, SH and smaller cores, MMIO split-write and alias tests, strict memory
+and evidence bounds, exact frame scheduling, audio wait accounting and mute
+controls. Updated guest builders obtain their WAD from the requested path or
+the sibling ClasSICK-Assets tree. No engine executable or artwork is bundled.
+The first regression detected 12 clipped samples in v3 and 11 in v5 after
+timing changes. Five or more extra stems now select fixed half master gain,
+independent of mutes. Raw stems and pre-clamp statistics remain available.
+
+Windows LLVM-MinGW Release passed 23/23 guest-only CTest entries including
+307 Python cases (28 optional skips). Commands are in the
+[operator guide](idea0002-operator-guide.md). Linux Make targets were
+dry-run only. WSL denied access. Native Linux execution remains unverified.
+The historical host reference tests were excluded from this qualification.
+
+The legacy CP1610 guest and core still rely on project-specific branch and
+compare encodings. The TLCS, 65C816 and other CPU backends implement subsets.
+Some math, decompression, video and sound devices are reduced models.
+Register activity alone cannot establish hardware fidelity or a playable port.
+
+## Historical handoff claims through v5
 
 - **Gate A (Inventory and lock)**: PASSED
   - `boards/idea0002-full-v1.lock.json` preserved untouched per DEC-0002 (26 donors, 166 instances, SHA-256 `20dbc5d44fc59fcf8d2c3e05024cebdb939fa7b1f751b1b3b51e0c708ce24a2c`, 18/18 conformance fixtures).

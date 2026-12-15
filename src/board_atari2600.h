@@ -43,7 +43,7 @@ public:
             timer_sub -= timer_div;
             if (intim == 0) {
                 intim = 0xFF;
-                instat |= 0xC0;
+                instat |= 0x80; // Timer expired. Bit 6 is a separate PA7 edge flag.
                 timer_div = 1;
             } else {
                 --intim;
@@ -76,7 +76,7 @@ public:
         ++io_writes;
         if ((offset & 0x14) == 0x14) {
             intim = val;
-            instat &= 0x3F;
+            instat &= 0x7F;
             timer_sub = 0;
             switch (offset & 3) {
             case 0: timer_div = 1; break;
@@ -163,6 +163,7 @@ public:
         uint32_t row = cur_line % kHudLines;
         auto bg = ntsc_color(colubk);
         auto fg = ntsc_color(colupf);
+        if (vblank & 0x02) bg = fg = {0, 0, 0};
         bool reflect = (ctrlpf & 0x01) != 0;
         for (uint32_t x = 0; x < kWidth; ++x) {
             uint32_t pf_col = x / 4; // 40 playfield columns (4 pixels each)

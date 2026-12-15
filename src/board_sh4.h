@@ -7,7 +7,7 @@
 namespace boothush::board {
 
 // Standalone Hitachi SH-4 (HD6417750) 32-bit RISC CPU core for Dreamcast on IDEA-0002 custom boards.
-// Supports little-endian 32-bit bus callbacks, exact branch delay slots, hardware reset hold/release
+// Supports 32-bit bus callbacks, branch delay slots, hardware reset hold/release
 // by the 68000 boot coordinator, and a modeled TMU0 free-running cycle counter for Sys_FloatTime.
 class CpuSh4 {
 public:
@@ -28,6 +28,7 @@ public:
     uint32_t sr = 0x700000F0; // bit0 = T flag
     bool reset_held = true;   // Held in reset until boot coordinator releases SH-4!
     bool in_delay_slot = false;
+    bool sh2_mode = false;
     uint32_t delay_target = 0;
     uint64_t instructions = 0;
     uint64_t cycles = 0;
@@ -42,7 +43,8 @@ public:
     Write16Fn write16;
     Write32Fn write32;
 
-    void reset(uint32_t entry_pc = 0x0C000000, uint32_t init_sp = 0x0CFFF000, bool hold_in_reset = true) {
+    void reset(uint32_t entry_pc = 0x0C000000, uint32_t init_sp = 0x0CFFF000,
+               bool hold_in_reset = true, bool sh2 = false) {
         r.fill(0);
         r[15] = init_sp;
         pc = entry_pc;
@@ -50,6 +52,7 @@ public:
         pr = gbr = mach = macl = 0;
         sr = 0x700000F0;
         reset_held = hold_in_reset;
+        sh2_mode = sh2;
         in_delay_slot = false;
         delay_target = 0;
         instructions = 0;
@@ -93,6 +96,20 @@ public:
         uint32_t d8 = op & 0xFF;
         int32_t s8 = static_cast<int8_t>(d8);
         int32_t s12 = (op & 0x800) ? static_cast<int32_t>(op | 0xFFFFF000u) : static_cast<int32_t>(op & 0x0FFFu);
+
+        // Renesas SH-4 Software Manual, Slot Illegal Instruction Exception.
+        // Stop before a second control transfer can overwrite PR or touch the bus.
+        if (was_delay) {
+            const bool branch = (op & 0xe000) == 0xa000 || (op & 0xf900) == 0x8900 ||
+                                (op & 0xf0df) == 0x0003 || (op & 0xf0df) == 0x400b ||
+                                op == 0x000b || op == 0x002b;
+            const bool literal = (op & 0xb000) == 0x9000 || (op & 0xff00) == 0xc700;
+            if (branch || (!sh2_mode && literal)) {
+                faulted = true;
+                fault_reason = sh2_mode ? "sh2_illegal_delay_slot" : "sh4_illegal_delay_slot";
+                return 0;
+            }
+        }
 
         bool is_sleep = false;
         switch (op >> 12) {
@@ -149,8 +166,18 @@ public:
             case 0x7: set_t(static_cast<int32_t>(r[n]) > static_cast<int32_t>(r[m])); break;  // CMP/GT
             case 0x8: r[n] -= r[m]; break;                                                    // SUB
             case 0xC: r[n] += r[m]; break;                                                    // ADD
-            case 0x5: { int64_t prod = static_cast<int64_t>(static_cast<int32_t>(r[n])) * static_cast<int32_t>(r[m]); mach = static_cast<uint32_t>(prod >> 32); macl = static_cast<uint32_t>(prod); break; } // DMULS.L
-            case 0xD: { uint64_t prod = static_cast<uint64_t>(r[n]) * r[m]; mach = static_cast<uint32_t>(prod >> 32); macl = static_cast<uint32_t>(prod); break; } // DMULU.L
+            case 0x5: { // DMULU.L
+                uint64_t prod = static_cast<uint64_t>(r[n]) * r[m];
+                mach = static_cast<uint32_t>(prod >> 32);
+                macl = static_cast<uint32_t>(prod);
+                break;
+            }
+            case 0xD: { // DMULS.L
+                int64_t prod = static_cast<int64_t>(static_cast<int32_t>(r[n])) * static_cast<int32_t>(r[m]);
+                mach = static_cast<uint32_t>(prod >> 32);
+                macl = static_cast<uint32_t>(prod);
+                break;
+            }
             default: faulted = true; fault_reason = "unsupported_sh4_opcode_3"; break;
             }
             break;
@@ -209,7 +236,7 @@ public:
             case 0x7: r[n] = ~r[m]; break;
             case 0x8: r[n] = (r[m] & 0xFFFF0000u) | ((r[m] & 0x00FFu) << 8) | ((r[m] >> 8) & 0x00FFu); break; // SWAP.B
             case 0x9: r[n] = (r[m] << 16) | (r[m] >> 16); break; // SWAP.W
-            case 0xB: r[n] = static_cast<uint32_t>(-static_cast<int32_t>(r[m])); break; // NEG
+            case 0xB: r[n] = 0u - r[m]; break; // NEG wraps even for 0x80000000
             case 0xC: r[n] = r[m] & 0xFFu; break;   // EXTU.B
             case 0xD: r[n] = r[m] & 0xFFFFu; break; // EXTU.W
             case 0xE: r[n] = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(r[m]))); break;  // EXTS.B
@@ -219,7 +246,7 @@ public:
             break;
 
         case 0x7: // ADD #imm,Rn
-            r[n] = static_cast<uint32_t>(static_cast<int32_t>(r[n]) + s8);
+            r[n] += static_cast<uint32_t>(s8);
             break;
 
         case 0x8:
@@ -231,8 +258,12 @@ public:
             case 0x8: set_t(r[0] == static_cast<uint32_t>(s8)); break; // CMP/EQ #imm,R0
             case 0x9: if (get_t()) { direct_branch = true; direct_target = pc + 4 + static_cast<uint32_t>(s8 * 2); } break; // BT
             case 0xB: if (!get_t()) { direct_branch = true; direct_target = pc + 4 + static_cast<uint32_t>(s8 * 2); } break; // BF
-            case 0xD: if (get_t()) { schedule_delay = true; new_delay_target = pc + 4 + static_cast<uint32_t>(s8 * 2); } break; // BT/S
-            case 0xF: if (!get_t()) { schedule_delay = true; new_delay_target = pc + 4 + static_cast<uint32_t>(s8 * 2); } break; // BF/S
+            case 0xD: // BT/S
+            case 0xF: // BF/S
+                // An untaken delayed branch still has a delay slot on SH-4.
+                schedule_delay = true;
+                new_delay_target = pc + 4 + (get_t() == (n == 0xD) ? static_cast<uint32_t>(s8 * 2) : 0u);
+                break;
             default: faulted = true; fault_reason = "unsupported_sh4_opcode_8"; break;
             }
             break;

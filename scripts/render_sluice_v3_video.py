@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTS = ROOT / "ports" / "quake-idea0002"
 sys.path.insert(0, str(PORTS))
 
-from build_classick_wad import build_wad
+from build_classick_wad import read_sluice_wad
 from build_sluice_guest import (
     ADDR_GATE_TRIGGERED,
     ADDR_INPUT_CONSUMED,
@@ -45,7 +45,6 @@ from build_sluice_v2_guest import (
     ADDR_SH4_RELEASED,
     ADDR_WAD_FACES_LOADED,
     ADDR_Z80_ACK_BYTE,
-    DEFAULT_WAD_PATH,
     GENESIS_HUD_PALETTE_RGB,
     SH4_MAILBOX_BASE,
     SH4_RECIP_TABLE,
@@ -943,9 +942,7 @@ def main():
     contract = json.loads(CONTRACT_V3_PATH.read_text(encoding="utf-8"))
     abi = contract["guest_abi"]
 
-    if not DEFAULT_WAD_PATH.exists():
-        build_wad(Path(r"C:\Repos\ClasSICK-Assets"), DEFAULT_WAD_PATH.parent)
-    wad_bytes = DEFAULT_WAD_PATH.read_bytes()
+    wad_bytes = read_sluice_wad(guest_dir)
 
     dc_sdram = bytearray(0x40000)
     sh4_code = build_sh4_animated_3d()

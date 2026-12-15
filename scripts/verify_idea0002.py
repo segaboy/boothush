@@ -90,6 +90,10 @@ def verify_ledger(lock_doc: dict, ledger_doc: dict, run_manifest: dict | None = 
 
     # Check run manifest integrity & causal requirements for every game_proven row
     if run_manifest is not None:
+        if run_manifest.get("status") != "tick_limit" or run_manifest.get("exit_code") != 0 or "fault" in run_manifest:
+            errors.append("guest run did not reach its requested tick limit cleanly")
+        if run_manifest.get("video", {}).get("dropped_frames", 0):
+            errors.append("incomplete frame capture")
         if run_manifest.get("lock_sha256") != lock_hash:
             errors.append("run_manifest lock_sha256 mismatch")
         if run_manifest.get("execution_scope") == "host_injected":
@@ -102,6 +106,13 @@ def verify_ledger(lock_doc: dict, ledger_doc: dict, run_manifest: dict | None = 
     for iid, row in seen_rows.items():
         if row.get("evidence_status") != "game_proven":
             continue
+        if run_manifest is None:
+            errors.append(f"game_proven row {iid} requires a BootHush run manifest")
+        if iid in expected and (row.get("role") != expected[iid]["role"] or
+                                row.get("backend_kind") != expected[iid].get("backend_kind")):
+            errors.append(f"hardware role or backend mismatch on {iid}")
+        if iid in expected and expected[iid].get("backend_kind") in (None, "unimplemented"):
+            errors.append(f"unimplemented device {iid} cannot be game_proven")
         if not row.get("consumer"):
             errors.append(f"game_proven row {iid} has no real consumer")
         if not row.get("measured_change") or not row.get("controlled_intervention"):
@@ -112,6 +123,13 @@ def verify_ledger(lock_doc: dict, ledger_doc: dict, run_manifest: dict | None = 
             # Verify guest image hash binding
             if row.get("guest_image_hashes") != run_manifest.get("guest_image_hashes"):
                 errors.append(f"guest_image_hashes mismatch on {iid} (trace substituted from another build)")
+            if row.get("replay_hash") != run_manifest.get("input_sha256"):
+                errors.append(f"input replay mismatch on {iid}")
+            retained = run_manifest.get("trace", {}).get("retained", 0)
+            if any(type(n) is not int or not 1 <= n <= retained for n in row.get("trace_event_ids", [])):
+                errors.append(f"invalid trace event ID on {iid}")
+            if row.get("artifact_hashes", {}).get("trace_jsonl") != run_manifest.get("artifacts", {}).get("trace_sha256"):
+                errors.append(f"trace identity mismatch on {iid}")
             role = row.get("role", "")
             if role in ("cpu", "audio_cpu", "sub_cpu"):
                 m = run_manifest.get("masters", {}).get(iid, {})
@@ -165,7 +183,8 @@ def verify_ledger(lock_doc: dict, ledger_doc: dict, run_manifest: dict | None = 
             rec("support_helpers")
 
     integrity_ok = len(errors) == 0
-    full_release = integrity_ok and (cats["all_instances"]["game_proven"] == cats["all_instances"]["total"])
+    full_release = (integrity_ok and run_manifest is not None and run_manifest.get("execution_scope") == "full_board"
+                    and cats["all_instances"]["game_proven"] == cats["all_instances"]["total"])
     return {
         "integrity_ok": integrity_ok,
         "full_release_qualified": full_release,
@@ -185,6 +204,45 @@ def run_bh(exe: Path, args: list[str]) -> tuple[int, dict]:
     if proc.stderr:
         raise RuntimeError(f"unexpected stderr: {proc.stderr}")
     return proc.returncode, json.loads(proc.stdout)
+
+
+def check_sluice_controls(forward, neutral, changed, mute_dsp, mute_tia):
+    """Require the observed outcomes before publishing the v1 participation ledger."""
+    runs = (forward, neutral, changed, mute_dsp, mute_tia)
+    for run in runs:
+        if (run["status"] != "tick_limit" or run["exit_code"] or run["trace"]["dropped"]
+                or run["input_accounting"]["pending"] or run["audio"]["mix"]["clipped"]
+                or run["lock_sha256"] != forward["lock_sha256"]
+                or run["guest_image_segments"] != forward["guest_image_segments"]):
+            raise RuntimeError("incomplete, clipped, or inconsistent Sluice control run")
+    for run, view, mask, pvs, riot in (
+        (forward, 2, 8, "02000000", "ef010110"),
+        (neutral, 1, 7, "05000080", "ff000000"),
+        (changed, 1, 5, "01000080", "ff000000"),
+    ):
+        state, inputs = run["inspections"]
+        raw = bytes.fromhex(state["bytes"])
+        if (raw[8:12] != view.to_bytes(4, "big") or raw[20:24] != mask.to_bytes(4, "big")
+                or raw[64:68].hex() != pvs or inputs["bytes"] != riot or raw[44:48].hex() != "0000000f"
+                or raw[72:84].hex() != "aaaaaaaacccccccc55555555"
+                or raw[28:32] != (0xa5 if view == 2 else 0).to_bytes(4, "big")):
+            raise RuntimeError("unexpected Sluice guest state or malformed-row guard")
+        bridge = run["devices"]["board.bridge_2600_to_m68k"]
+        if bridge["writes_from_2600"] != view - 1 or bridge["acks_by_m68k"] != view - 1:
+            raise RuntimeError("unexpected latch handshake")
+    if len({r["video"]["frame_ppm_sha256"] for r in runs[:3]}) != 3 or (
+            neutral["video"]["tia_layer_ppm_sha256"] != changed["video"]["tia_layer_ppm_sha256"]
+            or neutral["video"]["tia_layer_ppm_sha256"] == forward["video"]["tia_layer_ppm_sha256"]
+            or neutral["audio"]["mix"]["peak"] or changed["audio"]["mix"]["peak"]):
+        raise RuntimeError("visual or audio control failed")
+    for run, muted, live in ((mute_dsp, "snes.dsp_sdsp", "atari2600.tia_audio"),
+                             (mute_tia, "atari2600.tia_audio", "snes.dsp_sdsp")):
+        if (run["muted_audio_sources"] != [muted] or run["audio"]["stems"][muted]["peak"]
+                or run["audio"]["mix"]["wav_sha256"] != forward["audio"]["stems"][live]["wav_sha256"]
+                or run["audio"]["mix"]["wav_sha256"] == forward["audio"]["mix"]["wav_sha256"]
+                or run["artifacts"]["trace_sha256"] != forward["artifacts"]["trace_sha256"]
+                or run["video"] != forward["video"] or run["inspections"] != forward["inspections"]):
+            raise RuntimeError("audio control failed or changed independent observations")
 
 
 def execute_full_driver(exe: Path, out_dir: Path) -> dict:
@@ -233,6 +291,16 @@ def execute_full_driver(exe: Path, out_dir: Path) -> dict:
         raise RuntimeError("one or more Sluice runs failed")
     if res_a != res_b:
         raise RuntimeError("repeat cold-boot runs diverged!")
+    check_sluice_controls(res_a, res_ctrl, res_1bit, res_mdsp, res_mtia)
+    for name, run in (("run_a", res_a), ("run_b", res_b), ("run_no_input", res_ctrl),
+                      ("run_1bit_pvs", res_1bit), ("run_mute_sdsp", res_mdsp), ("run_mute_tia", res_mtia)):
+        files = {"trace.jsonl": run["artifacts"]["trace_sha256"], "mix.wav": run["audio"]["mix"]["wav_sha256"],
+                 "frame.ppm": run["video"]["frame_ppm_sha256"], "frame_vdp_layer.ppm": run["video"]["vdp_layer_ppm_sha256"],
+                 "frame_tia_layer.ppm": run["video"]["tia_layer_ppm_sha256"]}
+        for source, stem in run["audio"]["stems"].items():
+            files["stem_" + source.replace(".", "_") + ".wav"] = stem["wav_sha256"]
+        if any(sha256_file(out_dir / name / path) != digest for path, digest in files.items()):
+            raise RuntimeError(f"capture bytes differ from the BootHush manifest for {name}")
 
     # Extract key trace event IDs from run_a/trace.jsonl
     trace_lines = [json.loads(line) for line in (out_dir / "run_a" / "trace.jsonl").read_text(encoding="utf-8").splitlines() if line]

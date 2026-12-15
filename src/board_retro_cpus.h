@@ -108,9 +108,11 @@ public:
         instruction_pc = pc;
         uint8_t op = mem_read(pc++);
         if (faulted) return 0;
-        unsigned cyc = 15; // 8048 machine cycle = 15 oscillator clocks
+        // The immediate loads, immediate XRL, jumps and MOVX forms below
+        // all take two MCS-48 machine cycles of 15 oscillator clocks each.
+        unsigned cyc = 30;
         switch (op) {
-        case 0x00: break; // NOP
+        case 0x00: cyc = 15; break; // NOP
         case 0x23: a = mem_read(pc++); break; // MOV A,#data
         case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF:
             r[op & 7] = mem_read(pc++); break; // MOV Rn,#data

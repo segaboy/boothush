@@ -7,9 +7,10 @@
 
 namespace boothush::board {
 
-// 1. GI AY-3-8914 PSG (Intellivision): 3 square-wave tone channels + 17-bit noise channel.
+// GI AY-3-8914 tone register subset. Noise and envelope synthesis remain unimplemented.
 class Ay38914Audio {
 public:
+    uint64_t chip_hz = 0;
     std::array<uint16_t, 3> period{};
     std::array<uint8_t, 3> vol{};
     std::array<double, 3> phase{};
@@ -37,16 +38,16 @@ public:
         else if (reg >= 11 && reg <= 13) vol[reg - 11] = static_cast<uint8_t>(val & 0x0Fu);
     }
 
-    int16_t step_sample(double sample_rate = 44100.0) {
+    int16_t step_sample(uint64_t source_hz, double sample_rate) {
         int32_t acc = 0;
         for (int i = 0; i < 3; ++i) {
             if (vol[static_cast<size_t>(i)] == 0 || (enable & (1u << i))) continue;
             uint16_t p = period[static_cast<size_t>(i)] ? period[static_cast<size_t>(i)] : 1;
-            double hz = 55930.0 / static_cast<double>(p);
+            double hz = static_cast<double>(source_hz) / (16.0 * p);
             int32_t amp = static_cast<int32_t>(vol[static_cast<size_t>(i)]) * 110;
             acc += (phase[static_cast<size_t>(i)] < 0.5) ? amp : -amp;
             phase[static_cast<size_t>(i)] += hz / sample_rate;
-            if (phase[static_cast<size_t>(i)] >= 1.0) phase[static_cast<size_t>(i)] -= 1.0;
+            phase[static_cast<size_t>(i)] -= std::floor(phase[static_cast<size_t>(i)]);
         }
         return muted ? 0 : static_cast<int16_t>(acc);
     }
@@ -55,12 +56,13 @@ public:
         pcm_acc += static_cast<uint64_t>(cyc) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
+            if (stem_pcm.size() < 44100 * 15)
+                stem_pcm.push_back(step_sample(chip_hz ? chip_hz : clock_hz, static_cast<double>(out_rate)));
         }
     }
 };
 
-// 2. Multi-channel Wavetable PSG: reusable for PC Engine HuC6280 (6-ch) & WonderSwan Color SPHINX (4-ch).
+// Shared diagnostic oscillator. Guest wavetable uploads and chip-specific mixers are not implemented.
 class WavetablePsgAudio {
 public:
     struct Ch {
@@ -114,7 +116,7 @@ public:
     }
 };
 
-// 3. Atari Lynx Mikey 4-channel LFSR Audio (lynx.mikey_audio).
+// Atari Lynx Mikey register subset, with a square wave in place of the LFSR.
 class MikeyAudio {
 public:
     struct Ch { int8_t vol = 0; uint8_t reload = 0; uint8_t ctrl = 0; double phase = 0.0; };
@@ -143,7 +145,7 @@ public:
             int32_t amp = static_cast<int32_t>(c.vol < 0 ? -c.vol : c.vol) * 14;
             acc += (c.phase < 0.5) ? amp : -amp;
             c.phase += hz / sample_rate;
-            if (c.phase >= 1.0) c.phase -= 1.0;
+            c.phase -= std::floor(c.phase);
         }
         return muted ? 0 : static_cast<int16_t>(acc);
     }
@@ -226,7 +228,18 @@ public:
 
     // Simple deterministic MMIO layout per voice (8 bytes/voice):
     // +0: freq_lo, +1: freq_hi, +2: vol, +3: ctrl (bit7=enable, bits1..0=wave)
+    // +4..+7: reserved, read zero. The board bridge translates byte lanes.
+    uint32_t read(uint32_t offset, uint8_t width) const {
+        if (offset & 4u) return 0;
+        const Voice &voice = voices[(offset >> 3) & 7u];
+        uint32_t packed = voice.freq_hz | (static_cast<uint32_t>(voice.vol) << 16) |
+                          (static_cast<uint32_t>(voice.wave) << 24) |
+                          (voice.active ? 0x80000000u : 0u);
+        return (packed >> ((offset & 3u) * 8u)) & (0xFFFFFFFFu >> ((4u - width) * 8u));
+    }
+
     void write(uint32_t offset, uint32_t val, uint8_t width) {
+        if (offset & 4u) return;
         ++reg_writes;
         unsigned vi = (offset >> 3) & 7u;
         unsigned r = offset & 7u;
@@ -263,7 +276,7 @@ public:
             else s = (v.phase < 3.141592653589793) ? 1.0 : -1.0;
             acc += s * amp;
             v.phase += kTwoPi * hz / sample_rate;
-            if (v.phase >= kTwoPi) v.phase -= kTwoPi;
+            if (v.phase >= kTwoPi) v.phase = std::fmod(v.phase, kTwoPi);
         }
         return muted ? 0 : static_cast<int16_t>(acc);
     }

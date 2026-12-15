@@ -2701,6 +2701,7 @@ int wmain(int argc, wchar_t **argv)
              "              --board-validate LOCK.json [--report REPORT.json]\n"
              "              --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
              "              --ticks N --timeout-ms N [--evidence DIR] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
+             "              [--video-fps 1..60] [--inspect-bank BANK:OFFSET:LENGTH]\n"
              "Inspect only: --verify-x64-media DISK [--expect-efi EFI_FILE] (no execution)\n"
              "Map only: --map-x64-media DISK --load-base ADDRESS (no execution)\n"
              "Experimental x64 instruction probe: --probe-x64-software DISK --steps N (no firmware)\n"
@@ -2726,8 +2727,8 @@ int wmain(int argc, wchar_t **argv)
              "  --mac-exception-vector 1 reports synchronous exception count, last vector and delivery at this boundary.\n"
              "  --mac-transfer-origin START_CYCLE reports recent data-read addresses and the final step class at a Mac PC stop.\n"
              "  --mac-transfer-writes 1 includes recent data-write addresses in that observation.\n"
-             "  --mac-transfer-memory ADDRESS:LENGTH retains only overlapping literal bus accesses.\n"
-        "  --mac-floppy-state 1 adds a side-effect-free modeled IWM snapshot and activity counters.\n"
+             "  --mac-transfer-memory ADDRESS:LENGTH retains only overlapping literal bus accesses.");
+        puts("  --mac-floppy-state 1 adds a side-effect-free modeled IWM snapshot and activity counters.\n"
         "  --mac-floppy-bad-checksum TRACK:SECTOR injects a persistent synthetic sector checksum error.\n"
         "  --mac-floppy-bad-checksum-once TRACK:SECTOR alters only the first matching checksum nibble returned.\n"
              "Video: --video PATH [--video-fps 1..60] [--video-frames 1..3600] [--video-start CYCLE] (Y4M)\n"

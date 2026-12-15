@@ -7,7 +7,7 @@
 
 namespace boothush::board {
 
-// Authentic TI SN76489AN PSG (3 square-wave tone channels + 15-bit LFSR noise channel).
+// SN76489-family approximation (3 square-wave tone channels + 15-bit LFSR noise channel).
 // Reusable across Genesis (315-5313), Master System, ColecoVision, and Game Gear.
 class PsgSn76489 {
 public:
@@ -22,6 +22,7 @@ public:
     uint64_t writes = 0;
     bool muted = false;
     uint64_t psg_acc = 0;
+    uint64_t chip_hz = 0; // A paired CPU need not run at the PSG clock.
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
 
@@ -101,24 +102,29 @@ public:
         return static_cast<int16_t>(acc);
     }
 
-    // Advance PSG clocked in lockstep with host Z80 cycles (3,579,545 Hz -> PSG /16 = 223,721 Hz).
-    void tick(unsigned z80_cycles, uint64_t z80_clock_hz = 3579545, uint64_t out_rate = 44100) {
-        psg_acc += static_cast<uint64_t>(z80_cycles);
-        while (psg_acc >= 16) {
-            psg_acc -= 16;
-            step_psg_clock();
-        }
-        pcm_acc += static_cast<uint64_t>(z80_cycles) * out_rate;
-        while (pcm_acc >= z80_clock_hz) {
-            pcm_acc -= z80_clock_hz;
-            if (stem_pcm.size() < 44100 * 15) {
-                stem_pcm.push_back(current_sample());
+    // Advance to each PCM boundary in CPU clocks. Preserve the fractional
+    // device divider across instructions, including host bus waits.
+    void tick(unsigned cycles, uint64_t cpu_hz = 3579545, uint64_t out_rate = 44100) {
+        const uint64_t divider = 16 * cpu_hz;
+        while (cycles) {
+            const uint64_t until_sample = (cpu_hz - pcm_acc + out_rate - 1) / out_rate;
+            const auto elapsed = static_cast<unsigned>(until_sample < cycles ? until_sample : cycles);
+            cycles -= elapsed;
+            psg_acc += elapsed * (chip_hz ? chip_hz : cpu_hz);
+            while (psg_acc >= divider) {
+                psg_acc -= divider;
+                step_psg_clock();
+            }
+            pcm_acc += elapsed * out_rate;
+            while (pcm_acc >= cpu_hz) {
+                pcm_acc -= cpu_hz;
+                if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(current_sample());
             }
         }
     }
 };
 
-// Standalone Yamaha YM2612 OPN2 FM Synthesizer (6 channels, 2-op/4-op phase modulation + Ch6 DAC).
+// YM2612 register subset with two-operator synthesis and a channel 6 DAC.
 class FmYm2612 {
 public:
     struct Channel {
@@ -167,6 +173,7 @@ public:
         if (bank == 0 && reg == 0x2A) { dac_sample = val; return; }
         if (bank == 0 && reg == 0x2B) { dac_enabled = (val & 0x80) != 0; return; }
         if (bank == 0 && reg == 0x28) { // Key On/Off
+            if ((val & 3u) == 3u) return; // No channel is selected by codes 3 and 7.
             unsigned cidx = val & 7;
             if (cidx >= 4) cidx -= 1;
             if (cidx < 6) {
@@ -223,8 +230,8 @@ public:
             acc += car_sig;
             c.phase_mod += kTwoPi * (hz * mul_mod) / sample_rate;
             c.phase_car += kTwoPi * (hz * mul_car) / sample_rate;
-            if (c.phase_mod >= kTwoPi) c.phase_mod -= kTwoPi;
-            if (c.phase_car >= kTwoPi) c.phase_car -= kTwoPi;
+            if (c.phase_mod >= kTwoPi) c.phase_mod = std::fmod(c.phase_mod, kTwoPi);
+            if (c.phase_car >= kTwoPi) c.phase_car = std::fmod(c.phase_car, kTwoPi);
             if (!c.key_on) c.env *= 0.996;
             else if (c.env > 0.25) c.env *= 0.9997;
         }
@@ -249,9 +256,12 @@ public:
 // Standalone Atari POKEY (C012294) 4-channel programmable poly-counter sound generator (Atari 5200).
 class PokeyAudio {
 public:
+    uint64_t chip_hz = 0;
     std::array<uint8_t, 4> audf{};
     std::array<uint8_t, 4> audc{};
-    std::array<double, 4> phase{};
+    // Elapsed source clocks in units of 1/output_rate, modulo the divider.
+    std::array<uint64_t, 4> phase{};
+    std::array<bool, 4> positive{};
     uint32_t lfsr = 0x1FFFFu;
     uint8_t audctl = 0;
     uint64_t reg_writes = 0;
@@ -262,7 +272,8 @@ public:
     void reset() {
         audf.fill(0);
         audc.fill(0);
-        phase.fill(0.0);
+        phase.fill(0);
+        positive.fill(true);
         lfsr = 0x1FFFFu;
         audctl = 0;
         reg_writes = 0;
@@ -278,28 +289,43 @@ public:
             else audc[reg >> 1] = val;
         } else if (reg == 8) {
             audctl = val;
+        } else if (reg == 9) { // STIMER, approximated at the guest write boundary.
+            phase.fill(0);
+            positive.fill(true);
         }
     }
 
-    int16_t step_sample(double sample_rate = 44100.0) {
+    // Atari POKEY C012294 documentation, AUDCTL "Exact Frequencies".
+    // Clocked high bytes use the combined divisor when a pair is joined.
+    uint32_t divider(unsigned i) const {
+        const bool joined = (i & 1u) && (audctl & (i < 2 ? 0x10u : 0x08u));
+        const bool direct = (joined || !(i & 1u)) && (audctl & (i < 2 ? 0x40u : 0x20u));
+        const uint32_t n = joined ? (static_cast<uint32_t>(audf[i]) << 8) | audf[i-1] : audf[i];
+        if (direct) return n + (joined ? 7u : 4u);
+        return (n + 1u) * ((audctl & 1u) ? 114u : 28u);
+    }
+
+    int16_t step_sample(uint64_t clock_hz, uint64_t sample_rate) {
         int32_t acc = 0;
-        for (int i = 0; i < 4; ++i) {
-            uint8_t ctrl = audc[static_cast<size_t>(i)];
+        for (unsigned i = 0; i < 4; ++i) {
+            const uint64_t half = sample_rate * divider(i);
+            phase[i] += clock_hz;
+            const uint64_t edges = phase[i] / half;
+            phase[i] %= half;
+            if (edges & 1u) positive[i] = !positive[i];
+            uint8_t ctrl = audc[i];
             uint8_t vol = ctrl & 0x0F;
             if (vol == 0) continue;
-            uint8_t dist = (ctrl >> 5) & 7;
-            // Base 64 kHz POKEY divider clock -> hz = 63920 / (2 * (audf + 1))
-            double hz = 31960.0 / static_cast<double>(audf[static_cast<size_t>(i)] + 1u);
-            phase[static_cast<size_t>(i)] += hz / sample_rate;
-            if (phase[static_cast<size_t>(i)] >= 1.0) {
-                phase[static_cast<size_t>(i)] -= 1.0;
-                uint32_t bit = ((lfsr >> 0) ^ (lfsr >> 5)) & 1u;
-                lfsr = (lfsr >> 1) | (bit << 16);
-            }
             int32_t amp = static_cast<int32_t>(vol) * 140;
-            if (dist == 5 || dist == 7) { // Pure tone square wave
-                acc += (phase[static_cast<size_t>(i)] < 0.5) ? amp : -amp;
-            } else { // Poly distortion / metallic engine rumble
+            if (ctrl & 0x10u) {
+                acc += amp; // Volume-only mode bypasses the waveform.
+            } else if ((ctrl & 0xA0u) == 0xA0u) {
+                acc += positive[i] ? amp : -amp;
+            } else { // Approximate polynomial noise. Filters and poly combinations remain incomplete.
+                for (uint64_t edge = 0; edge < edges; ++edge) {
+                    uint32_t bit = (lfsr ^ (lfsr >> 5)) & 1u;
+                    lfsr = (lfsr >> 1) | (bit << 16);
+                }
                 acc += (lfsr & 1u) ? amp : -amp;
             }
         }
@@ -311,7 +337,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cpu_cycles) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            int16_t s = step_sample(static_cast<double>(out_rate));
+            int16_t s = step_sample(chip_hz ? chip_hz : clock_hz, out_rate);
             if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(s);
         }
     }
@@ -379,7 +405,7 @@ public:
     }
 };
 
-// Standalone Sony PlayStation 1 SPU (24-voice pitch/volume/ADSR synthesizer with reverb feedback).
+// PS1 SPU voice-control subset. The current oscillator and envelope are diagnostic approximations.
 class Ps1Spu {
 public:
     struct Voice {
@@ -421,18 +447,19 @@ public:
                 else if (reg == 1) voices[vi].vol_r = static_cast<int16_t>(val);
                 else if (reg == 2) voices[vi].pitch = val;
             }
-        } else if (offset == 0x188) { // KON lo (voices 0..15)
-            for (unsigned i = 0; i < 16; ++i) {
-                if (val & (1u << i)) {
+        } else if (offset == 0x188 || offset == 0x18A || offset == 0x18C || offset == 0x18E) {
+            // KON / KOFF are 24-bit masks across adjacent low and high halfwords.
+            const unsigned first = (offset & 2u) ? 16u : 0u;
+            for (unsigned i = first; i < first + 16 && i < voices.size(); ++i) {
+                if (!(val & (1u << (i - first)))) continue;
+                if (offset & 4u) {
+                    voices[i].key_on = false;
+                } else {
                     voices[i].key_on = true;
                     voices[i].phase = 0.0;
                     voices[i].env = 1.0;
                     ++kon_events;
                 }
-            }
-        } else if (offset == 0x18C) { // KOFF lo
-            for (unsigned i = 0; i < 16; ++i) {
-                if (val & (1u << i)) voices[i].key_on = false;
             }
         } else if (offset == 0x1AA) { // SPUCNT
             spucnt = val;

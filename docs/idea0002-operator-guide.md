@@ -1,5 +1,47 @@
 # IDEA-0002 Operator Guide
 
+## Guest-only regression
+
+Use a fresh output directory. With LLVM-MinGW Clang, Ninja, Python and CMake on PATH,
+run the following from the checkout.
+
+```powershell
+cmake -S . -B out/idea0002-audit-v6 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBOOTHUSH_GUEST_ONLY=ON
+cmake --build out/idea0002-audit-v6 -j 5
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 4
+```
+
+The default build retains the three historical host references. The guest-only
+suite excludes these and adds a preflight to reject a stale host WAD helper.
+See [Linux build](linux-build.md) for the GNU Make equivalent.
+
+## Custom machine evidence
+
+The manifest lists all loaded segments in order in `guest_image_segments`.
+The legacy per-bank hash refers to the last image. A segment's optional `sha256`
+pins the source bytes. Keep the loaded segments, replay hash and ordered
+`applied_overlays` together when comparing runs. An overlay modifies the
+emulated bank before reset. Source files stay unchanged.
+
+The CLI rejects unknown mute targets, invalid pin values and out-of-bank probes.
+Use up to 128 overlays and 128 inspections per run, 1 through 4,096 bytes per
+inspection. Resident bank storage is limited to 512 MiB. Use a new evidence
+directory per run. An output error invalidates the run, including partial files.
+
+Timed video samples start at frame 1. The target for sample n is
+`ceil(n * 1000000000 / fps)` ns. Each record gives requested and observed
+guest nanoseconds and the PPM name and hash. This samples the compositor at
+a scheduler boundary. It does not imply synchronized donor VBLs. Check
+`video.dropped_frames` after the 1,200-frame retention limit and inspect the
+audio stem source, expected, dropped and padded sample counts. A zero final
+clip count alone says nothing about the accuracy of the synthesis.
+
+An address window for a cartridge math unit or console DSP may explicitly set
+`register_layout` to `master-endian-v1` for register access in master byte
+order. Legacy windows retain their existing lane conventions. Memory banks
+remain byte-addressable storage. Wait states are expressed in master cycles.
+CPU instructions and device interfaces model subsets of the physical parts.
+
 ## CLI Reference
 
 ```powershell

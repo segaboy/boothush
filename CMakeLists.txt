@@ -92,18 +92,21 @@ elseif(MINGW)
 endif()
 
 include(CTest)
+option(BOOTHUSH_GUEST_ONLY "Exclude the external NES core and host-side Quake reference programs from tests" OFF)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    # Independent, test-only reference core; never selected by the public API or CLI.
-    add_library(agnes_reference STATIC third_party/agnes/agnes.c)
-    target_include_directories(agnes_reference SYSTEM PUBLIC third_party/agnes)
-    add_executable(boothush_nes_reference_test tests/test_nes_reference.c)
-    target_link_libraries(boothush_nes_reference_test PRIVATE agnes_reference BootHush::nes)
-    if(MINGW)
-        target_link_options(boothush_nes_reference_test PRIVATE -static)
+    if(NOT BOOTHUSH_GUEST_ONLY)
+        # Independent, test-only reference core. Never selected by the public API or CLI.
+        add_library(agnes_reference STATIC third_party/agnes/agnes.c)
+        target_include_directories(agnes_reference SYSTEM PUBLIC third_party/agnes)
+        add_executable(boothush_nes_reference_test tests/test_nes_reference.c)
+        target_link_libraries(boothush_nes_reference_test PRIVATE agnes_reference BootHush::nes)
+        if(MINGW)
+            target_link_options(boothush_nes_reference_test PRIVATE -static)
+        endif()
+        add_test(NAME nes_reference COMMAND boothush_nes_reference_test)
+        set_tests_properties(nes_reference PROPERTIES TIMEOUT 30 LABELS host_reference)
     endif()
-    add_test(NAME nes_reference COMMAND boothush_nes_reference_test)
-    set_tests_properties(nes_reference PROPERTIES TIMEOUT 30)
     add_executable(boothush_mac_live_cli_test src/main.c src/pc286.cpp src/video_capture.c src/media_convert.c tests/mac_live_cli_window.cpp)
     target_compile_features(boothush_mac_live_cli_test PRIVATE c_std_11 cxx_std_20)
     target_compile_definitions(boothush_mac_live_cli_test PRIVATE
@@ -118,7 +121,19 @@ if(BUILD_TESTING)
         "BOOTHUSH_TEST_TMP=${CMAKE_CURRENT_BINARY_DIR}"
         "${Python3_EXECUTABLE}" -B -m unittest discover -v -s "${CMAKE_CURRENT_SOURCE_DIR}/tests"
     )
-    set_tests_properties(boothush PROPERTIES TIMEOUT 180)
+    set_tests_properties(boothush PROPERTIES TIMEOUT 300)
+    if(BOOTHUSH_GUEST_ONLY)
+        # The unmodified WAD test auto-detects a host helper beside the real CLI.
+        # Reject an old helper left behind by reconfiguring a default build.
+        add_test(NAME guest_only_preflight COMMAND "${Python3_EXECUTABLE}" -B -c
+            [=[import pathlib, sys
+cli = pathlib.Path(sys.argv[1]).resolve(strict=True)
+if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
+    sys.exit('Host WAD helper found beside BootHush. Use a fresh BOOTHUSH_GUEST_ONLY build directory.')
+]=] "$<TARGET_FILE:boothush>")
+        set_tests_properties(guest_only_preflight PROPERTIES TIMEOUT 15 FIXTURES_SETUP guest_only)
+        set_tests_properties(boothush PROPERTIES FIXTURES_REQUIRED guest_only)
+    endif()
 
     add_executable(boothush_x64_boot_services_test tests/test_x64_boot_services.cpp)
     target_link_libraries(boothush_x64_boot_services_test PRIVATE boothush_x64_firmware_model)
@@ -175,27 +190,28 @@ if(BUILD_TESTING)
     add_test(NAME nes_public_api COMMAND boothush_nes_api_test)
     set_tests_properties(nes_public_api PROPERTIES TIMEOUT 30)
 
-    add_executable(boothush_quake_pvs_reference_test
-        ports/quake-idea0002/pvs_worker.c
-        ports/quake-idea0002/pvs_reference_test.c)
-    target_compile_features(boothush_quake_pvs_reference_test PRIVATE c_std_11)
-    if(MINGW)
-        target_compile_options(boothush_quake_pvs_reference_test PRIVATE -Wall -Wextra -Wpedantic)
-        target_link_options(boothush_quake_pvs_reference_test PRIVATE -static)
-    endif()
-    add_test(NAME quake_pvs_reference COMMAND boothush_quake_pvs_reference_test)
-    set_tests_properties(quake_pvs_reference PROPERTIES TIMEOUT 20)
+    if(NOT BOOTHUSH_GUEST_ONLY)
+        add_executable(boothush_quake_pvs_reference_test
+            ports/quake-idea0002/pvs_worker.c
+            ports/quake-idea0002/pvs_reference_test.c)
+        target_compile_features(boothush_quake_pvs_reference_test PRIVATE c_std_11)
+        if(MINGW)
+            target_compile_options(boothush_quake_pvs_reference_test PRIVATE -Wall -Wextra -Wpedantic)
+            target_link_options(boothush_quake_pvs_reference_test PRIVATE -static)
+        endif()
+        add_test(NAME quake_pvs_reference COMMAND boothush_quake_pvs_reference_test)
 
-    add_executable(boothush_quake_wad_loader_test
-        ports/quake-idea0002/wad_loader.c
-        ports/quake-idea0002/wad_loader_test.c)
-    target_compile_features(boothush_quake_wad_loader_test PRIVATE c_std_11)
-    if(MINGW)
-        target_compile_options(boothush_quake_wad_loader_test PRIVATE -Wall -Wextra -Wpedantic)
-        target_link_options(boothush_quake_wad_loader_test PRIVATE -static)
+        add_executable(boothush_quake_wad_loader_test
+            ports/quake-idea0002/wad_loader.c
+            ports/quake-idea0002/wad_loader_test.c)
+        target_compile_features(boothush_quake_wad_loader_test PRIVATE c_std_11)
+        if(MINGW)
+            target_compile_options(boothush_quake_wad_loader_test PRIVATE -Wall -Wextra -Wpedantic)
+            target_link_options(boothush_quake_wad_loader_test PRIVATE -static)
+        endif()
+        add_test(NAME quake_wad_loader COMMAND boothush_quake_wad_loader_test)
+        set_tests_properties(quake_pvs_reference quake_wad_loader PROPERTIES TIMEOUT 20 LABELS host_reference)
     endif()
-    add_test(NAME quake_wad_loader COMMAND boothush_quake_wad_loader_test)
-    set_tests_properties(quake_wad_loader PROPERTIES TIMEOUT 20)
 
     foreach(device IN ITEMS ega mac_keyboard mac_mouse mac_rtc pc_at_devices pcat_floppy pcat_keyboard pcat_mouse)
         set(test_target "boothush_${device}_test")

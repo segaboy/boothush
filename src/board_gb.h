@@ -73,14 +73,16 @@ public:
             default: a = v; break;
             }
         };
-        auto add8 = [&](uint8_t v) {
-            uint16_t s = static_cast<uint16_t>(a) + v;
-            f = static_cast<uint8_t>(((s & 0xFF) == 0 ? FLAG_Z : 0) | (s > 0xFF ? FLAG_C : 0));
+        auto add8 = [&](uint8_t v, unsigned carry = 0) {
+            unsigned s = a + v + carry;
+            f = static_cast<uint8_t>(((s & 0xFF) == 0 ? FLAG_Z : 0) | (s > 0xFF ? FLAG_C : 0) |
+                                     ((a ^ v ^ s) & 0x10 ? FLAG_H : 0));
             a = static_cast<uint8_t>(s);
         };
-        auto sub8 = [&](uint8_t v, bool store) {
-            uint8_t res = static_cast<uint8_t>(a - v);
-            f = static_cast<uint8_t>((res == 0 ? FLAG_Z : 0) | FLAG_N | (a < v ? FLAG_C : 0));
+        auto sub8 = [&](uint8_t v, bool store, unsigned borrow = 0) {
+            uint8_t res = static_cast<uint8_t>(a - v - borrow);
+            f = static_cast<uint8_t>((res == 0 ? FLAG_Z : 0) | FLAG_N | (a < v + borrow ? FLAG_C : 0) |
+                                     ((a ^ v ^ res) & 0x10 ? FLAG_H : 0));
             if (store) a = res;
         };
 
@@ -91,12 +93,13 @@ public:
             uint8_t v = get_r(op & 7);
             switch ((op >> 3) & 7) {
             case 0: add8(v); break;
+            case 1: add8(v, (f & FLAG_C) != 0); break;
             case 2: sub8(v, true); break;
+            case 3: sub8(v, true, (f & FLAG_C) != 0); break;
             case 4: a &= v; f = (a == 0 ? FLAG_Z : 0) | FLAG_H; break;
             case 5: a ^= v; f = (a == 0 ? FLAG_Z : 0); break;
             case 6: a |= v; f = (a == 0 ? FLAG_Z : 0); break;
             case 7: sub8(v, false); break;
-            default: faulted = true; fault_reason = "unsupported_lr35902_alu"; break;
             }
         } else {
             switch (op) {
@@ -120,14 +123,14 @@ public:
                 unsigned idx = (op >> 3) & 7;
                 uint8_t v = static_cast<uint8_t>(get_r(idx) + 1);
                 set_r(idx, v);
-                f = static_cast<uint8_t>((v == 0 ? FLAG_Z : 0) | (f & FLAG_C));
+                f = static_cast<uint8_t>((v == 0 ? FLAG_Z : 0) | (f & FLAG_C) | ((v & 15) == 0 ? FLAG_H : 0));
                 break;
             }
             case 0x05: case 0x0D: case 0x15: case 0x1D: case 0x25: case 0x2D: case 0x35: case 0x3D: {
                 unsigned idx = (op >> 3) & 7;
                 uint8_t v = static_cast<uint8_t>(get_r(idx) - 1);
                 set_r(idx, v);
-                f = static_cast<uint8_t>((v == 0 ? FLAG_Z : 0) | FLAG_N | (f & FLAG_C));
+                f = static_cast<uint8_t>((v == 0 ? FLAG_Z : 0) | FLAG_N | (f & FLAG_C) | ((v & 15) == 15 ? FLAG_H : 0));
                 break;
             }
             case 0x06: case 0x0E: case 0x16: case 0x1E: case 0x26: case 0x2E: case 0x36: case 0x3E:
@@ -138,12 +141,27 @@ public:
             case 0x30: { int8_t rel = static_cast<int8_t>(fetch8()); if (!(f & FLAG_C)) { pc = static_cast<uint16_t>(pc + rel); cyc = 12; } else cyc = 8; break; }
             case 0x38: { int8_t rel = static_cast<int8_t>(fetch8()); if (f & FLAG_C) { pc = static_cast<uint16_t>(pc + rel); cyc = 12; } else cyc = 8; break; }
             case 0xC3: pc = fetch16(); cyc = 16; break;
-            case 0xC2: { uint16_t dst = fetch16(); if (!(f & FLAG_Z)) pc = dst; cyc = 16; break; }
-            case 0xCA: { uint16_t dst = fetch16(); if (f & FLAG_Z) pc = dst; cyc = 16; break; }
+            case 0xC2: case 0xCA: case 0xD2: case 0xDA: {
+                uint16_t dst = fetch16();
+                bool take = ((f & ((op & 0x10) ? FLAG_C : FLAG_Z)) != 0) == ((op & 8) != 0);
+                if (take) pc = dst;
+                cyc = take ? 16 : 12;
+                break;
+            }
             case 0xCD: { uint16_t dst = fetch16(); push16(pc); pc = dst; cyc = 24; break; }
             case 0xC9: pc = pop16(); cyc = 16; break;
+            case 0xF5: push16(static_cast<uint16_t>((a << 8) | f)); cyc = 16; break; // PUSH AF
+            case 0xF1: {
+                uint16_t af = pop16();
+                a = static_cast<uint8_t>(af >> 8);
+                f = static_cast<uint8_t>(af & 0xF0);
+                cyc = 12;
+                break;
+            }
             case 0xC6: add8(fetch8()); cyc = 8; break;
+            case 0xCE: add8(fetch8(), (f & FLAG_C) != 0); cyc = 8; break;
             case 0xD6: sub8(fetch8(), true); cyc = 8; break;
+            case 0xDE: sub8(fetch8(), true, (f & FLAG_C) != 0); cyc = 8; break;
             case 0xE6: a &= fetch8(); f = (a == 0 ? FLAG_Z : 0) | FLAG_H; cyc = 8; break;
             case 0xEE: a ^= fetch8(); f = (a == 0 ? FLAG_Z : 0); cyc = 8; break;
             case 0xF6: a |= fetch8(); f = (a == 0 ? FLAG_Z : 0); cyc = 8; break;

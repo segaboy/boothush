@@ -1,5 +1,13 @@
 # Native Linux build (headless)
 
+For IDEA-0002 guest qualification use a fresh output directory and run
+`make -f Makefile.linux BOOTHUSH_GUEST_ONLY=ON OUT=out/linux-board -j4 check`.
+This excludes the alternate NES core and standalone host PVS and WAD executables.
+The Windows CMake equivalent is `-DBOOTHUSH_GUEST_ONLY=ON`. Both paths check
+for an old host WAD test helper beside the emulator. The Python suite exercises
+the custom board through the built CLI. Use a sibling ClasSICK-Assets checkout
+for the artwork-dependent Sluice builders. See the [board guide](idea0002-operator-guide.md).
+
 BootHush's Windows build is unchanged. This page covers a second, headless build for Linux hosts, so that
 developers and automation can run the Mac 128K, 286 PC and NES profiles on a Linux workstation, VM or CI
 runner without Windows or Wine.

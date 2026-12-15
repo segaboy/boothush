@@ -49,7 +49,13 @@ struct JsonValue {
     bool as_bool(bool def = false) const { return is_bool() ? std::get<bool>(data) : def; }
     int64_t as_int(int64_t def = 0) const {
         if (is_int()) return std::get<int64_t>(data);
-        if (is_double()) return static_cast<int64_t>(std::get<double>(data));
+        if (is_double()) {
+            const double v = std::get<double>(data);
+            // INT64_MAX rounds up to 2^63 as a double. Check the open upper
+            // bound before converting so a malformed manifest cannot overflow.
+            if (v >= -0x1p63 && v < 0x1p63 && std::trunc(v) == v)
+                return static_cast<int64_t>(v);
+        }
         return def;
     }
     uint64_t as_u64(uint64_t def = 0) const {

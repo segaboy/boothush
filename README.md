@@ -1,5 +1,10 @@
 # BootHush
 
+For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
+and [qualification record](docs/idea0002-progress.md). Configure a fresh build with
+`-DBOOTHUSH_GUEST_ONLY=ON` to run these guests exclusively through BootHush.
+The custom machine has its own lock, guest image and evidence contracts.
+
 The [EGA guide](docs/ega.md) includes an original diagnostic-font generator for
 readable 286 installer/error captures without a firmware font.
 

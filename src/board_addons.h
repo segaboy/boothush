@@ -139,8 +139,8 @@ public:
     }
 };
 
-// 2. Hardware Math / Geometry / Decompression Cartridge Add-On Coprocessor:
-// Supports Sega Virtua Processor (SVP SSP1601), SNES DSP-1, SNES Cx4, SNES S-DD1, and SNES SPC7110.
+// 2. Board-defined cartridge command interface. These operations cover the
+// Sluice fixture only. They do not execute the original coprocessor firmware.
 class CartridgeCoprocUnit {
 public:
     enum class Kind { Svp, Dsp1, Cx4, Sdd1, Spc7110 };
@@ -163,9 +163,13 @@ public:
         return v;
     }
 
-    void write(uint32_t offset, uint32_t val, uint8_t width) {
-        ++reg_writes;
+    bool write(uint32_t offset, uint32_t val, uint8_t width) {
         unsigned idx = (offset >> 2) & 0x0Fu;
+        // Only a transfer that includes the opcode lane can strobe a command.
+        // A big-endian bridge sends the high half of MOVE.L first.
+        uint32_t cmd = offset == 0 ? (val & 0xFFu) : 0;
+        if (cmd > 1 && !(cmd == 2 && kind == Kind::Dsp1)) return false;
+        ++reg_writes;
         if (width == 1) {
             unsigned sh = (offset & 3u) * 8u;
             regs[idx] = (regs[idx] & ~(0xFFu << sh)) | ((val & 0xFFu) << sh);
@@ -175,11 +179,11 @@ public:
         } else {
             regs[idx] = val;
         }
-        // Writing command register (offset 0x00, idx 0) with non-zero opcode executes the hardware operation!
-        if (idx == 0 && (regs[0] & 0xFFu) != 0) {
-            execute_op(regs[0] & 0xFFu);
+        if (cmd != 0) {
+            execute_op(cmd);
             regs[0] = 0; // Ready
         }
+        return true;
     }
 
     void execute_op(uint32_t cmd) {
@@ -193,8 +197,13 @@ public:
             // cmd=1: (x=regs[1], z=regs[2], cos=regs[3] Q12, sin=regs[4] Q12) -> x'=(x*cos-z*sin)>>12, z'=(x*sin+z*cos)>>12
             if (cmd == 1) {
                 int32_t cs = c, sn = static_cast<int32_t>(regs[4]);
-                regs[8] = static_cast<uint32_t>((static_cast<int64_t>(a) * cs - static_cast<int64_t>(b) * sn) >> 12);
-                regs[9] = static_cast<uint32_t>((static_cast<int64_t>(a) * sn + static_cast<int64_t>(b) * cs) >> 12);
+                // Both products fit int64_t. Combine their bit patterns modulo
+                // 2^64 so even INT32_MIN * INT32_MIN twice is well-defined.
+                auto product = [](int32_t x, int32_t y) {
+                    return static_cast<uint64_t>(static_cast<int64_t>(x) * y);
+                };
+                regs[8] = static_cast<uint32_t>((product(a, cs) - product(b, sn)) >> 12);
+                regs[9] = static_cast<uint32_t>((product(a, sn) + product(b, cs)) >> 12);
                 regs[10] = 0x53565021u; // 'SVP!'
             }
             break;
@@ -206,7 +215,7 @@ public:
                 regs[9] = static_cast<uint32_t>(static_cast<int32_t>(std::round(std::cos(rad) * 32767.0)));
                 regs[10] = 0x44535031u; // 'DSP1'
             } else {
-                regs[8] = static_cast<uint32_t>(a * b + c);
+                regs[8] = regs[1] * regs[2] + regs[3];
                 regs[10] = 0x44535031u;
             }
             break;
@@ -217,14 +226,14 @@ public:
             regs[10] = 0x43583421u; // 'CX4!'
             break;
         case Kind::Sdd1:
-            // SNES S-DD1 hardware tile/RLE nibble-pack expansion: expands 16-bit seed -> 32-bit decompressed pattern
+            // Legacy fixture seed transform. This is not S-DD1 decompression.
             regs[8] = ((regs[1] & 0xFFFFu) << 16) ^ ((regs[1] & 0xFFFFu) * 0x1001u);
             regs[10] = 0x53444431u; // 'SDD1'
             break;
         case Kind::Spc7110:
             // SNES Sharp SPC7110: 32-bit hardware multiply & divide
-            regs[8] = static_cast<uint32_t>(a * b);
-            regs[9] = (b != 0) ? static_cast<uint32_t>(a / b) : 0u;
+            regs[8] = regs[1] * regs[2];
+            regs[9] = (b != 0) ? static_cast<uint32_t>(static_cast<int64_t>(a) / b) : 0u;
             regs[10] = 0x37313130u; // '7110'
             break;
         }
@@ -276,7 +285,7 @@ public:
             int32_t amp = static_cast<int32_t>(p.ctrl & 0x0F) * 95;
             acc += (p.phase < duty) ? amp : -amp;
             p.phase += hz / sample_rate;
-            if (p.phase >= 1.0) p.phase -= 1.0;
+            p.phase -= std::floor(p.phase);
         };
         run_p(p1);
         run_p(p2);
@@ -285,7 +294,7 @@ public:
             double amp = static_cast<double>(saw_rate) * 32.0;
             acc += static_cast<int32_t>((saw_phase * 2.0 - 1.0) * amp);
             saw_phase += hz / sample_rate;
-            if (saw_phase >= 1.0) saw_phase -= 1.0;
+            saw_phase -= std::floor(saw_phase);
         }
         return muted ? 0 : static_cast<int16_t>(acc);
     }

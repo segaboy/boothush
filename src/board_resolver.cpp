@@ -101,6 +101,7 @@ bool write_text_file(const std::string &path, const std::string &content, bool a
         return false;
     }
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.close();
     if (!out.good()) {
         error = "failed writing file: " + path;
         return false;
@@ -117,6 +118,12 @@ std::string compute_lock_sha256(const JsonValue &lock_doc) {
 }
 
 namespace {
+
+bool unsigned_field(const JsonValue &obj, const char *key, uint64_t maximum, bool required = false) {
+    if (!obj.has(key)) return !required;
+    const auto &v = obj.at(key);
+    return v.is_int() && v.as_int() >= 0 && v.as_u64() <= maximum;
+}
 
 bool is_cpu_role(const std::string &role) {
     return role == "cpu" || role == "audio_cpu" || role == "sub_cpu";
@@ -189,6 +196,22 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
                        {"Assign a distinct stable instance_id to every installed physical part"});
             return r;
         }
+        const auto &role = inst.at("role").as_string();
+        if (!inst.at("disabled").as_bool() && is_cpu_role(role) &&
+            (!unsigned_field(inst, "clock_hz", UINT32_MAX, true) || inst.at("clock_hz").as_u64() == 0)) {
+            make_error(r, "invalid_clock", "processor requires a positive 32-bit clock_hz", {id});
+            return r;
+        }
+        if (is_memory_role(role) || inst.at("backend_kind").as_string() == "memory_bank" ||
+            inst.at("backend_kind").as_string() == "memory_rom") {
+            const uint64_t cap = inst.at("capacity_bytes").as_u64();
+            if (!unsigned_field(inst, "capacity_bytes", INT64_MAX, true) ||
+                !unsigned_field(inst, "usable_bytes", cap) ||
+                (!inst.at("disabled").as_bool() && inst.at("usable_bytes").as_u64(cap) == 0)) {
+                make_error(r, "invalid_memory_cap", "invalid installed or usable memory capacity", {id});
+                return r;
+            }
+        }
         instances[id] = &inst;
     }
 
@@ -200,7 +223,7 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
         return r;
     }
     const JsonValue *boot_inst = instances[boot_cpu];
-    if (!is_cpu_role(boot_inst->at("role").as_string())) {
+    if (boot_inst->at("disabled").as_bool() || !is_cpu_role(boot_inst->at("role").as_string())) {
         make_error(r, "invalid_boot_cpu", "boot_cpu '" + boot_cpu + "' is not a programmable CPU (role=" +
                    boot_inst->at("role").as_string() + ")",
                    {boot_cpu}, {"Choose a programmable processor such as genesis.cpu_m68000"});
@@ -362,18 +385,53 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
                        {master, via, target}, {"Add controller '" + via + "' to the board helpers"});
             return r;
         }
-        if (size == 0) {
-            make_error(r, "invalid_address_map", "zero-size address window on master '" + master + "'", {master, target});
+        if (!unsigned_field(entry, "base", UINT32_MAX, true) ||
+            !unsigned_field(entry, "size", (1ULL << 32) - base, true) || !size ||
+            !unsigned_field(entry, "target_offset", UINT32_MAX) ||
+            !unsigned_field(entry, "bank_count", UINT32_MAX) ||
+            !unsigned_field(entry, "bank_size", UINT32_MAX) ||
+            !unsigned_field(entry, "bank_register", UINT32_MAX) ||
+            !unsigned_field(entry, "alias_mask", UINT32_MAX) ||
+            !unsigned_field(entry, "wait_states", UINT16_MAX)) {
+            make_error(r, "invalid_address_map", "invalid bus range or timing on master '" + master + "'", {master, target});
             return r;
         }
         const JsonValue *tinst = instances[target];
+        if (entry.has("allowed_widths")) {
+            const auto &widths = entry.at("allowed_widths").as_array();
+            if (widths.empty() || std::any_of(widths.begin(), widths.end(), [](const JsonValue &v) {
+                    return !v.is_int() || (v.as_int() != 1 && v.as_int() != 2 && v.as_int() != 4);
+                })) {
+                make_error(r, "invalid_address_map", "allowed_widths must contain byte widths 1, 2 or 4", {master, target});
+                return r;
+            }
+        }
+        if (entry.has("byte_lane") && entry.at("byte_lane").as_string() != "odd" &&
+            entry.at("byte_lane").as_string() != "even") {
+            make_error(r, "invalid_address_map", "invalid byte_lane", {master, target});
+            return r;
+        }
+        if (entry.has("register_layout")) {
+            static const std::set<std::string> layouts = {"console_dsp_audio", "helper_bank_selector",
+                "addon_svp", "addon_dsp1", "addon_cx4", "addon_sdd1", "addon_spc7110"};
+            if (entry.at("register_layout").as_string() != "master-endian-v1" ||
+                !layouts.count(tinst->at("backend_kind").as_string())) {
+                make_error(r, "invalid_address_map", "unsupported register_layout for mapped device", {master, target});
+                return r;
+            }
+        }
         if (is_memory_role(tinst->at("role").as_string())) {
             uint64_t usable = tinst->at("usable_bytes").as_u64(tinst->at("capacity_bytes").as_u64(0));
             uint64_t bank_count = entry.at("bank_count").as_u64(0);
             uint64_t bank_size = entry.at("bank_size").as_u64(0);
             uint64_t alias_mask = entry.at("alias_mask").as_u64(0);
-            if (bank_count > 0 && bank_size > 0) {
-                if (target_offset + bank_count * bank_size > usable) {
+            if (entry.has("bank_count") || entry.has("bank_size")) {
+                if (!bank_count || bank_size < size || alias_mask || via.empty() ||
+                    instances[via]->at("backend_kind").as_string() != "helper_bank_selector") {
+                    make_error(r, "invalid_address_map", "banked window needs a selector and non-overlapping pages", {master, target});
+                    return r;
+                }
+                if (target_offset > usable || bank_count > (usable - target_offset) / bank_size) {
                     make_error(r, "memory_cap_exceeded",
                                "banked window on '" + master + "' exceeds usable bytes (" +
                                    std::to_string(usable) + ") of '" + target + "'",
@@ -382,7 +440,7 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
                 }
             } else {
                 uint64_t effective_span = (alias_mask > 0 && alias_mask + 1 < size) ? (alias_mask + 1) : size;
-                if (target_offset + effective_span > usable) {
+                if (target_offset > usable || effective_span > usable - target_offset) {
                     make_error(r, "memory_cap_exceeded",
                                "window [" + std::to_string(base) + ",+" + std::to_string(size) + ") on '" +
                                    master + "' exceeds usable bytes (" + std::to_string(usable) + ") of '" + target + "'",
@@ -467,7 +525,19 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
             uint64_t h = dm.at("height").as_u64(0);
             uint64_t bpp = dm.at("bpp").as_u64(0);
             uint64_t overhead = dm.at("overhead_bytes").as_u64(0);
-            uint64_t needed = (w * h * bpp + 7) / 8 + overhead;
+            if (!unsigned_field(dm, "width", UINT32_MAX, true) || !w ||
+                !unsigned_field(dm, "height", UINT32_MAX, true) || !h ||
+                !unsigned_field(dm, "bpp", UINT32_MAX, true) || !bpp ||
+                !unsigned_field(dm, "overhead_bytes", INT64_MAX)) {
+                make_error(r, "invalid_display_mode", "invalid framebuffer dimensions or overhead", {dev, mem});
+                return r;
+            }
+            const __uint128_t required = (static_cast<__uint128_t>(w) * h * bpp + 7) / 8 + overhead;
+            if (required > UINT64_MAX) {
+                make_error(r, "framebuffer_exceeds_bank", "framebuffer byte count overflows", {dev, mem});
+                return r;
+            }
+            const uint64_t needed = static_cast<uint64_t>(required);
             uint64_t usable = instances[mem]->at("usable_bytes").as_u64(
                 instances[mem]->at("capacity_bytes").as_u64(0));
             if (needed > usable) {
@@ -619,7 +689,16 @@ ResolveReport resolve_board_from_file(const std::string &selection_path) {
     // Memory overrides map.
     std::map<std::string, const JsonValue *> mem_overrides;
     for (const auto &mo : sel.at("memory_overrides").as_array()) {
-        mem_overrides[mo.at("instance_id").as_string()] = &mo;
+        const auto &id = mo.at("instance_id").as_string();
+        const auto &mode = mo.at("mode").as_string();
+        if (id.empty() || mem_overrides.count(id) ||
+            (mode != "cap" && mode != "disabled" && mode != "expansion" && mode != "transplant") ||
+            (mode != "disabled" && (!unsigned_field(mo, "usable_bytes", INT64_MAX, true) ||
+                                    !mo.at("usable_bytes").as_u64()))) {
+            make_error(r, "invalid_memory_override", "duplicate or invalid memory override", {id});
+            return r;
+        }
+        mem_overrides[id] = &mo;
     }
 
     JsonValue lock;
@@ -667,6 +746,11 @@ ResolveReport resolve_board_from_file(const std::string &selection_path) {
             }
             if (mem_overrides.count(iid)) {
                 const JsonValue *ov = mem_overrides[iid];
+                if (!is_memory_role(inst.at("role").as_string())) {
+                    make_error(r, "invalid_memory_override", "override must identify a memory device", {iid});
+                    return r;
+                }
+                mem_overrides.erase(iid);
                 const std::string mode = ov->at("mode").as_string();
                 copy["memory_mode"] = mode;
                 if (ov->has("notes")) copy["memory_override_notes"] = ov->at("notes");
@@ -695,6 +779,11 @@ ResolveReport resolve_board_from_file(const std::string &selection_path) {
             }
             resolved_instances.push_back(std::move(copy));
         }
+    }
+
+    if (!mem_overrides.empty()) {
+        make_error(r, "invalid_memory_override", "override references an absent device", {mem_overrides.begin()->first});
+        return r;
     }
 
     // Add explicit custom board instances & helpers from selection.

@@ -57,11 +57,10 @@ public:
     void write_data16(uint16_t val) {
         ++data_writes;
         cmd_pending = false;
-        uint8_t inc = regs[15] ? regs[15] : 2;
+        uint8_t inc = regs[15]; // Zero intentionally repeats the same word.
         if ((cmd_code & 0x0F) == 0x01 && vram) { // VRAM write
-            uint16_t a = static_cast<uint16_t>(cmd_addr & 0xFFFE);
-            vram[a] = static_cast<uint8_t>(val >> 8);
-            vram[static_cast<uint16_t>(a + 1)] = static_cast<uint8_t>(val & 0xFF);
+            vram[cmd_addr] = static_cast<uint8_t>(val >> 8);
+            vram[cmd_addr ^ 1] = static_cast<uint8_t>(val & 0xFF);
         } else if ((cmd_code & 0x0F) == 0x03 && cram) { // CRAM write
             uint16_t a = static_cast<uint16_t>(cmd_addr & 0x7E);
             cram[a] = static_cast<uint8_t>(val >> 8);
@@ -70,8 +69,24 @@ public:
         cmd_addr = static_cast<uint16_t>(cmd_addr + inc);
     }
 
-    uint16_t read_ctrl16() const { return 0x3400; } // NTSC, VDP ready, FIFO empty
-    uint16_t read_data16() const { return 0; }
+    uint16_t read_ctrl16() {
+        cmd_pending = false;
+        return 0x3400; // Static status, no FIFO or scanline timing.
+    }
+    uint16_t read_data16() {
+        cmd_pending = false;
+        // Logical word readback. Prefetch and open-bus bits are not modeled.
+        uint16_t value = 0;
+        if ((cmd_code & 0x0F) == 0x00 && vram) {
+            uint16_t a = cmd_addr & 0xFFFE;
+            value = static_cast<uint16_t>((vram[a] << 8) | vram[a + 1]);
+        } else if ((cmd_code & 0x0F) == 0x08 && cram) {
+            uint16_t a = cmd_addr & 0x7E;
+            value = static_cast<uint16_t>(((cram[a] << 8) | cram[a + 1]) & 0x0EEE);
+        }
+        cmd_addr = static_cast<uint16_t>(cmd_addr + regs[15]);
+        return value;
+    }
 
     static std::array<uint8_t, 3> cram_to_rgb(const uint8_t *cram_ptr, uint8_t idx) {
         if (!cram_ptr) return {0, 0, 0};

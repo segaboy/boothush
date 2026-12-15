@@ -26,6 +26,10 @@ public:
     uint16_t instruction_pc = 0;
     uint8_t a = 0, x = 0, y = 0, sp = 0xFD, p = 0x24;
     uint16_t addr_mask = 0xFFFF;
+    // Additional 8-bit instructions only. This is not a native-mode 65C816.
+    enum class Variant { Nmos, Cmos, Emulation816 };
+    Variant variant = Variant::Nmos;
+    bool waiting = false;
     uint64_t instructions = 0;
     uint64_t cycles = 0;
     bool faulted = false;
@@ -36,7 +40,7 @@ public:
     ReadFn bus_read;
     WriteFn bus_write;
 
-    void reset() {
+    void reset_at(uint16_t entry) {
         a = x = y = 0;
         sp = 0xFD;
         p = 0x24;
@@ -44,15 +48,22 @@ public:
         cycles = 0;
         faulted = false;
         fault_reason = nullptr;
+        waiting = false;
+        pc = instruction_pc = entry;
+    }
+
+    void reset() {
+        reset_at(0);
         uint16_t vec = static_cast<uint16_t>(0xFFFC & addr_mask);
         uint8_t lo = rd(vec);
         uint8_t hi = rd(static_cast<uint16_t>((vec + 1) & addr_mask));
-        pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo) & addr_mask;
+        pc = instruction_pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo);
     }
 
     // Executes one instruction; returns elapsed CPU cycles (0 on fault).
     unsigned step() {
         if (faulted) return 0;
+        if (waiting) { ++cycles; return 1; } // No external interrupt source wired yet.
         static constexpr uint8_t kCycles[256] = {
             7,6,0,0,0,3,5,0,3,2,2,0,0,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
             6,6,0,0,3,3,5,0,4,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
@@ -71,6 +82,15 @@ public:
         fault_opcode = op;
         if (faulted) {
             pc = instruction_pc;
+            return 0;
+        }
+        // A zero table entry is not a documented NMOS instruction. Never run
+        // CMOS opcodes on the 2A03/6507 or count a zero-cycle instruction.
+        if (!kCycles[op] && (variant == Variant::Nmos ||
+                            (op == 0xCB && variant != Variant::Emulation816))) {
+            faulted = true;
+            fault_reason = "unsupported_6502_opcode";
+            fault_address = pc = instruction_pc;
             return 0;
         }
 
@@ -229,17 +249,21 @@ public:
         case 0xB8: p &= static_cast<uint8_t>(~FLAG_V); break;
 
         // Jumps/calls/stack
-        case 0x4C: pc = abs16() & addr_mask; break;
+        case 0x4C: pc = abs16(); break;
         case 0x6C: {
             uint16_t ptr = abs16();
             uint8_t lo = rd(ptr);
-            uint8_t hi = rd(static_cast<uint16_t>((ptr & 0xFF00) | static_cast<uint8_t>(ptr + 1)));
-            pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo) & addr_mask;
+            uint16_t next = variant == Variant::Nmos
+                ? static_cast<uint16_t>((ptr & 0xFF00) | static_cast<uint8_t>(ptr + 1))
+                : static_cast<uint16_t>(ptr + 1);
+            uint8_t hi = rd(next);
+            pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo);
+            if (variant == Variant::Cmos) ++extra_;
             break;
         }
         case 0x20: {
-            uint16_t dst = abs16() & addr_mask;
-            uint16_t ret = static_cast<uint16_t>((pc - 1) & addr_mask);
+            uint16_t dst = abs16();
+            uint16_t ret = static_cast<uint16_t>(pc - 1);
             push(static_cast<uint8_t>(ret >> 8));
             push(static_cast<uint8_t>(ret & 0xFF));
             pc = dst;
@@ -247,13 +271,13 @@ public:
         }
         case 0x60: {
             uint8_t lo = pop(), hi = pop();
-            pc = static_cast<uint16_t>((((static_cast<uint16_t>(hi) << 8) | lo) + 1) & addr_mask);
+            pc = static_cast<uint16_t>(((static_cast<uint16_t>(hi) << 8) | lo) + 1);
             break;
         }
         case 0x40: {
             p = static_cast<uint8_t>((pop() & ~FLAG_B) | FLAG_U);
             uint8_t lo = pop(), hi = pop();
-            pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo) & addr_mask;
+            pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo);
             break;
         }
         case 0x48: push(a); break;
@@ -269,7 +293,7 @@ public:
             uint16_t vec = static_cast<uint16_t>(0xFFFE & addr_mask);
             uint8_t lo = rd(vec);
             uint8_t hi = rd(static_cast<uint16_t>((vec + 1) & addr_mask));
-            pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo) & addr_mask;
+            pc = static_cast<uint16_t>((static_cast<uint16_t>(hi) << 8) | lo);
             break;
         }
 
@@ -282,14 +306,16 @@ public:
         case 0x10: branch((p & FLAG_N) == 0); break;
         case 0x50: branch((p & FLAG_V) == 0); break;
         case 0x70: branch((p & FLAG_V) != 0); break;
-        case 0x80: branch(true); break;             // 65C02/65C816/HuC6280 BRA
-        case 0x64: wr(fetch8(), 0); break;          // STZ zp
-        case 0x9C: wr(abs16(), 0); break;           // STZ abs
-        case 0xDA: push(x); break;                  // PHX
-        case 0xFA: x = pop(); nz(x); break;         // PLX
-        case 0x5A: push(y); break;                  // PHY
-        case 0x7A: y = pop(); nz(y); break;         // PLY
-        case 0xCB: extra_ += 14; break;             // 65C816 WAI standby
+        case 0x80: extra_ = 2; branch(true); break; // BRA, plus taken/page penalties
+        case 0x64: wr(zp(), 0); extra_ = 3; break;   // STZ zp
+        case 0x74: wr(zpx(), 0); extra_ = 4; break;  // STZ zp,X
+        case 0x9C: wr(abs16(), 0); extra_ = 4; break; // STZ abs
+        case 0x9E: wr(absx(false), 0); extra_ = 5; break; // STZ abs,X
+        case 0xDA: push(x); extra_ = 3; break;      // PHX
+        case 0xFA: x = pop(); nz(x); extra_ = 4; break; // PLX
+        case 0x5A: push(y); extra_ = 3; break;      // PHY
+        case 0x7A: y = pop(); nz(y); extra_ = 4; break; // PLY
+        case 0xCB: waiting = true; extra_ = 3; break; // WAI
         case 0xEA: break; // NOP
         default:
             faulted = true;
@@ -322,7 +348,7 @@ private:
     }
     uint8_t fetch8() {
         uint8_t v = rd(pc);
-        pc = static_cast<uint16_t>((pc + 1) & addr_mask);
+        ++pc; // The 6507 has a full PC even though only 13 address pins reach the bus.
         return v;
     }
     uint16_t abs16() {
@@ -414,7 +440,7 @@ private:
     void branch(bool cond) {
         int8_t off = static_cast<int8_t>(fetch8());
         if (cond) {
-            uint16_t next = static_cast<uint16_t>((pc + off) & addr_mask);
+            uint16_t next = static_cast<uint16_t>(pc + off);
             extra_ += ((pc ^ next) & 0xFF00) ? 2 : 1;
             pc = next;
         }

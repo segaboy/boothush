@@ -7,7 +7,7 @@
 namespace boothush::board {
 
 // Standalone MIPS I / VR4300 32-bit RISC CPU core for PlayStation 1 (R3000A, LE) and Nintendo 64 (VR4300, BE).
-// Supports exact branch delay slots, hardwired R0=0, selectable endianness, and low-power WAIT standby.
+// Supports branch delay slots, hardwired R0=0, selectable endianness, and modeled WAIT standby.
 class CpuMips {
 public:
     using Read8Fn = std::function<uint8_t(uint32_t)>;
@@ -55,6 +55,11 @@ public:
     unsigned step() {
         if (faulted) return 0;
         instruction_pc = pc;
+        if (pc & 3u) {
+            faulted = true;
+            fault_reason = "mips_unaligned_fetch";
+            return 0;
+        }
         uint32_t op = read32(pc);
         fault_opcode = op;
         if (faulted) return 0;
@@ -76,6 +81,26 @@ public:
         int32_t simm = static_cast<int16_t>(imm);
         uint32_t target = op & 0x03FFFFFFu;
 
+        // Stop before any bus callback or register write for trapping instructions.
+        // This board subset reports faults rather than dispatching a CP0 handler.
+        uint32_t ea = r[rs] + static_cast<uint32_t>(simm);
+        if (((opcode == 0x21 || opcode == 0x25 || opcode == 0x29) && (ea & 1u)) ||
+            ((opcode == 0x23 || opcode == 0x2b) && (ea & 3u))) {
+            faulted = true;
+            fault_reason = opcode >= 0x28 ? "mips_unaligned_store" : "mips_unaligned_load";
+            return 0;
+        }
+        auto checked_arithmetic = [&](uint32_t dest, uint32_t a, uint32_t b, bool subtract) {
+            uint32_t v = subtract ? a - b : a + b;
+            uint32_t signs = subtract ? (a ^ b) : ~(a ^ b);
+            if (signs & (a ^ v) & 0x80000000u) {
+                faulted = true;
+                fault_reason = "mips_integer_overflow";
+            } else {
+                r[dest] = v;
+            }
+        };
+
         switch (opcode) {
         case 0x00: // SPECIAL
             switch (funct) {
@@ -86,14 +111,16 @@ public:
             case 0x06: r[rd] = r[rt] >> (r[rs] & 31); break;       // SRLV
             case 0x07: r[rd] = static_cast<uint32_t>(static_cast<int32_t>(r[rt]) >> (r[rs] & 31)); break; // SRAV
             case 0x08: schedule_delay = true; new_delay_target = r[rs]; break; // JR
-            case 0x09: r[rd] = pc + 8; schedule_delay = true; new_delay_target = r[rs]; break; // JALR
+            case 0x09: new_delay_target = r[rs]; r[rd] = pc + 8; schedule_delay = true; break; // JALR
             case 0x0C: is_wait = true; break; // SYSCALL (used as deterministic standby wait)
             case 0x10: r[rd] = hi; break; // MFHI
             case 0x12: r[rd] = lo; break; // MFLO
             case 0x18: { int64_t p = static_cast<int64_t>(static_cast<int32_t>(r[rs])) * static_cast<int32_t>(r[rt]); hi = static_cast<uint32_t>(p >> 32); lo = static_cast<uint32_t>(p); break; }
             case 0x19: { uint64_t p = static_cast<uint64_t>(r[rs]) * r[rt]; hi = static_cast<uint32_t>(p >> 32); lo = static_cast<uint32_t>(p); break; }
-            case 0x20: case 0x21: r[rd] = r[rs] + r[rt]; break; // ADD / ADDU
-            case 0x22: case 0x23: r[rd] = r[rs] - r[rt]; break; // SUB / SUBU
+            case 0x20: checked_arithmetic(rd, r[rs], r[rt], false); break; // ADD
+            case 0x21: r[rd] = r[rs] + r[rt]; break; // ADDU
+            case 0x22: checked_arithmetic(rd, r[rs], r[rt], true); break; // SUB
+            case 0x23: r[rd] = r[rs] - r[rt]; break; // SUBU
             case 0x24: r[rd] = r[rs] & r[rt]; break;            // AND
             case 0x25: r[rd] = r[rs] | r[rt]; break;            // OR
             case 0x26: r[rd] = r[rs] ^ r[rt]; break;            // XOR
@@ -105,7 +132,10 @@ public:
             break;
 
         case 0x01: // REGIMM (BLTZ/BGEZ)
-            if ((rt == 0 && static_cast<int32_t>(r[rs]) < 0) ||
+            if (rt > 1) {
+                faulted = true;
+                fault_reason = "unsupported_mips_regimm";
+            } else if ((rt == 0 && static_cast<int32_t>(r[rs]) < 0) ||
                 (rt == 1 && static_cast<int32_t>(r[rs]) >= 0)) {
                 schedule_delay = true;
                 new_delay_target = next_pc + static_cast<uint32_t>(simm << 2);
@@ -134,7 +164,8 @@ public:
             if (static_cast<int32_t>(r[rs]) > 0) { schedule_delay = true; new_delay_target = next_pc + static_cast<uint32_t>(simm << 2); }
             break;
 
-        case 0x08: case 0x09: r[rt] = r[rs] + static_cast<uint32_t>(simm); break; // ADDI / ADDIU
+        case 0x08: checked_arithmetic(rt, r[rs], static_cast<uint32_t>(simm), false); break; // ADDI
+        case 0x09: r[rt] = ea; break; // ADDIU
         case 0x0A: r[rt] = (static_cast<int32_t>(r[rs]) < simm) ? 1u : 0u; break; // SLTI
         case 0x0B: r[rt] = (r[rs] < static_cast<uint32_t>(simm)) ? 1u : 0u; break; // SLTIU
         case 0x0C: r[rt] = r[rs] & imm; break;                                    // ANDI
@@ -147,14 +178,14 @@ public:
             else { faulted = true; fault_reason = "unsupported_mips_cop0"; }
             break;
 
-        case 0x20: r[rt] = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(read8(r[rs] + static_cast<uint32_t>(simm))))); break; // LB
-        case 0x21: r[rt] = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(read16(r[rs] + static_cast<uint32_t>(simm))))); break; // LH
-        case 0x23: r[rt] = read32(r[rs] + static_cast<uint32_t>(simm)); break;    // LW
-        case 0x24: r[rt] = read8(r[rs] + static_cast<uint32_t>(simm)); break;     // LBU
-        case 0x25: r[rt] = read16(r[rs] + static_cast<uint32_t>(simm)); break;    // LHU
-        case 0x28: write8(r[rs] + static_cast<uint32_t>(simm), static_cast<uint8_t>(r[rt])); break;  // SB
-        case 0x29: write16(r[rs] + static_cast<uint32_t>(simm), static_cast<uint16_t>(r[rt])); break; // SH
-        case 0x2B: write32(r[rs] + static_cast<uint32_t>(simm), r[rt]); break;    // SW
+        case 0x20: r[rt] = static_cast<uint32_t>(static_cast<int8_t>(read8(ea))); break; // LB
+        case 0x21: r[rt] = static_cast<uint32_t>(static_cast<int16_t>(read16(ea))); break; // LH
+        case 0x23: r[rt] = read32(ea); break;    // LW
+        case 0x24: r[rt] = read8(ea); break;     // LBU
+        case 0x25: r[rt] = read16(ea); break;    // LHU
+        case 0x28: write8(ea, static_cast<uint8_t>(r[rt])); break;  // SB
+        case 0x29: write16(ea, static_cast<uint16_t>(r[rt])); break; // SH
+        case 0x2B: write32(ea, r[rt]); break;    // SW
 
         default:
             faulted = true;

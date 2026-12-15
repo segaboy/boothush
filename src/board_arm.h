@@ -1,13 +1,14 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <functional>
 
 namespace boothush::board {
 
 // Standalone 32-bit ARMv3/ARMv4 CPU core for 3DO (ARM60) and Dreamcast AICA (ARM7DI).
-// Supports conditional execution, Data Processing (MOV/ADD/SUB/AND/ORR/EOR/CMP/TST),
+// Supports conditional execution, integer data processing and MUL/MLA,
 // Single Data Transfer (LDR/LDRB/STR/STRB), Branch (B/BL), and SWI standby wait.
 class CpuArm32 {
 public:
@@ -60,6 +61,8 @@ public:
         case 0x3: return !c;                 // CC/LO
         case 0x4: return n;                  // MI
         case 0x5: return !n;                 // PL
+        case 0x6: return v;                  // VS
+        case 0x7: return !v;                 // VC
         case 0x8: return c && !z;            // HI
         case 0x9: return !c || z;            // LS
         case 0xA: return n == v;             // GE
@@ -73,6 +76,39 @@ public:
 
     void set_nz(uint32_t res) {
         cpsr = (cpsr & 0x3FFFFFFFu) | (res & 0x80000000u) | (res == 0 ? 0x40000000u : 0u);
+    }
+
+    // ARM7TDMI data sheet, 4.5.2. Zero in the immediate shift field is
+    // different from a register containing zero. Avoid host shifts by 32.
+    static uint32_t shift(uint32_t x, uint32_t type, uint32_t amount, bool reg, bool &carry) {
+        if (amount == 0) {
+            if (reg || type == 0) return x;
+            if (type == 3) { // RRX
+                uint32_t top = carry ? 0x80000000u : 0;
+                carry = (x & 1) != 0;
+                return top | (x >> 1);
+            }
+            amount = 32;
+        }
+        switch (type) {
+        case 0: // LSL
+            carry = amount <= 32 && ((x >> (32 - amount)) & 1u);
+            return amount < 32 ? x << amount : 0;
+        case 1: // LSR
+            carry = amount <= 32 && ((x >> (amount - 1)) & 1u);
+            return amount < 32 ? x >> amount : 0;
+        case 2: // ASR
+            if (amount >= 32) {
+                carry = (x >> 31) != 0;
+                return carry ? 0xffffffffu : 0;
+            }
+            carry = (x >> (amount - 1)) & 1u;
+            return static_cast<uint32_t>(static_cast<int32_t>(x) >> amount);
+        default: // ROR
+            x = std::rotr(x, static_cast<int>(amount));
+            carry = (x >> 31) != 0;
+            return x;
+        }
     }
 
     unsigned step() {
@@ -109,7 +145,14 @@ public:
                 uint32_t rn = (op >> 16) & 0xFu;
                 uint32_t rd = (op >> 12) & 0xFu;
                 uint32_t base = (rn == 15) ? (pc + 8) : r[rn];
-                uint32_t off = is_reg ? r[op & 0xFu] : (op & 0xFFFu);
+                if (is_reg && ((op & 0x10u) || (op & 0xFu) == 15)) {
+                    faulted = true;
+                    fault_reason = "unsupported_arm_address_shift";
+                    return 0;
+                }
+                bool carry = (cpsr & 0x20000000u) != 0;
+                uint32_t off = is_reg ? shift(r[op & 15u], (op >> 5) & 3u, (op >> 7) & 31u, false, carry)
+                                      : (op & 0xFFFu);
                 uint32_t ea = pre ? (up ? base + off : base - off) : base;
                 if (load) {
                     r[rd] = byte ? static_cast<uint32_t>(read8(ea)) : read32(ea);
@@ -122,6 +165,17 @@ public:
                 if (!pre || wb) {
                     r[rn] = up ? base + off : base - off;
                 }
+            } else if ((op & 0x0fc000f0u) == 0x00000090u) { // MUL, MLA
+                uint32_t rd = (op >> 16) & 15u, rn = (op >> 12) & 15u;
+                uint32_t rs = (op >> 8) & 15u, rm = op & 15u;
+                bool accumulate = (op & (1u << 21)) != 0;
+                if (rd == 15 || rn == 15 || rs == 15 || rm == 15 || rd == rm || (!accumulate && rn)) {
+                    faulted = true;
+                    fault_reason = "unsupported_arm_multiply_operands";
+                    return 0;
+                }
+                r[rd] = r[rm] * r[rs] + (accumulate ? r[rn] : 0u);
+                if (op & (1u << 20)) set_nz(r[rd]);
             } else if (cls == 0x0 || cls == 0x1) {
                 // Data Processing
                 bool imm_flag = (cls == 0x1);
@@ -129,47 +183,62 @@ public:
                 bool set_flags = (op & (1u << 20)) != 0;
                 uint32_t rn = (op >> 16) & 0xFu;
                 uint32_t rd = (op >> 12) & 0xFu;
-                uint32_t lhs = (rn == 15) ? (pc + 8) : r[rn];
+                bool test = opcode >= 8 && opcode <= 11;
+                bool reg_shift = !imm_flag && (op & 0x10);
+                // Reject overlapping status-register, swap and extended transfer
+                // encodings instead of treating them as arithmetic instructions.
+                if ((test && !set_flags) || (!test && set_flags && rd == 15) ||
+                    (reg_shift && ((op & 0x80) || ((op >> 8) & 15u) == 15))) {
+                    faulted = true;
+                    fault_reason = "unsupported_arm_dp";
+                    return 0;
+                }
+                uint32_t visible_pc = pc + (reg_shift ? 12u : 8u);
+                uint32_t lhs = rn == 15 ? visible_pc : r[rn];
                 uint32_t rhs = 0;
+                bool carry_in = (cpsr & 0x20000000u) != 0;
+                bool carry = carry_in;
+                bool overflow = (cpsr & 0x10000000u) != 0;
                 if (imm_flag) {
                     uint32_t rot = ((op >> 8) & 0xFu) * 2;
                     uint32_t v = op & 0xFFu;
-                    rhs = rot ? ((v >> rot) | (v << (32 - rot))) : v;
+                    rhs = std::rotr(v, static_cast<int>(rot));
+                    if (rot) carry = (rhs >> 31) != 0;
                 } else {
                     uint32_t rm = op & 0xFu;
-                    uint32_t sh = (op >> 7) & 0x1Fu;
+                    uint32_t sh = reg_shift ? (r[(op >> 8) & 15u] & 255u) : ((op >> 7) & 31u);
                     uint32_t stype = (op >> 5) & 3u;
-                    rhs = (rm == 15) ? (pc + 8) : r[rm];
-                    if (stype == 0) rhs <<= sh;
-                    else if (stype == 1) rhs >>= sh;
-                    else if (stype == 2) rhs = static_cast<uint32_t>(static_cast<int32_t>(rhs) >> sh);
+                    rhs = shift(rm == 15 ? visible_pc : r[rm], stype, sh, reg_shift, carry);
                 }
+                auto add = [&](uint32_t a, uint32_t b, bool cin) {
+                    uint64_t sum = static_cast<uint64_t>(a) + b + cin;
+                    uint32_t word = static_cast<uint32_t>(sum);
+                    carry = (sum >> 32) != 0;
+                    overflow = (~(a ^ b) & (a ^ word) & 0x80000000u) != 0;
+                    return word;
+                };
                 uint32_t res = 0;
-                bool write_rd = true;
                 switch (opcode) {
-                case 0x0: res = lhs & rhs; break;                 // AND
-                case 0x1: res = lhs ^ rhs; break;                 // EOR
-                case 0x2: res = lhs - rhs; break;                 // SUB
-                case 0x4: res = lhs + rhs; break;                 // ADD
-                case 0x8: res = lhs & rhs; write_rd = false; break; // TST
-                case 0xA: res = lhs - rhs; write_rd = false; break; // CMP
+                case 0x0: case 0x8: res = lhs & rhs; break;       // AND, TST
+                case 0x1: case 0x9: res = lhs ^ rhs; break;       // EOR, TEQ
+                case 0x2: case 0xA: res = add(lhs, ~rhs, true); break; // SUB, CMP
+                case 0x3: res = add(rhs, ~lhs, true); break;       // RSB
+                case 0x4: case 0xB: res = add(lhs, rhs, false); break; // ADD, CMN
+                case 0x5: res = add(lhs, rhs, carry_in); break;    // ADC
+                case 0x6: res = add(lhs, ~rhs, carry_in); break;   // SBC
+                case 0x7: res = add(rhs, ~lhs, carry_in); break;   // RSC
                 case 0xC: res = lhs | rhs; break;                 // ORR
                 case 0xD: res = rhs; break;                       // MOV
                 case 0xE: res = lhs & ~rhs; break;                // BIC
                 case 0xF: res = ~rhs; break;                      // MVN
-                default: faulted = true; fault_reason = "unsupported_arm_dp"; break;
                 }
-                if (!faulted) {
-                    if (set_flags) {
-                        set_nz(res);
-                        if (opcode == 0x2 || opcode == 0xA) {
-                            if (lhs >= rhs) cpsr |= 0x20000000u; else cpsr &= ~0x20000000u;
-                        }
-                    }
-                    if (write_rd) {
-                        r[rd] = res;
-                        if (rd == 15) pc_written = true;
-                    }
+                if (set_flags) {
+                    set_nz(res);
+                    cpsr = (cpsr & 0xcfffffffu) | (carry ? 0x20000000u : 0) | (overflow ? 0x10000000u : 0);
+                }
+                if (!test) {
+                    r[rd] = res;
+                    if (rd == 15) pc_written = true;
                 }
             } else {
                 faulted = true;

@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
-from build_classick_wad import build_classick_palette, build_wad
+from build_classick_wad import build_classick_palette, read_sluice_wad
 from build_sluice_guest import (
     ADDR_GATE_TRIGGERED,
     ADDR_INPUT_CONSUMED,
@@ -1455,16 +1455,12 @@ def build_m68k_sluice_v2(abi):
     return a.link()
 
 
-def build_all_v2(out_dir: Path, wad_path: Path = DEFAULT_WAD_PATH):
+def build_all_v2(out_dir: Path, wad_path: Path | None = None):
     out_dir.mkdir(parents=True, exist_ok=True)
     contract = json.loads(CONTRACT_V2_PATH.read_text(encoding="utf-8"))
     abi = contract["guest_abi"]
 
-    # Ensure classick_quake.wad exists
-    if not wad_path.exists():
-        assets_repo = Path(r"C:\Repos\ClasSICK-Assets")
-        build_wad(assets_repo, wad_path.parent)
-    wad_bytes = wad_path.read_bytes()
+    wad_bytes = read_sluice_wad(out_dir, wad_path)
 
     m68k_rom = build_m68k_sluice_v2(abi)
     a2600_rom = build_a2600_sluice(abi).link("reset")

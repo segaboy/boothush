@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
-from build_classick_wad import build_wad
+from build_classick_wad import read_sluice_wad
 from build_sluice_guest import (
     ADDR_GATE_TRIGGERED,
     ADDR_INPUT_CONSUMED,
@@ -44,7 +44,6 @@ from build_sluice_v2_guest import (
     ADDR_SH4_RELEASED,
     ADDR_WAD_FACES_LOADED,
     ADDR_Z80_ACK_BYTE,
-    DEFAULT_WAD_PATH,
     GENESIS_HUD_PALETTE_RGB,
     SH4_SDRAM_BASE,
     build_nes_sound_driver,
@@ -579,14 +578,12 @@ def build_m68k_sluice_v4(abi):
     return a.link()
 
 
-def build_all_v4(out_dir: Path, wad_path: Path = DEFAULT_WAD_PATH):
+def build_all_v4(out_dir: Path, wad_path: Path | None = None):
     out_dir.mkdir(parents=True, exist_ok=True)
     contract = json.loads(CONTRACT_V4_PATH.read_text(encoding="utf-8"))
     abi = contract["guest_abi"]
 
-    if not wad_path.exists():
-        build_wad(Path(r"C:\Repos\ClasSICK-Assets"), wad_path.parent)
-    wad_bytes = wad_path.read_bytes()
+    wad_bytes = read_sluice_wad(out_dir, wad_path)
 
     dc_sdram = bytearray(0x40000)
     sh4_code = build_sh4_sluice_3d()

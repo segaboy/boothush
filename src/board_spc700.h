@@ -124,14 +124,14 @@ public:
             int8_t voll = static_cast<int8_t>(regs[static_cast<size_t>(i * 16 + 0)]);
             int8_t volr = static_cast<int8_t>(regs[static_cast<size_t>(i * 16 + 1)]);
             int32_t vol = (static_cast<int32_t>(voll) + static_cast<int32_t>(volr)) / 2;
-            int32_t voice_out = (static_cast<int32_t>(s) * vol * v.env) >> 18;
+            // A full-scale sample at -128 volume and full envelope can exceed int32.
+            int32_t voice_out = static_cast<int32_t>((static_cast<int64_t>(s) * vol * v.env) >> 18);
             mix += voice_out;
             if (eon & (1u << i)) echo_in += voice_out;
 
             // Advance pitch
             uint16_t pitch = static_cast<uint16_t>(regs[static_cast<size_t>(i * 16 + 2)] |
                                                    ((regs[static_cast<size_t>(i * 16 + 3)] & 0x3F) << 8));
-            if (pitch == 0) pitch = 0x1000;
             v.pitch_acc += pitch;
             while (v.pitch_acc >= 0x1000) {
                 v.pitch_acc -= 0x1000;
@@ -162,7 +162,6 @@ public:
         int8_t mvoll = static_cast<int8_t>(regs[0x0C]);
         int8_t mvolr = static_cast<int8_t>(regs[0x1C]);
         int32_t mvol = (static_cast<int32_t>(mvoll) + static_cast<int32_t>(mvolr)) / 2;
-        if (mvol == 0) mvol = 127;
         int32_t out = (mix * mvol) >> 7;
 
         // Simple ARAM-backed echo ring when EDL > 0 and EVOL != 0
@@ -175,13 +174,15 @@ public:
             int16_t delayed = static_cast<int16_t>(aram[addr] | (static_cast<uint16_t>(aram[(addr + 1) & 0xFFFF]) << 8));
             int8_t efb = static_cast<int8_t>(regs[0x0D]);
             int16_t fb_val = clamp16(echo_in + ((static_cast<int32_t>(delayed) * efb) >> 7));
-            aram[addr] = static_cast<uint8_t>(fb_val & 0xFF);
-            aram[(addr + 1) & 0xFFFF] = static_cast<uint8_t>((fb_val >> 8) & 0xFF);
+            if (!(regs[0x6C] & 0x20)) { // FLG echo write disable
+                aram[addr] = static_cast<uint8_t>(fb_val & 0xFF);
+                aram[(addr + 1) & 0xFFFF] = static_cast<uint8_t>((fb_val >> 8) & 0xFF);
+            }
             echo_pos = (echo_pos + 2) % echo_bytes;
             out += (static_cast<int32_t>(delayed) * evol) >> 7;
         }
 
-        last_sample = muted ? 0 : clamp16(out);
+        last_sample = (muted || (regs[0x6C] & 0x40)) ? 0 : clamp16(out);
         return last_sample;
     }
 
@@ -324,6 +325,16 @@ public:
             psw = static_cast<uint8_t>((psw & ~FLAG_C) | (lhs >= rhs ? FLAG_C : 0));
             nz(static_cast<uint8_t>(lhs - rhs));
         };
+        auto adc = [&](uint8_t operand) {
+            // SBC uses the complemented operand. C and H then indicate no borrow.
+            unsigned sum = a + operand + (psw & FLAG_C);
+            psw = static_cast<uint8_t>((psw & ~(FLAG_C | FLAG_H | FLAG_V)) |
+                (sum > 0xFF ? FLAG_C : 0) |
+                ((a ^ operand ^ sum) & 0x10 ? FLAG_H : 0) |
+                (~(a ^ operand) & (a ^ sum) & 0x80 ? FLAG_V : 0));
+            a = static_cast<uint8_t>(sum);
+            nz(a);
+        };
         auto branch = [&](bool cond) {
             int8_t rel = static_cast<int8_t>(fetch8());
             if (cond) {
@@ -373,9 +384,10 @@ public:
         case 0x9D: x = sp; nz(x); c = 2; break; // MOV X,SP
         case 0xBD: sp = x; c = 2; break; // MOV SP,X
         // Arithmetic / Logic
-        case 0x88: { uint16_t s = a + fetch8() + (psw & FLAG_C); psw = static_cast<uint8_t>((psw & ~FLAG_C) | (s > 0xFF ? FLAG_C : 0)); a = static_cast<uint8_t>(s); nz(a); c = 2; break; } // ADC A,#imm
-        case 0x84: { uint16_t s = a + rd(dp_addr(fetch8())) + (psw & FLAG_C); psw = static_cast<uint8_t>((psw & ~FLAG_C) | (s > 0xFF ? FLAG_C : 0)); a = static_cast<uint8_t>(s); nz(a); c = 3; break; } // ADC A,dp
-        case 0xA8: { uint16_t s = a + static_cast<uint8_t>(~fetch8()) + (psw & FLAG_C); psw = static_cast<uint8_t>((psw & ~FLAG_C) | (s > 0xFF ? FLAG_C : 0)); a = static_cast<uint8_t>(s); nz(a); c = 2; break; } // SBC A,#imm
+        case 0x88: adc(fetch8()); c = 2; break; // ADC A,#imm
+        case 0x84: adc(rd(dp_addr(fetch8()))); c = 3; break; // ADC A,dp
+        case 0xA8: adc(static_cast<uint8_t>(~fetch8())); c = 2; break; // SBC A,#imm
+        case 0xA4: adc(static_cast<uint8_t>(~rd(dp_addr(fetch8())))); c = 3; break; // SBC A,dp
         case 0x28: a &= fetch8(); nz(a); c = 2; break; // AND A,#imm
         case 0x08: a |= fetch8(); nz(a); c = 2; break; // OR A,#imm
         case 0x48: a ^= fetch8(); nz(a); c = 2; break; // EOR A,#imm
@@ -394,7 +406,9 @@ public:
         case 0xAB: { uint16_t ad = dp_addr(fetch8()); uint8_t v = static_cast<uint8_t>(rd(ad) + 1); wr(ad, v); nz(v); c = 4; break; } // INC dp
         case 0x8B: { uint16_t ad = dp_addr(fetch8()); uint8_t v = static_cast<uint8_t>(rd(ad) - 1); wr(ad, v); nz(v); c = 4; break; } // DEC dp
         // Branches & Jumps & Calls
-        case 0x2F: c = 4; branch(true); break; // BRA
+        case 0x2F: c = 2; branch(true); break; // BRA, 4 cycles total
+        case 0x70: c = 2; branch((psw & FLAG_V) != 0); break; // BVS
+        case 0x50: c = 2; branch((psw & FLAG_V) == 0); break; // BVC
         case 0xF0: c = 2; branch((psw & FLAG_Z) != 0); break; // BEQ
         case 0xD0: c = 2; branch((psw & FLAG_Z) == 0); break; // BNE
         case 0xB0: c = 2; branch((psw & FLAG_C) != 0); break; // BCS
@@ -409,6 +423,8 @@ public:
         case 0x2D: push(a); c = 4; break;
         case 0x4D: push(x); c = 4; break;
         case 0x6D: push(y); c = 4; break;
+        case 0x0D: push(psw); c = 4; break;
+        case 0x8E: psw = pop(); c = 4; break;
         case 0xAE: a = pop(); c = 4; break;
         case 0xCE: x = pop(); c = 4; break;
         case 0xEE: y = pop(); c = 4; break;

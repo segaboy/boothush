@@ -18,6 +18,7 @@ compatibility targets id Software Quake I (GPL-2.0).
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -27,7 +28,7 @@ except ImportError:
     zlib = None
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ASSETS_REPO = Path(r"C:\Repos\ClasSICK-Assets")
+DEFAULT_ASSETS_REPO = Path(os.environ.get("BOOTHUSH_CLASSICK_ASSETS", ROOT.parent / "ClasSICK-Assets"))
 
 # WAD2 lump type constants from WinQuake/wad.h
 CMP_NONE = 0
@@ -786,6 +787,22 @@ def build_wad(assets_repo: Path, out_wad: Path, preview_dir: Path | None = None)
         render_contact_sheet(out_wad, preview_dir / "classick_wad_preview.png", preview_dir / "classick_wad_preview.ppm")
 
     return manifest
+
+
+def read_sluice_wad(out_dir: Path, wad_path: Path | None = None) -> bytes:
+    """Prepare the two 64 KiB WAD banks in the v2-v5 Sluice guest images."""
+    # Generate per build. A stale shared out/classick-wad archive must never
+    # mask a change to the selected assets or a failed clean build.
+    if wad_path is None:
+        wad_path = out_dir / "classick_quake.wad"
+        build_wad(DEFAULT_ASSETS_REPO, wad_path)
+    elif not wad_path.exists():
+        build_wad(DEFAULT_ASSETS_REPO, wad_path)
+    with wad_path.open("rb") as wad:
+        data = wad.read(0x20000 + 1)
+    if len(data) > 0x20000:
+        raise ValueError(f"WAD exceeds Sluice SDRAM banks 2 and 3 (128 KiB): {wad_path}")
+    return data
 
 
 def main():

@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+BOARD_LOCK = ROOT/'boards'/'idea0002-full-v5.lock.json'
 X64_ARCHIVE_SHA = '1720431862157caa3a44c2cbd47fb4c6f64b75d5b3b22ccf70d0dd9b1b322ce6'
 OBJECTS = tuple('CMakeFiles/boothush.dir/src/'+name+'.obj' for name in
                 ('main.c','pc286.cpp','video_capture.c','media_convert.c'))
@@ -16,6 +17,19 @@ LIBRARIES = ('libboothush_mac.a','libi286.a','libboothush_nes_core.a',
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def validate_board_binary(executable):
+    """Exercise the resolver linked into the CLI. This does not execute a guest."""
+    response = subprocess.run([executable, '--board-validate', BOARD_LOCK], cwd=ROOT,
+                              capture_output=True, text=True, timeout=20, check=True,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    report = json.loads(response.stdout)
+    lock = json.loads(BOARD_LOCK.read_text(encoding='utf-8'))
+    if (report.get('status') != 'valid' or report.get('lock_sha256') != lock['lock_sha256']
+            or report['summary']['board_id'] != lock['board_id']):
+        raise ValueError(f'board validation failed for {executable}')
+    return {'board_id': lock['board_id'], 'lock_sha256': lock['lock_sha256'],
+            'counts': report['summary']['counts'], 'guest_executed': False}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -28,7 +42,7 @@ def main():
     if out==ROOT or ROOT in out.parents:raise ValueError('output must be outside repository')
     if sha(archive)!=X64_ARCHIVE_SHA:raise ValueError('unexpected retained x64 archive identity')
     cc=compiler/'clang.exe';cxx=compiler/'clang++.exe'
-    paths=[ROOT/'CMakeLists.txt',Path(__file__),cmake,ninja,cc,cxx,archive]
+    paths=[ROOT/'CMakeLists.txt',Path(__file__),cmake,ninja,cc,cxx,archive,BOARD_LOCK]
     # Hash source and headers used by the active targets, including vendored
     # CPU dependencies. The paused x64 implementation is never compiled here.
     for folder in (ROOT/'src',ROOT/'include',ROOT/'cmake',ROOT/'third_party/moira',ROOT/'third_party/mame-i286'):
@@ -62,12 +76,15 @@ def main():
             if result.returncode:raise RuntimeError(label+' failed: '+str(build/(label+'.log')))
         executables.append(executable)
     if sha(executables[0])!=sha(executables[1]):raise ValueError('active-profile twins differ')
+    board_results=[validate_board_binary(exe) for exe in executables]
+    if board_results[0]!=board_results[1]:raise ValueError('board validation results differ')
     if before!={str(x):sha(x) for x in paths}:raise ValueError('build input changed')
     report={'status':'pass','commands':commands,'input_sha256':before,
             'executable_sha256':sha(executables[0]),'source_date_epoch':'0',
             'outputs':{name:{p:sha(out/name/p) for p in (*OBJECTS,*LIBRARIES,'compile_commands.json')}
                        for name in ('a','b')},
-            'limits':'Active Mac/286/NES sources rebuilt; an existing x64 media archive is linked unchanged. Not a source-complete distribution or third-party license review.'}
+            'board_validation':board_results[0],
+            'limits':'Rebuilt Mac, 286, NES and custom board sources. Both CLIs validated the same board lock. Guest execution requires separate tests. The retained x64 media archive limits build provenance.'}
     (out/'report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     print(json.dumps({'status':'pass','executable_sha256':report['executable_sha256'],'report':str(out/'report.json')}))
 

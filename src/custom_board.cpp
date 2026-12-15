@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -42,6 +44,29 @@ namespace {
 
 constexpr size_t kMaxTraceEvents = 65536;
 constexpr uint32_t kAudioSampleRate = 44100;
+
+// Accept complete decimal and hexadecimal fields only. Never wrap a signed
+// offset or accept a numeric prefix followed by an invalid suffix.
+bool parse_board_number(const std::string &s, uint64_t &value, uint64_t maximum = INT64_MAX) {
+    const bool hex = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    const char *end = s.data() + s.size();
+    auto parsed = std::from_chars(s.data() + (hex ? 2 : 0), end, value, hex ? 16 : 10);
+    return parsed.ec == std::errc{} && parsed.ptr == end && value <= maximum;
+}
+
+struct BankInspection {
+    std::string id;
+    uint64_t offset = 0, length = 0;
+};
+
+struct EvidenceWriteFailure { fs::path path; };
+
+void write_artifact(const fs::path &path, const std::vector<uint8_t> &bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (!out) throw EvidenceWriteFailure{path};
+}
 
 struct MemoryBank {
     std::string instance_id;
@@ -76,6 +101,20 @@ struct AddrWindow {
     uint8_t width_mask = 0x07; // bit0=1B, bit1=2B, bit2=4B
     std::string byte_lane;     // "", "odd", "even"
     uint32_t wait_states = 0;
+    bool master_endian_registers = false;
+
+    // The unmarked v1-v5 bridges put low bytes/words at low offsets even on
+    // big-endian masters. A native bridge reverses subregister lanes only.
+    bool register_offset(uint32_t addr, uint8_t width, bool big_endian,
+                         uint32_t register_bytes, uint32_t aperture, uint32_t &offset) const {
+        uint64_t rel = addr - base;
+        if (target_offset >= aperture || rel >= aperture - target_offset ||
+            width > aperture - target_offset - rel || width > register_bytes) return false;
+        offset = static_cast<uint32_t>(target_offset + rel);
+        if (offset % width != 0) return false;
+        if (master_endian_registers && big_endian) offset ^= register_bytes - width;
+        return true;
+    }
 };
 
 struct HandshakeLatch {
@@ -162,7 +201,7 @@ struct AudioStats {
     std::string wav_sha256;
 };
 
-static bool write_ppm_file(const fs::path &path, uint32_t w, uint32_t h, const std::vector<uint8_t> &rgb, std::string &sha_out) {
+static void write_ppm_file(const fs::path &path, uint32_t w, uint32_t h, const std::vector<uint8_t> &rgb, std::string &sha_out) {
     std::ostringstream hdr;
     hdr << "P6\n" << w << " " << h << "\n255\n";
     std::string hstr = hdr.str();
@@ -171,13 +210,10 @@ static bool write_ppm_file(const fs::path &path, uint32_t w, uint32_t h, const s
     full.insert(full.end(), hstr.begin(), hstr.end());
     full.insert(full.end(), rgb.begin(), rgb.end());
     sha_out = Sha256::hex(full.data(), full.size());
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(reinterpret_cast<const char *>(full.data()), static_cast<std::streamsize>(full.size()));
-    return out.good();
+    write_artifact(path, full);
 }
 
-static bool write_wav_file(const fs::path &path, const std::vector<int16_t> &samples, uint32_t sample_rate, AudioStats &stats) {
+static void write_wav_file(const fs::path &path, const std::vector<int16_t> &samples, uint32_t sample_rate, AudioStats &stats) {
     stats = AudioStats{};
     stats.samples = samples.size();
     double sum_sq = 0.0;
@@ -232,10 +268,7 @@ static bool write_wav_file(const fs::path &path, const std::vector<int16_t> &sam
         push_u16(static_cast<uint16_t>(s));
     }
     stats.wav_sha256 = Sha256::hex(buf.data(), buf.size());
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
-    return out.good();
+    write_artifact(path, buf);
 }
 
 static bool hex_to_bytes(const std::string &hex, std::vector<uint8_t> &out) {
@@ -288,14 +321,17 @@ private:
     void write32(moira::u32 addr, moira::u32 val) const override;
 };
 
+// Bind each routed stem to one clock once at load time. This also avoids
+// repeated string searches across every chip type on each CPU instruction.
+using AudioTicks = std::vector<std::function<void(unsigned)>>;
+
 struct ExtraCpu {
     std::string instance_id;
     std::string backend_kind;
     RationalClock clock{0, 1000000};
     bool active = false;
     bool big_endian = false;
-    std::string paired_audio_id;
-    std::vector<std::string> extra_audio_ids;
+    AudioTicks audio_ticks;
     std::unique_ptr<BoardM68k> m68k;
     std::unique_ptr<CpuMips> mips;
     std::unique_ptr<CpuSh4> sh;
@@ -475,6 +511,8 @@ public:
     std::map<std::string, Vrc6Audio> vrc6_audios;
     std::map<std::string, OpllYm2413Audio> opll_audios;
     std::map<std::string, DpcPitfallAudio> dpc_audios;
+    AudioTicks nes_audio_ticks, atari_audio_ticks;
+    std::map<std::string, const RationalClock *> audio_clocks;
     std::map<std::string, SimpleMailbox> extra_mailboxes;
 
     GenesisVdp vdp;
@@ -499,9 +537,14 @@ public:
     uint64_t next_video_capture_ns = 0;
     fs::path video_frames_dir;
     uint32_t captured_video_frames = 0;
+    uint64_t video_frames_due = 0;
+    JsonValue::Array video_samples;
 
     // Image hashes loaded
     std::map<std::string, std::string> loaded_image_hashes;
+    JsonValue::Array loaded_segments;
+    JsonValue::Array applied_overlays;
+    std::string input_sha256;
 
     bool init_from_lock(const JsonValue &lock, std::string &err) {
         lock_doc = lock;
@@ -510,6 +553,7 @@ public:
         boot_cpu = lock.at("boot_cpu").as_string();
 
         // 1. Allocate all physical memory banks (single backing store per physical bank!).
+        uint64_t allocated = 0;
         for (const auto &inst : lock.at("instances").as_array()) {
             if (inst.at("disabled").as_bool(false)) continue;
             const std::string id = inst.at("instance_id").as_string();
@@ -522,8 +566,8 @@ public:
                 b.read_only = (bk == "memory_rom");
                 b.capacity_bytes = inst.at("capacity_bytes").as_u64(0);
                 b.usable_bytes = inst.at("usable_bytes").as_u64(b.capacity_bytes);
-                if (b.usable_bytes > 256ULL * 1024 * 1024) {
-                    err = "memory bank exceeds 256 MiB runner limit: " + id;
+                if (b.usable_bytes > 256ULL * 1024 * 1024 || (allocated += b.usable_bytes) > 512ULL * 1024 * 1024) {
+                    err = "memory exceeds 256 MiB per bank or 512 MiB total runner limit: " + id;
                     return false;
                 }
                 b.data.assign(static_cast<size_t>(b.usable_bytes), 0);
@@ -555,6 +599,10 @@ public:
                     ec->backend_kind = bk;
                     ec->clock = {0, inst.at("clock_hz").as_u64(1789773)};
                     ec->c6502 = std::make_unique<Cpu6502>();
+                    if (id == "snes.cpu_5a22" || id == "snes.addon_sa1")
+                        ec->c6502->variant = Cpu6502::Variant::Emulation816;
+                    else if (id == "pce.cpu_huc6280" || id == "lynx.mikey_cpu")
+                        ec->c6502->variant = Cpu6502::Variant::Cmos;
                     extra_cpu_order.push_back(ec.get());
                     extra_cpus.emplace(id, std::move(ec));
                 }
@@ -670,16 +718,19 @@ public:
                 dpc_audios[id].reset();
             } else if (bk == "genesis_psg_sn76489" && id != "genesis.psg_sn76489") {
                 extra_psgs[id].reset();
+                extra_psgs[id].chip_hz = inst.at("clock_hz").as_u64(0);
             } else if (bk == "gb_apu") {
                 gb_apus[id].reset();
             } else if (bk == "atari_pokey") {
                 pokeys[id].reset();
+                pokeys[id].chip_hz = inst.at("clock_hz").as_u64(0);
             } else if (bk == "sega32x_pwm") {
                 pwms[id].reset();
             } else if (bk == "ps1_spu") {
                 ps1_spus[id].reset();
             } else if (bk == "ay3_8914") {
                 ay_psgs[id].reset();
+                ay_psgs[id].chip_hz = inst.at("clock_hz").as_u64(0);
             } else if (bk == "wavetable_psg") {
                 wave_psgs[id].reset();
             } else if (bk == "lynx_mikey_audio") {
@@ -720,6 +771,15 @@ public:
             w.allow_exec = am.at("exec").as_bool(false);
             w.byte_lane = am.at("byte_lane").as_string();
             w.wait_states = static_cast<uint32_t>(am.at("wait_states").as_u64(0));
+            if (am.has("register_layout")) {
+                if (am.at("register_layout").as_string() != "master-endian-v1" ||
+                    !(coproc_addons.count(w.target_id) || dsp_audios.count(w.target_id) ||
+                      bank_selectors.count(w.target_id))) {
+                    err = "unsupported register_layout on " + w.target_id;
+                    return false;
+                }
+                w.master_endian_registers = true;
+            }
             if (am.has("allowed_widths") && am.at("allowed_widths").is_array()) {
                 w.width_mask = 0;
                 for (const auto &aw : am.at("allowed_widths").as_array()) {
@@ -734,6 +794,10 @@ public:
 
         // Wire VDP directly to board's physical VRAM and CRAM banks (no duplicate store).
         if (vdp_present && banks.count("genesis.vram_64k") && banks.count("genesis.cram_128b")) {
+            if (banks.at("genesis.vram_64k").usable_bytes < 65536 || banks.at("genesis.cram_128b").usable_bytes < 128) {
+                err = "Genesis VDP requires 64 KiB VRAM and 128 bytes CRAM";
+                return false;
+            }
             vdp.reset(banks["genesis.vram_64k"].data.data(), banks["genesis.cram_128b"].data.data());
         }
         riot.reset();
@@ -810,14 +874,19 @@ public:
         return w.target_offset + rel;
     }
 
-    void mark_bank_write(MemoryBank &b, uint64_t off, uint8_t width) {
-        b.write_count += 1;
+    void mark_bank_range(MemoryBank &b, uint64_t off, uint8_t width) {
         b.any_written = true;
         if (off + width > b.max_offset_written) b.max_offset_written = off + width;
-        size_t bit_idx = static_cast<size_t>(off >> 4);
-        if (bit_idx / 8 < b.live_written_bitmap.size()) {
-            b.live_written_bitmap[bit_idx / 8] |= static_cast<uint8_t>(1u << (bit_idx & 7));
+        for (size_t bit_idx = static_cast<size_t>(off >> 4); bit_idx <= ((off + width - 1) >> 4); ++bit_idx) {
+            if (bit_idx / 8 < b.live_written_bitmap.size()) {
+                b.live_written_bitmap[bit_idx / 8] |= static_cast<uint8_t>(1u << (bit_idx & 7));
+            }
         }
+    }
+
+    void mark_bank_write(MemoryBank &b, uint64_t off, uint8_t width) {
+        ++b.write_count;
+        mark_bank_range(b, off, width);
     }
 
     // Unified bus read across any master/width. Big-endian for 68000, little-endian for 6502/6507.
@@ -871,7 +940,23 @@ public:
         if (bit != banks.end()) {
             MemoryBank &b = bit->second;
             uint64_t off = resolve_bank_offset(*w, addr);
-            if (off + width > b.usable_bytes) {
+            if (w->alias_mask && width > 1) {
+                uint32_t val = 0;
+                for (uint8_t i = 0; i < width; ++i) {
+                    uint64_t lane = resolve_bank_offset(*w, addr + i);
+                    if (lane >= b.usable_bytes) {
+                        trigger_fault("memory_cap_fault", master, b.instance_id, w->via_id, "read",
+                                      "read exceeds aliased bank usable_bytes", pc, addr, width, now_ns);
+                        return 0;
+                    }
+                    val |= static_cast<uint32_t>(b.data[static_cast<size_t>(lane)]) <<
+                           ((big_endian ? width - 1 - i : i) * 8);
+                }
+                ++b.read_count;
+                b.any_read = true;
+                return val;
+            }
+            if (off > b.usable_bytes || width > b.usable_bytes - off) {
                 trigger_fault("memory_cap_fault", master, b.instance_id, w->via_id, "read",
                               "read exceeds physical bank usable_bytes", pc, addr, width, now_ns);
                 return 0;
@@ -929,7 +1014,19 @@ public:
         }
         if (w->target_id == "genesis.vdp_315_5313") {
             uint64_t rel = addr - w->base;
-            return (rel >= 4 && rel < 8) ? vdp.read_ctrl16() : vdp.read_data16();
+            if (rel >= 8) return 0; // HV counter unavailable, do not consume data.
+            auto read_word = [&]() {
+                if (rel >= 4) return vdp.read_ctrl16();
+                uint8_t mode = vdp.cmd_code & 0x0F;
+                if (mode == 0 && vdp.vram) ++banks.at("genesis.vram_64k").read_count;
+                if (mode == 8 && vdp.cram) ++banks.at("genesis.cram_128b").read_count;
+                return vdp.read_data16();
+            };
+            uint32_t value = read_word();
+            if (width == 4) value = (value << 16) | read_word();
+            record_trace(now_ns, master, w->target_id, rel >= 4 ? "vdp_ctrl_read" : "vdp_data_read",
+                         pc, addr, value, width, waits_out);
+            return value;
         }
         if (w->target_id == "board.sh4_reset_ctrl") {
             return sh4.reset_held ? 0u : 1u;
@@ -976,18 +1073,20 @@ public:
         if (ps1_spus.count(w->target_id)) return 0u;
         if (ay_psgs.count(w->target_id) || wave_psgs.count(w->target_id) ||
             mikey_audios.count(w->target_id) || o2_audios.count(w->target_id) ||
-            dsp_audios.count(w->target_id) || extra_tias.count(w->target_id) ||
+            extra_tias.count(w->target_id) ||
             vrc6_audios.count(w->target_id) || opll_audios.count(w->target_id) ||
             dpc_audios.count(w->target_id)) return 0u;
-        if (coproc_addons.count(w->target_id)) {
-            return coproc_addons[w->target_id].read(static_cast<uint32_t>(addr - w->base), width);
-        }
-        if (bank_selectors.count(w->target_id)) {
-            uint32_t sel = bank_selectors[w->target_id];
-            if (width == 1) {
-                return ((addr - w->base) & 1) ? ((sel >> 8) & 0xFF) : (sel & 0xFF);
+        bool selector = bank_selectors.count(w->target_id) != 0;
+        if (selector || coproc_addons.count(w->target_id) || dsp_audios.count(w->target_id)) {
+            uint32_t off = 0;
+            if (!w->register_offset(addr, width, big_endian, selector ? 2 : 4, selector ? 2 : 64, off)) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "register access misaligned or outside aperture", pc, addr, width, now_ns);
+                return 0;
             }
-            return sel & 0xFFFF;
+            if (selector) return (bank_selectors[w->target_id] >> (off * 8)) & (width == 1 ? 0xFFu : 0xFFFFu);
+            if (coproc_addons.count(w->target_id)) return coproc_addons[w->target_id].read(off, width);
+            return w->master_endian_registers ? dsp_audios[w->target_id].read(off, width) : 0u;
         }
 
         trigger_fault("unimplemented_device_read", master, w->target_id, w->via_id, "read",
@@ -1049,7 +1148,26 @@ public:
                 return;
             }
             uint64_t off = resolve_bank_offset(*w, addr);
-            if (off + width > b.usable_bytes) {
+            if (w->alias_mask && width > 1) {
+                // Resolve all lanes before writing any, including a transfer
+                // spanning the end of a mirrored or sparsely decoded bank.
+                std::array<uint64_t, 4> lanes{};
+                for (uint8_t i = 0; i < width; ++i) {
+                    lanes[i] = resolve_bank_offset(*w, addr + i);
+                    if (lanes[i] >= b.usable_bytes) {
+                        trigger_fault("memory_cap_fault", master, b.instance_id, w->via_id, "write",
+                                      "write exceeds aliased bank usable_bytes", pc, addr, width, now_ns);
+                        return;
+                    }
+                }
+                for (uint8_t i = 0; i < width; ++i) {
+                    b.data[static_cast<size_t>(lanes[i])] = static_cast<uint8_t>(val >> ((big_endian ? width - 1 - i : i) * 8));
+                    mark_bank_range(b, lanes[i], 1);
+                }
+                ++b.write_count;
+                return;
+            }
+            if (off > b.usable_bytes || width > b.usable_bytes - off) {
                 trigger_fault("memory_cap_fault", master, b.instance_id, w->via_id, "write",
                               "write exceeds physical bank usable_bytes", pc, addr, width, now_ns);
                 return;
@@ -1120,16 +1238,15 @@ public:
         if (w->target_id == "genesis.vdp_315_5313") {
             uint64_t rel = addr - w->base;
             if (rel < 4) {
-                uint8_t mode = vdp.cmd_code & 0x0F;
-                uint16_t pre_addr = vdp.cmd_addr;
-                if (width == 4) {
-                    vdp.write_data16(static_cast<uint16_t>((val >> 16) & 0xFFFF));
-                    vdp.write_data16(static_cast<uint16_t>(val & 0xFFFF));
-                } else {
-                    vdp.write_data16(static_cast<uint16_t>(val & 0xFFFF));
-                }
-                if (mode == 0x01 && banks.count("genesis.vram_64k")) mark_bank_write(banks["genesis.vram_64k"], pre_addr, width);
-                if (mode == 0x03 && banks.count("genesis.cram_128b")) mark_bank_write(banks["genesis.cram_128b"], pre_addr & 0x7E, width);
+                auto write_word = [&](uint16_t data) {
+                    uint8_t mode = vdp.cmd_code & 0x0F;
+                    uint16_t address = vdp.cmd_addr;
+                    vdp.write_data16(data);
+                    if (mode == 1 && vdp.vram) mark_bank_write(banks.at("genesis.vram_64k"), address & 0xFFFE, 2);
+                    if (mode == 3 && vdp.cram) mark_bank_write(banks.at("genesis.cram_128b"), address & 0x7E, 2);
+                };
+                if (width == 4) write_word(static_cast<uint16_t>(val >> 16));
+                write_word(static_cast<uint16_t>(val));
                 record_trace(now_ns, master, w->target_id, "vdp_data_write", pc, addr, val, width, waits_out);
             } else if (rel < 8) {
                 if (width == 4) {
@@ -1232,8 +1349,11 @@ public:
             return;
         }
         if (ps1_spus.count(w->target_id)) {
-            ps1_spus[w->target_id].write16(static_cast<uint32_t>(addr - w->base), static_cast<uint16_t>(val & 0xFFFF));
-            record_trace(now_ns, master, w->target_id, "ps1_spu_write", pc, addr, val & 0xFFFF, width, waits_out);
+            auto &spu = ps1_spus.at(w->target_id);
+            const auto offset = static_cast<uint32_t>(addr - w->base);
+            spu.write16(offset, static_cast<uint16_t>(val));
+            if (width == 4) spu.write16(offset + 2, static_cast<uint16_t>(val >> 16));
+            record_trace(now_ns, master, w->target_id, "ps1_spu_write", pc, addr, val, width, waits_out);
             return;
         }
         if (ay_psgs.count(w->target_id)) {
@@ -1257,8 +1377,16 @@ public:
             record_trace(now_ns, master, w->target_id, "o2_audio_write", pc, addr, val & 0xFF, 1, waits_out);
             return;
         }
+        bool selector = bank_selectors.count(w->target_id) != 0;
+        uint32_t off = 0;
+        if ((selector || dsp_audios.count(w->target_id) || coproc_addons.count(w->target_id)) &&
+            !w->register_offset(addr, width, big_endian, selector ? 2 : 4, selector ? 2 : 64, off)) {
+            trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                          "register access misaligned or outside aperture", pc, addr, width, now_ns);
+            return;
+        }
         if (dsp_audios.count(w->target_id)) {
-            dsp_audios[w->target_id].write(static_cast<uint32_t>(addr - w->base), val, width);
+            dsp_audios[w->target_id].write(off, val, width);
             record_trace(now_ns, master, w->target_id, "dsp_audio_write", pc, addr, val, width, waits_out);
             return;
         }
@@ -1268,7 +1396,11 @@ public:
             return;
         }
         if (coproc_addons.count(w->target_id)) {
-            coproc_addons[w->target_id].write(static_cast<uint32_t>(addr - w->base), val, width);
+            if (!coproc_addons[w->target_id].write(off, val, width)) {
+                trigger_fault("unsupported_addon_command", master, w->target_id, w->via_id, "write",
+                              "unsupported cartridge command", pc, addr, width, now_ns);
+                return;
+            }
             record_trace(now_ns, master, w->target_id, "addon_coproc_write", pc, addr, val, width, waits_out);
             return;
         }
@@ -1287,13 +1419,12 @@ public:
             record_trace(now_ns, master, w->target_id, "dpc_write", pc, addr, val & 0xFF, 1, waits_out);
             return;
         }
-        if (bank_selectors.count(w->target_id)) {
+        if (selector) {
             ++bank_selector_writes;
             uint32_t &sel = bank_selectors[w->target_id];
             if (width == 1) {
-                uint64_t rel = addr - w->base;
-                if ((rel & 1) == 0) sel = (sel & 0xFF00u) | (val & 0xFFu);
-                else sel = (sel & 0x00FFu) | ((val & 0x07u) << 8); // 11-bit selector for NES+Dreamcast 16MiB!
+                if (off == 0) sel = (sel & 0xFF00u) | (val & 0xFFu);
+                else sel = (sel & 0x00FFu) | ((val & (w->master_endian_registers ? 0xFFu : 0x07u)) << 8);
             } else {
                 sel = val & 0xFFFFu;
             }
@@ -1303,6 +1434,40 @@ public:
 
         trigger_fault("unimplemented_device_write", master, w->target_id, w->via_id, "write",
                       "target device backend not implemented", pc, addr, width, now_ns);
+    }
+
+    bool bind_audio(const std::string &master, const std::string &id, const RationalClock &clock,
+                    AudioTicks &ticks, std::string &err) {
+        const auto &windows = master_windows[master];
+        if (std::none_of(windows.begin(), windows.end(), [&](const AddrWindow &w) {
+                return w.target_id == id && w.allow_write;
+            })) {
+            err = "no writable audio route from " + master + " to " + id;
+            return false;
+        }
+        if (!audio_clocks.emplace(id, &clock).second) {
+            err = "duplicate audio clock binding: " + id;
+            return false;
+        }
+        auto bind = [&](auto &pool) {
+            auto it = pool.find(id);
+            if (it == pool.end()) return false;
+            ticks.emplace_back([dev = &it->second, hz = clock.hz](unsigned cycles) {
+                dev->tick(cycles, hz, kAudioSampleRate);
+            });
+            return true;
+        };
+        if (bind(extra_psgs) || bind(gb_apus) || bind(pokeys) || bind(pwms) || bind(ps1_spus) ||
+            bind(ay_psgs) || bind(wave_psgs) || bind(mikey_audios) || bind(o2_audios) ||
+            bind(dsp_audios) || bind(vrc6_audios) || bind(opll_audios) || bind(dpc_audios)) return true;
+        if (auto it = extra_tias.find(id); it != extra_tias.end()) {
+            ticks.emplace_back([dev = &it->second, hz = clock.hz](unsigned cycles) {
+                dev->tick_audio(cycles, hz, kAudioSampleRate);
+            });
+            return true;
+        }
+        err = "target is not a supported paired audio device: " + id;
+        return false;
     }
 
     bool load_images(const std::string &images_manifest_path, std::string &err) {
@@ -1320,43 +1485,74 @@ public:
         }
 
         fs::path base_dir = fs::path(images_manifest_path).parent_path();
+        if (!man.at("images").is_array() || man.at("images").as_array().size() > 1024) {
+            err = "images must be an array of at most 1024 segments";
+            return false;
+        }
         for (const auto &img : man.at("images").as_array()) {
+            if ((img.has("paired_audio_id") || img.has("extra_audio_ids")) && !img.has("cpu_id")) {
+                err = "audio bindings require an extra cpu_id";
+                return false;
+            }
             const std::string target = img.at("target_id").as_string();
             const std::string rel_path = img.at("path").as_string();
-            uint64_t offset = img.at("offset").as_u64(0);
+            for (const char *key : {"offset", "min_bytes", "entry_pc", "init_sp", "sh4_entry", "sh4_sp"}) {
+                if (img.has(key) && (!img.at(key).is_int() || img.at(key).as_int() < 0 || img.at(key).as_u64() > UINT32_MAX)) {
+                    err = std::string("invalid unsigned image field: ") + key;
+                    return false;
+                }
+            }
+            const uint64_t offset = img.at("offset").as_u64(0);
             auto bit = banks.find(target);
             if (bit == banks.end()) {
                 err = "image manifest targets unknown or disabled bank: " + target;
                 return false;
             }
             fs::path img_path = fs::path(rel_path).is_absolute() ? fs::path(rel_path) : (base_dir / rel_path);
-            std::ifstream in(img_path, std::ios::binary);
+            std::ifstream in(img_path, std::ios::binary | std::ios::ate);
             if (!in) {
                 err = "cannot open guest image: " + img_path.string();
                 return false;
             }
-            std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            if (bytes.empty()) {
+            const auto end = in.tellg();
+            if (end <= 0) {
                 err = "guest image is empty/truncated: " + img_path.string();
                 return false;
             }
             MemoryBank &bank = bit->second;
-            if (offset + bytes.size() > bank.usable_bytes) {
-                err = "guest image '" + rel_path + "' (" + std::to_string(bytes.size()) +
+            const auto length = static_cast<uint64_t>(end);
+            if (offset > bank.usable_bytes || length > bank.usable_bytes - offset) {
+                err = "guest image '" + rel_path + "' (" + std::to_string(length) +
                       " bytes at offset " + std::to_string(offset) + ") exceeds bank '" + target +
                       "' usable_bytes (" + std::to_string(bank.usable_bytes) + ")";
+                return false;
+            }
+            std::vector<uint8_t> bytes(static_cast<size_t>(length));
+            if (!in.seekg(0).read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(length))) {
+                err = "failed to read complete guest image: " + rel_path;
                 return false;
             }
             if (img.has("min_bytes") && bytes.size() < img.at("min_bytes").as_u64(0)) {
                 err = "guest image '" + rel_path + "' is truncated below declared min_bytes";
                 return false;
             }
+            const auto digest = Sha256::hex(bytes.data(), bytes.size());
+            if (img.has("sha256") && img.at("sha256").as_string() != digest) {
+                err = "guest image sha256 mismatch: " + rel_path;
+                return false;
+            }
             std::copy(bytes.begin(), bytes.end(), bank.data.begin() + static_cast<ptrdiff_t>(offset));
-            loaded_image_hashes[target] = Sha256::hex(bytes.data(), bytes.size());
+            loaded_image_hashes[target] = digest;
+            JsonValue segment;
+            segment["target_id"] = target;
+            segment["offset"] = static_cast<int64_t>(offset);
+            segment["length"] = static_cast<int64_t>(length);
+            segment["sha256"] = digest;
+            loaded_segments.push_back(std::move(segment));
 
             // Activate the master owning this boot image
             if (target == "genesis.boot_rom_128k" && !m68k_id.empty()) {
-                if (bytes.size() < 8) {
+                if (offset != 0 || bytes.size() < 8) {
                     err = "68000 boot ROM image truncated below 8-byte reset vector table";
                     return false;
                 }
@@ -1373,13 +1569,14 @@ public:
                     return false;
                 }
                 const AddrWindow *pc_win = find_window(m68k_id, init_pc, 2);
-                if (!pc_win || !pc_win->allow_exec || init_pc >= bytes.size()) {
+                if (!pc_win || !pc_win->allow_exec || pc_win->target_id != target || init_pc > bytes.size() - 2) {
                     err = "invalid 68000 reset vector: initial PC outside loaded executable boot ROM";
                     return false;
                 }
                 // Check SP points to top of reachable writable RAM (init_sp - 4 must be writable).
                 const AddrWindow *sp_win = (init_sp >= 4) ? find_window(m68k_id, init_sp - 4, 4) : nullptr;
-                if (!sp_win || !sp_win->allow_write) {
+                if ((init_sp & 1) || !sp_win || !sp_win->allow_write || !banks.count(sp_win->target_id) ||
+                    banks.at(sp_win->target_id).read_only) {
                     err = "invalid 68000 reset vector: initial SP outside writable RAM";
                     return false;
                 }
@@ -1437,14 +1634,25 @@ public:
                 cpu_nes.reset();
                 cpu_nes_active = true;
                 if (nes_apu_present && find_window(cpu_nes_id, 0x4015, 1) != nullptr) {
-                    nes_apu.capture();
+                    if (!nes_apu.capture()) {
+                        err = "cannot allocate NES audio capture";
+                        return false;
+                    }
                     nes_apu_active = true;
                 }
             } else if (target == "snes.aram_64k" && !spc700_id.empty()) {
+                if (bank.data.size() < 65536 || img.at("entry_pc").as_u64() > UINT16_MAX) {
+                    err = "SPC700 requires 64 KiB ARAM and a 16-bit entry";
+                    return false;
+                }
                 uint16_t entry = static_cast<uint16_t>(img.at("entry_pc").as_u64(0x0200));
                 spc700.reset(bank.data.data(), entry);
                 spc700_active = true;
             } else if (target == "dreamcast.main_ram_16m" && img.has("sh4_entry") && !sh4_id.empty()) {
+                if (banks.count("dreamcast.vram_8m") && banks.at("dreamcast.vram_8m").usable_bytes < 320u * 176u * 3u) {
+                    err = "SH-4 RGB24 scanout exceeds VRAM";
+                    return false;
+                }
                 sh4_entry_pc = static_cast<uint32_t>(img.at("sh4_entry").as_u64(0x0C000000));
                 sh4_init_sp = static_cast<uint32_t>(img.at("sh4_sp").as_u64(0x0CFFF000));
                 bool auto_start = img.at("auto_start").as_bool(false);
@@ -1518,11 +1726,16 @@ public:
                 uint32_t entry = static_cast<uint32_t>(img.at("entry_pc").as_u64(0));
                 uint32_t sp = static_cast<uint32_t>(img.at("init_sp").as_u64(0));
                 if (img.has("paired_audio_id")) {
-                    ec->paired_audio_id = img.at("paired_audio_id").as_string();
+                    if (!bind_audio(cid, img.at("paired_audio_id").as_string(), ec->clock, ec->audio_ticks, err))
+                        return false;
                 }
-                if (img.has("extra_audio_ids") && img.at("extra_audio_ids").is_array()) {
+                if (img.has("extra_audio_ids")) {
+                    if (!img.at("extra_audio_ids").is_array()) {
+                        err = "extra_audio_ids must be an array";
+                        return false;
+                    }
                     for (const auto &aid : img.at("extra_audio_ids").as_array()) {
-                        ec->extra_audio_ids.push_back(aid.as_string());
+                        if (!bind_audio(cid, aid.as_string(), ec->clock, ec->audio_ticks, err)) return false;
                     }
                 }
                 if (ec->mips) {
@@ -1579,7 +1792,7 @@ public:
                         uint32_t w = 0; bus_write(ec->instance_id, a, 4, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->sh->faulted = true; ec->sh->fault_reason = fault.code.c_str(); }
                     };
-                    ec->sh->reset(entry, sp, /*hold_in_reset=*/false);
+                    ec->sh->reset(entry, sp, /*hold_in_reset=*/false, /*sh2=*/true);
                     ec->active = true;
                 } else if (ec->z80) {
                     ec->z80->mem_read = [this, ec](uint16_t a) -> uint8_t {
@@ -1613,15 +1826,10 @@ public:
                         uint32_t w = 0; bus_write(ec->instance_id, a, 1, v, false, w);
                         ec->clock.cycles += w; if (fault.active) { ec->c6502->faulted = true; ec->c6502->fault_reason = fault.code.c_str(); ec->c6502->fault_address = a; }
                     };
-                    if (entry != 0) {
-                        ec->c6502->reset();
-                        ec->c6502->pc = static_cast<uint16_t>(entry);
-                        ec->c6502->instruction_pc = ec->c6502->pc;
-                        ec->c6502->faulted = false;
-                        fault.active = false;
-                    } else {
-                        ec->c6502->reset();
-                    }
+                    // A caller-supplied entry bypasses vector fetch. Do not
+                    // perform a spurious unmapped read and then clear its fault.
+                    if (img.has("entry_pc")) ec->c6502->reset_at(static_cast<uint16_t>(entry));
+                    else ec->c6502->reset();
                     ec->active = true;
                 } else if (ec->backend_kind == "m68000_moira") {
                     ec->m68k = std::make_unique<BoardM68k>(*this, ec->instance_id);
@@ -1713,6 +1921,20 @@ public:
                 }
             }
         }
+        // A cartridge's timeline begins at reset, including all silence before
+        // the first guest write. A register access cannot start a new clock.
+        if (cpu_6507_active && dpc_audios.count("atari2600.addon_dpc") &&
+            !bind_audio(cpu_6507_id, "atari2600.addon_dpc", cpu_6507_clock, atari_audio_ticks, err))
+            return false;
+        if (cpu_nes_active) {
+            for (const auto &w : master_windows[cpu_nes_id]) {
+                if (!w.allow_write || (!vrc6_audios.count(w.target_id) && !opll_audios.count(w.target_id) &&
+                    !ay_psgs.count(w.target_id) && !wave_psgs.count(w.target_id) && !dsp_audios.count(w.target_id)))
+                    continue;
+                if (audio_clocks.count(w.target_id) && audio_clocks.at(w.target_id) == &cpu_nes_clock) continue;
+                if (!bind_audio(cpu_nes_id, w.target_id, cpu_nes_clock, nes_audio_ticks, err)) return false;
+            }
+        }
         return true;
     }
 
@@ -1721,7 +1943,18 @@ public:
         if (!read_text_file(path, text, err)) return false;
         JsonValue doc;
         if (!parse_json(text, doc, err)) return false;
+        input_sha256 = Sha256::hex(text);
+        if (!doc.at("events").is_array() || doc.at("events").as_array().size() > 65536) {
+            err = "expected an array of at most 65536 input events";
+            return false;
+        }
         for (const auto &ev : doc.at("events").as_array()) {
+            if (ev.at("device_id").as_string() != "atari2600.riot_6532" || ev.at("pin").as_string() != "swcha" ||
+                !ev.at("time_ns").is_int() || ev.at("time_ns").as_int() < 0 ||
+                !ev.at("value").is_int() || ev.at("value").as_int() < 0 || ev.at("value").as_int() > 255) {
+                err = "expected RIOT swcha input with nonnegative time_ns and byte value";
+                return false;
+            }
             InputEvent ie;
             ie.time_ns = ev.at("time_ns").as_u64(0);
             ie.device_id = ev.at("device_id").as_string();
@@ -1750,9 +1983,7 @@ public:
             return false;
         }
         uint64_t off = 0;
-        try {
-            off = std::stoull(off_str, nullptr, 0);
-        } catch (...) {
+        if (!parse_board_number(off_str, off)) {
             err = "invalid overlay offset: " + off_str;
             return false;
         }
@@ -1762,11 +1993,17 @@ public:
             return false;
         }
         MemoryBank &b = bit->second;
-        if (off + bytes.size() > b.usable_bytes) {
+        if (off > b.usable_bytes || bytes.size() > b.usable_bytes - off) {
             err = "overlay exceeds bank usable_bytes";
             return false;
         }
         std::copy(bytes.begin(), bytes.end(), b.data.begin() + static_cast<ptrdiff_t>(off));
+        JsonValue applied;
+        applied["target_id"] = bank_id;
+        applied["offset"] = static_cast<int64_t>(off);
+        applied["length"] = static_cast<int64_t>(bytes.size());
+        applied["sha256"] = Sha256::hex(bytes.data(), bytes.size());
+        applied_overlays.push_back(std::move(applied));
         return true;
     }
 
@@ -1804,15 +2041,23 @@ public:
 
     void maybe_capture_video_frame(uint64_t now_ns) {
         if (video_capture_fps == 0 || video_frames_dir.empty()) return;
-        const uint64_t step_ns = 1000000000ULL / video_capture_fps;
-        while (now_ns >= next_video_capture_ns && captured_video_frames < 1200) {
+        video_frames_due = static_cast<uint64_t>((static_cast<__uint128_t>(now_ns) * video_capture_fps) / 1000000000);
+        while (captured_video_frames < video_frames_due && captured_video_frames < 1200) {
             char name[32];
             std::snprintf(name, sizeof(name), "frame_%04u.ppm", captured_video_frames++);
             auto comp_rgb = render_composited_rgb();
             std::string dummy_sha;
             write_ppm_file(video_frames_dir / name, BoardCompositor::kWidth, BoardCompositor::kHeight, comp_rgb, dummy_sha);
-            next_video_capture_ns += step_ns;
+            JsonValue sample;
+            sample["file"] = name;
+            sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
+            sample["observed_ns"] = static_cast<int64_t>(now_ns);
+            sample["sha256"] = dummy_sha;
+            video_samples.push_back(std::move(sample));
+            next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
         }
+        if (captured_video_frames == 1200)
+            next_video_capture_ns = ((video_frames_due + 1) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
     }
 
     // Deterministic exact rational multi-clock execution loop.
@@ -1859,68 +2104,40 @@ public:
                 unsigned cyc = m68k->step_one();
                 m68k_clock.cycles += cyc;
             } else if (chosen == 1) {
-                unsigned cyc = cpu_6507.step();
-                if (cyc > 0) {
-                    cpu_6507_clock.cycles += cyc;
-                    riot.tick(cyc);
-                    tia.tick_audio(cyc, cpu_6507_clock.hz, kAudioSampleRate);
-                    if (dpc_audios.count("atari2600.addon_dpc") && dpc_audios["atari2600.addon_dpc"].reg_writes > 0) {
-                        dpc_audios["atari2600.addon_dpc"].tick(cyc, cpu_6507_clock.hz, kAudioSampleRate);
-                    }
+                const auto cpu_cycles = cpu_6507.step();
+                cpu_6507_clock.cycles += cpu_cycles;
+                // Bus callbacks may already have advanced the master clock by
+                // wait states. Only charge them once, including for peripherals.
+                const auto elapsed = static_cast<unsigned>(cpu_6507_clock.cycles - best.cycles);
+                if (elapsed) {
+                    riot.tick(elapsed);
+                    tia.tick_audio(elapsed, cpu_6507_clock.hz, kAudioSampleRate);
+                    for (auto &tick : atari_audio_ticks) tick(elapsed);
                 }
             } else if (chosen == 2) {
                 unsigned cyc = spc700.step();
                 if (cyc > 0) spc700_clock.cycles += cyc;
             } else if (chosen == 3) {
-                unsigned cyc = cpu_nes.step();
-                if (cyc > 0) {
-                    cpu_nes_clock.cycles += cyc;
-                    if (nes_apu_active) nes_apu.advance(cyc);
-                    if (vrc6_audios.count("nes.addon_vrc6") && vrc6_audios["nes.addon_vrc6"].reg_writes > 0)
-                        vrc6_audios["nes.addon_vrc6"].tick(cyc, cpu_nes_clock.hz, kAudioSampleRate);
-                    if (opll_audios.count("nes.addon_vrc7") && opll_audios["nes.addon_vrc7"].reg_writes > 0)
-                        opll_audios["nes.addon_vrc7"].tick(cyc, cpu_nes_clock.hz, kAudioSampleRate);
-                    if (ay_psgs.count("nes.addon_sunsoft5b") && ay_psgs["nes.addon_sunsoft5b"].reg_writes > 0)
-                        ay_psgs["nes.addon_sunsoft5b"].tick(cyc, cpu_nes_clock.hz, kAudioSampleRate);
-                    if (wave_psgs.count("nes.addon_n163") && wave_psgs["nes.addon_n163"].reg_writes > 0)
-                        wave_psgs["nes.addon_n163"].tick(cyc, cpu_nes_clock.hz, kAudioSampleRate);
-                    if (dsp_audios.count("nes.addon_mmc5") && dsp_audios["nes.addon_mmc5"].reg_writes > 0)
-                        dsp_audios["nes.addon_mmc5"].tick(cyc, cpu_nes_clock.hz, kAudioSampleRate);
-                }
+                const auto cpu_cycles = cpu_nes.step();
+                cpu_nes_clock.cycles += cpu_cycles;
+                const auto elapsed = static_cast<unsigned>(cpu_nes_clock.cycles - best.cycles);
+                if (nes_apu_active) nes_apu.advance(elapsed);
+                for (auto &tick : nes_audio_ticks) tick(elapsed);
             } else if (chosen == 4) {
                 unsigned cyc = sh4.step();
                 if (cyc > 0) sh4_clock.cycles += cyc;
             } else if (chosen == 5) {
-                unsigned cyc = z80.step();
-                if (cyc > 0) {
-                    z80_clock.cycles += cyc;
-                    ym2612.tick(cyc, z80_clock.hz, kAudioSampleRate);
-                    psg.tick(cyc, z80_clock.hz, kAudioSampleRate);
-                }
+                const auto cpu_cycles = z80.step();
+                z80_clock.cycles += cpu_cycles;
+                const auto elapsed = static_cast<unsigned>(z80_clock.cycles - best.cycles);
+                ym2612.tick(elapsed, z80_clock.hz, kAudioSampleRate);
+                psg.tick(elapsed, z80_clock.hz, kAudioSampleRate);
             } else if (chosen >= 6) {
                 ExtraCpu *ec = extra_cpu_order[static_cast<size_t>(chosen - 6)];
-                unsigned cyc = ec->step();
-                if (cyc > 0) {
-                    ec->clock.cycles += cyc;
-                    auto tick_audio_id = [&](const std::string &aid) {
-                        if (extra_psgs.count(aid)) extra_psgs[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (gb_apus.count(aid)) gb_apus[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (pokeys.count(aid)) pokeys[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (pwms.count(aid)) pwms[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (ps1_spus.count(aid)) ps1_spus[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (ay_psgs.count(aid)) ay_psgs[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (wave_psgs.count(aid)) wave_psgs[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (mikey_audios.count(aid)) mikey_audios[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (o2_audios.count(aid)) o2_audios[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (dsp_audios.count(aid)) dsp_audios[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (extra_tias.count(aid)) extra_tias[aid].tick_audio(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (vrc6_audios.count(aid)) vrc6_audios[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (opll_audios.count(aid)) opll_audios[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                        else if (dpc_audios.count(aid)) dpc_audios[aid].tick(cyc, ec->clock.hz, kAudioSampleRate);
-                    };
-                    if (!ec->paired_audio_id.empty()) tick_audio_id(ec->paired_audio_id);
-                    for (const auto &aid : ec->extra_audio_ids) tick_audio_id(aid);
-                }
+                const auto cpu_cycles = ec->step();
+                ec->clock.cycles += cpu_cycles;
+                const auto elapsed = static_cast<unsigned>(ec->clock.cycles - best.cycles);
+                for (auto &tick : ec->audio_ticks) tick(elapsed);
                 if (ec->faulted() && !fault.active) {
                     trigger_fault(ec->fault_reason(), ec->instance_id, ec->instance_id,
                                   ec->instance_id, "exec", "extra CPU execution fault", ec->current_pc(),
@@ -2141,7 +2358,7 @@ extern "C" int boothush_board_validate_cli(int argc, const char *const *argv) {
     return r.ok ? 0 : 2;
 }
 
-extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
+static int run_custom_board(int argc, const char *const *argv) {
     using namespace boothush::board;
     std::string board_path, images_path, input_path, evidence_dir;
     uint64_t ticks = 10000;
@@ -2164,9 +2381,17 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
         else if (arg == "--images" && i + 1 < argc) images_path = argv[++i];
         else if (arg == "--input" && i + 1 < argc) input_path = argv[++i];
         else if (arg == "--evidence" && i + 1 < argc) evidence_dir = argv[++i];
-        else if (arg == "--ticks" && i + 1 < argc) ticks = std::stoull(argv[++i], nullptr, 0);
-        else if (arg == "--timeout-ms" && i + 1 < argc) timeout_ms = static_cast<uint32_t>(std::stoul(argv[++i], nullptr, 0));
-        else if (arg == "--video-fps" && i + 1 < argc) video_fps = static_cast<uint32_t>(std::stoul(argv[++i], nullptr, 0));
+        else if ((arg == "--ticks" || arg == "--timeout-ms" || arg == "--video-fps") && i + 1 < argc) {
+            uint64_t parsed = 0;
+            const uint64_t maximum = arg == "--ticks" ? INT64_MAX : arg == "--timeout-ms" ? 3600000 : 60;
+            if (!parse_board_number(argv[++i], parsed, maximum) || !parsed) {
+                print_error_json("invalid_arguments", "invalid or out-of-range " + arg);
+                return 2;
+            }
+            if (arg == "--ticks") ticks = parsed;
+            else if (arg == "--timeout-ms") timeout_ms = static_cast<uint32_t>(parsed);
+            else video_fps = static_cast<uint32_t>(parsed);
+        }
         else if (arg == "--mute-audio" && i + 1 < argc) mute_audio.insert(argv[++i]);
         else if (arg == "--overlay" && i + 1 < argc) overlays.push_back(argv[++i]);
         else if (arg == "--inspect-bank" && i + 1 < argc) inspect_specs.push_back(argv[++i]);
@@ -2177,7 +2402,8 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
         }
     }
 
-    if (board_path.empty() || images_path.empty() || ticks == 0 || timeout_ms == 0) {
+    if (board_path.empty() || images_path.empty() || ticks == 0 || timeout_ms == 0 ||
+        (video_fps && evidence_dir.empty()) || inspect_specs.size() > 128 || overlays.size() > 128) {
         print_error_json("invalid_arguments",
                          "usage: --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json] "
                          "--ticks N --timeout-ms N [--evidence DIR] [--mute-audio ID] [--overlay BANK:OFF:HEX]");
@@ -2216,6 +2442,33 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
         print_error_json("board_init_error", err);
         return 2;
     }
+    std::vector<BankInspection> inspections_requested;
+    for (const auto &spec : inspect_specs) {
+        const auto c1 = spec.find(':');
+        const auto c2 = c1 == std::string::npos ? c1 : spec.find(':', c1 + 1);
+        BankInspection request;
+        request.id = spec.substr(0, c1);
+        auto bank = machine.banks.find(request.id);
+        if (c2 == std::string::npos || bank == machine.banks.end() ||
+            !parse_board_number(spec.substr(c1 + 1, c2 - c1 - 1), request.offset, bank->second.usable_bytes) ||
+            !parse_board_number(spec.substr(c2 + 1), request.length, 4096) || !request.length ||
+            request.length > bank->second.usable_bytes - request.offset) {
+            print_error_json("invalid_inspection", "invalid bank, offset or length: " + spec);
+            return 2;
+        }
+        inspections_requested.push_back(std::move(request));
+    }
+    for (const auto &id : mute_audio) {
+        const auto &installed = vr.lock_doc.at("instances").as_array();
+        if (std::none_of(installed.begin(), installed.end(), [&](const JsonValue &inst) {
+                const auto &role = inst.at("role").as_string();
+                return inst.at("instance_id").as_string() == id && !inst.at("disabled").as_bool() &&
+                       (role == "audio" || role == "audio_dsp") && backend_is_implemented(inst.at("backend_kind").as_string());
+            })) {
+            print_error_json("invalid_audio_source", "mute requires a supported audio source: " + id);
+            return 2;
+        }
+    }
     if (!machine.load_images(images_path, err)) {
         print_error_json("image_load_error", err);
         return 2;
@@ -2250,13 +2503,20 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     for (auto &[id, dev] : machine.opll_audios) if (mute_audio.count(id)) dev.muted = true;
     for (auto &[id, dev] : machine.dpc_audios) if (mute_audio.count(id)) dev.muted = true;
 
-    if (video_fps > 0 && !evidence_dir.empty()) {
+    if (!evidence_dir.empty()) {
+        std::error_code ec;
+        if (!fs::create_directories(evidence_dir, ec)) {
+            print_error_json("output_error", "cannot create a fresh evidence directory: " + evidence_dir);
+            return 2;
+        }
+    }
+    if (video_fps > 0) {
         std::error_code ec;
         fs::path fdir = fs::path(evidence_dir) / "frames";
-        fs::create_directories(fdir, ec);
-        machine.video_capture_fps = std::min(video_fps, 60u);
+        if (!fs::create_directory(fdir, ec)) throw EvidenceWriteFailure{fdir};
+        machine.video_capture_fps = video_fps;
         machine.video_frames_dir = fdir;
-        machine.next_video_capture_ns = 1000000000ULL / machine.video_capture_fps;
+        machine.next_video_capture_ns = (1000000000ULL + video_fps - 1) / video_fps;
     }
 
     std::string stop_status = machine.run(ticks, timeout_ms);
@@ -2277,6 +2537,15 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     JsonValue img_hashes(JsonValue::Object{});
     for (const auto &[k, v] : machine.loaded_image_hashes) img_hashes[k] = v;
     manifest["guest_image_hashes"] = std::move(img_hashes);
+    manifest["guest_image_segments"] = std::move(machine.loaded_segments);
+    manifest["applied_overlays"] = std::move(machine.applied_overlays);
+    if (!input_path.empty()) manifest["input_sha256"] = machine.input_sha256;
+    if (video_fps) {
+        manifest["video"]["capture_fps"] = static_cast<int64_t>(video_fps);
+        manifest["video"]["captured_frames"] = static_cast<int64_t>(machine.captured_video_frames);
+        manifest["video"]["dropped_frames"] = static_cast<int64_t>(machine.video_frames_due - machine.captured_video_frames);
+        manifest["video"]["samples"] = std::move(machine.video_samples);
+    }
 
     if (!mute_audio.empty()) {
         JsonValue::Array ma;
@@ -2412,7 +2681,13 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     for (const auto &[id, dev] : machine.extra_psgs) if (dev.writes > 0) manifest["devices"][id]["writes"] = static_cast<int64_t>(dev.writes);
     for (const auto &[id, dev] : machine.gb_apus) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
     for (const auto &[id, dev] : machine.pokeys) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.ay_psgs) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.wave_psgs) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.mikey_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.o2_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.extra_tias) if (dev.audio_writes > 0) manifest["devices"][id]["audio_writes"] = static_cast<int64_t>(dev.audio_writes);
     for (const auto &[id, dev] : machine.pwms) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.dsp_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
     for (const auto &[id, dev] : machine.ps1_spus) if (dev.reg_writes > 0) {
         manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
         manifest["devices"][id]["kon_events"] = static_cast<int64_t>(dev.kon_events);
@@ -2450,15 +2725,8 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
 
     // Bank inspections requested via --inspect-bank BANK:OFFSET:LEN
     JsonValue inspections(JsonValue::Array{});
-    for (const auto &spec : inspect_specs) {
-        auto c1 = spec.find(':');
-        auto c2 = (c1 == std::string::npos) ? std::string::npos : spec.find(':', c1 + 1);
-        if (c1 == std::string::npos || c2 == std::string::npos) continue;
-        std::string bid = spec.substr(0, c1);
-        uint64_t off = std::stoull(spec.substr(c1 + 1, c2 - c1 - 1), nullptr, 0);
-        uint64_t len = std::stoull(spec.substr(c2 + 1), nullptr, 0);
+    for (const auto &[bid, off, len] : inspections_requested) {
         auto bit = machine.banks.find(bid);
-        if (bit == machine.banks.end() || off + len > bit->second.usable_bytes || len > 4096) continue;
         static constexpr char kHex[] = "0123456789abcdef";
         std::string hex;
         hex.reserve(static_cast<size_t>(len * 2));
@@ -2498,8 +2766,6 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     // Write full evidence directory if requested.
     if (!evidence_dir.empty()) {
         fs::path ed(evidence_dir);
-        std::error_code ec;
-        fs::create_directories(ed, ec);
 
         // 1. Trace JSONL
         {
@@ -2522,7 +2788,8 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
             std::string tstr = toss.str();
             manifest["artifacts"]["trace_sha256"] = Sha256::hex(tstr);
             std::string io_err;
-            write_text_file((ed / "trace.jsonl").string(), tstr, true, io_err);
+            if (!write_text_file((ed / "trace.jsonl").string(), tstr, false, io_err))
+                throw EvidenceWriteFailure{ed / "trace.jsonl"};
         }
 
         // 2. Video captures (SH-4 3D VRAM [optional] + Genesis VDP + TIA HUD + Board Compositor)
@@ -2566,10 +2833,6 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
             manifest["video"]["tia_layer_ppm_sha256"] = tia_sha;
             if (has_sh4_vram) {
                 manifest["video"]["sh4_3d_layer_ppm_sha256"] = sh4_sha;
-            }
-            if (machine.video_capture_fps > 0) {
-                manifest["video"]["capture_fps"] = static_cast<int64_t>(machine.video_capture_fps);
-                manifest["video"]["captured_frames"] = static_cast<int64_t>(machine.captured_video_frames);
             }
         }
 
@@ -2632,50 +2895,93 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
                 j["wav_sha256"] = st.wav_sha256;
                 return j;
             };
+            bool truncated = false;
+            auto put_stem = [&](const std::string &id, const AudioStats &stats,
+                                size_t source_samples, const RationalClock &clock) {
+                const uint64_t due = static_cast<uint64_t>(
+                    static_cast<__uint128_t>(clock.cycles) * kAudioSampleRate / clock.hz);
+                const uint64_t missing = due > source_samples ? due - source_samples : 0;
+                auto stem = put_stats(stats);
+                stem["source_samples"] = static_cast<int64_t>(source_samples);
+                stem["expected_samples"] = static_cast<int64_t>(due);
+                stem["padded_samples"] = static_cast<int64_t>(n_mix - source_samples);
+                stem["dropped_samples"] = static_cast<int64_t>(missing);
+                stem["truncated"] = missing != 0;
+                manifest["audio"]["stems"][id] = std::move(stem);
+                truncated = truncated || missing != 0;
+            };
             AudioStats st_tia, st_dsp, st_ym, st_psg, st_nes, st_mix;
             write_wav_file(ed / "stem_atari2600_tia_audio.wav", tia_aligned, kAudioSampleRate, st_tia);
             write_wav_file(ed / "stem_snes_dsp_sdsp.wav", dsp_aligned, kAudioSampleRate, st_dsp);
             manifest["audio"]["sample_rate_hz"] = static_cast<int64_t>(kAudioSampleRate);
-            manifest["audio"]["stems"]["atari2600.tia_audio"] = put_stats(st_tia);
-            manifest["audio"]["stems"]["snes.dsp_sdsp"] = put_stats(st_dsp);
+            put_stem("atari2600.tia_audio", st_tia, n_tia, machine.cpu_6507_clock);
+            put_stem("snes.dsp_sdsp", st_dsp, n_dsp, machine.spc700_clock);
             if (machine.z80_active) {
                 write_wav_file(ed / "stem_genesis_fm_ym2612.wav", ym_aligned, kAudioSampleRate, st_ym);
                 write_wav_file(ed / "stem_genesis_psg_sn76489.wav", psg_aligned, kAudioSampleRate, st_psg);
-                manifest["audio"]["stems"]["genesis.fm_ym2612"] = put_stats(st_ym);
-                manifest["audio"]["stems"]["genesis.psg_sn76489"] = put_stats(st_psg);
+                put_stem("genesis.fm_ym2612", st_ym, n_ym, machine.z80_clock);
+                put_stem("genesis.psg_sn76489", st_psg, n_psg, machine.z80_clock);
             }
             if (machine.nes_apu_active) {
                 write_wav_file(ed / "stem_nes_apu_2a03.wav", nes_aligned, kAudioSampleRate, st_nes);
-                manifest["audio"]["stems"]["nes.apu_2a03"] = put_stats(st_nes);
+                put_stem("nes.apu_2a03", st_nes, n_nes, machine.cpu_nes_clock);
             }
+            const int32_t extra_divisor = (extra_stems.size() > 8) ? 3 : 1;
             for (const auto &[id, vec] : extra_stems) {
                 std::vector<int16_t> aligned(n_mix, 0);
                 size_t cnt = std::min(n_mix, vec->size());
-                int32_t div = (extra_stems.size() > 8) ? 3 : 1;
                 for (size_t i = 0; i < cnt; ++i) {
                     int16_t s = (*vec)[i];
                     aligned[i] = s;
-                    mix_acc[i] += static_cast<int32_t>(s) / div;
+                    mix_acc[i] += static_cast<int32_t>(s) / extra_divisor;
                 }
                 std::string fname = "stem_";
                 for (char ch : id) fname.push_back((ch == '.' || ch == '-') ? '_' : ch);
                 fname += ".wav";
                 AudioStats st;
                 write_wav_file(ed / fname, aligned, kAudioSampleRate, st);
-                manifest["audio"]["stems"][id] = put_stats(st);
+                put_stem(id, st, vec->size(), *machine.audio_clocks.at(id));
             }
+            // Keep deterministic headroom for ensembles. Gain depends only on
+            // routed sources, so muting a part cannot boost the remaining ones.
+            const int32_t master_divisor = extra_stems.size() >= 5 ? 2 : 1;
+            int32_t peak_before_clamp = 0;
+            int64_t overflows = 0;
             for (size_t i = 0; i < n_mix; ++i) {
+                mix_acc[i] /= master_divisor;
+                peak_before_clamp = std::max(peak_before_clamp, std::abs(mix_acc[i]));
+                if (mix_acc[i] > 32767 || mix_acc[i] < -32768) ++overflows;
                 mix_pcm[i] = SnesDsp::clamp16(mix_acc[i]);
             }
             write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix);
             manifest["audio"]["mix"] = put_stats(st_mix);
+            manifest["audio"]["mix"]["peak_before_clamp"] = static_cast<int64_t>(peak_before_clamp);
+            manifest["audio"]["mix"]["overrange_samples"] = overflows;
+            manifest["audio"]["mix"]["extra_stem_divisor"] = static_cast<int64_t>(extra_divisor);
+            manifest["audio"]["mix"]["master_divisor"] = static_cast<int64_t>(master_divisor);
+            manifest["audio"]["truncated"] = truncated;
         }
 
         // 4. Write run_manifest.json
         std::string io_err;
-        write_text_file((ed / "run_manifest.json").string(), json_pretty(manifest), true, io_err);
+        if (!write_text_file((ed / "run_manifest.json").string(), json_pretty(manifest), false, io_err))
+            throw EvidenceWriteFailure{ed / "run_manifest.json"};
     }
 
     std::cout << json_canonical(manifest) << "\n";
     return exit_code;
+}
+
+extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
+    using namespace boothush::board;
+    try {
+        return run_custom_board(argc, argv);
+    } catch (const EvidenceWriteFailure &failure) {
+        print_error_json("output_error", "incomplete evidence: " + failure.path.string());
+    } catch (const BoardAccessFaultException &) {
+        print_error_json("image_load_error", "bus fault during processor reset");
+    } catch (const std::exception &error) {
+        print_error_json("board_runtime_error", error.what());
+    }
+    return 2;
 }
