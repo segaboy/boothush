@@ -88,6 +88,30 @@ without a window or replay use the following command.
 & "$pkg/boothush.exe" --machine custom --board $board --images $images --ticks 15000000000 --until-us 31000000 --timeout-ms 180000 --check-stream --inspect-bank genesis.work_ram_64k:0x500:20 --inspect-bank 3do.dram_2m:0x10000:80
 ```
 
+The extended idle check uses the same command with `--until-us 180000000`
+and `--timeout-ms 260000`. For the exploratory run, generate an input
+file from the checkout root with the following Python and run twice
+using the command below. Neither run needs the window.
+
+```python
+import random
+import sys
+from pathlib import Path
+sys.path.insert(0, "ports/quake-idea0002")
+from build_tideworks import schedule, write_json
+rng = random.Random(215344)
+steps = [(1, 16), (64, 1), (128, 8), (1, 10)]
+for _ in range(130):
+    mask = rng.choice((1,1,1,2,4,8,5,9)) | rng.choice((0,0,16,32)) | rng.choice((0,64,128))
+    steps.append((mask, rng.randint(3, 11)))
+steps = steps[:55] + [(256,1)] + steps[55:100] + [(256,1)] + steps[100:]
+write_json(Path("out/Tideworks-exploration.json"), schedule(steps))
+```
+
+```powershell
+& "$pkg/boothush.exe" --machine custom --board $board --images $images --input out/Tideworks-exploration.json --ticks 500000000 --until-us 61200306 --timeout-ms 90000 --inspect-bank 3do.dram_2m:0x10000:80 --inspect-bank 3do.dram_2m:0x10100:4 --check-stream
+```
+
 The regression fixtures generate a small independent WAD. Only BootHush
 executes the guest. The focused suite checks movement, key and gate
 requirements, combat, health depletion, restart, visibility, physical
@@ -97,7 +121,25 @@ equivalence, invalid buttons and path protection.
 ```powershell
 $env:BOOTHUSH_EXE = $bh
 python -B -m unittest discover -v -s tests -p test_idea0002_tideworks.py
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -R tideworks_window
 ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 4
+```
+
+The Windows-only `tideworks_window` test builds a separate BootHush CLI.
+It leaves the window hidden and the audio driver closed. Only that target
+replaces focus detection with synthetic focus messages and posts Win32
+keys after guest frame publications. The test covers overlapping bindings,
+focus loss, ignored keys, a restart tap, the full route and Escape. The
+guest reads the normal control register. There is no replay file. The
+manifest identifies `hidden_test_messages`. No production command or
+environment option enables this input source.
+
+To repeat that test with the packaged art from this checkout, use the
+test executable explicitly. This command checks the full route. The CTest
+fixture also samples an earlier stop after focus loss.
+
+```powershell
+& ./out/idea0002-audit-v6/boothush_board_window_test.exe --machine custom --board $board --images $images --play-window --ticks 100000000 --until-us 9000000 --timeout-ms 30000 --inspect-bank 3do.dram_2m:0x10000:80 --inspect-bank 3do.dram_2m:0x10110:16
 ```
 
 ## December 15 verification
@@ -117,16 +159,53 @@ Use the WAD and its input hashes to identify the artwork.
 | Walkthrough input | `bc6c8ec591a6bc9ea1e74d0710ceddb58f6b428884c39e533d4b4e7867b7507c` |
 | Both run manifests | `8e5b888a7f4cb542024b8a49fb6660c778f4a0f5c118ca0ec024b680a9486622` |
 | Unmuted PCM | `f3c240bbcb2b5e3c60f32b14a884f0db577eee7eee96f7ae5724c8c2c79ae34f` |
+| Rebuilt CLI after hidden-test integration and Mac warning cleanup | `451c20bfa65d6564c06aa89764bdb7c631f518184d8e6614282d1b1e671e752b` |
+| Hidden test CLI | `9f6fd36ee3682be14eee90df93eba2080330b1ff234029ffc2b7f150cc1a6c2b` |
 
 The long walkthrough ended with 100 HP, one key, an open gate, one
 defeated Skimmer and a completed level. Each run executed 81,969,382
 instructions and accessed ten banks. The guest accepted four effects.
 The shorter test route holds pulse longer and produces eleven effects.
+The rebuilt regular CLI reproduced the same walkthrough manifest as the
+packaged executable. The hidden CLI with the packaged images closed on
+Escape after 114 publications, 113 guest polls and zero scheduled inputs.
+Its final state had the same position, health and objectives. The different
+initial input sequence includes a restart, so the audio duration and VM
+counters differ.
+
+The packaged batch file was also exercised in a temporary path with
+spaces using the hidden test CLI in place of the windowed executable.
+The unmodified batch file located its local lock and images when started
+from a different working directory, then returned exit code zero after
+114 publications. This check never took focus or wrote to a sound device.
+
+A separate damage and healing route used the following (mask, poll count)
+pairs in `build_tideworks.schedule`. Stop after the first five pairs at
+4,321,688 us to observe 60 HP and the defeated Skimmer. The sixth pair
+ends at 5,055,025 us with 100 HP and the medkit consumed. The full route
+ends at 10,855,054 us with the exit active and victory set.
+
+```python
+[(1,16), (64,1), (1,16), (0,24), (128,7), (8,11),
+ (4,11), (1,27), (32,16), (1,32), (64,1)]
+```
+
 The full regression run also used these local environment variables.
 
 ```powershell
 $env:BOOTHUSH_CLASSICK_LIVE_ROM = 'C:\ClasSICK\mac-candidate-anchored-20261112-a\classick-live.rom'
 $env:BOOTHUSH_TEST_FFMPEG = 'C:\Repos\boothush\out\windows\ffmpeg\ffmpeg.exe'
+```
+
+For the separate [active-profile build](active-profile-build-20261115.md),
+the manual Windows link now includes winmm. Keep the pinned media archive
+unchanged and use a fresh output path outside the repository.
+
+```powershell
+$tools = 'C:/ClasSICK/bootstrap-clean-source-verified/.tools'
+$env:CMAKE_BUILD_PARALLEL_LEVEL = "4"
+python -B scripts/build_active_profiles.py --cmake "$tools/cmake/cmake-4.4.4-windows-x86_64/bin/cmake.exe" --ninja "$tools/ninja/ninja.exe" --compiler-bin "$tools/llvm-mingw/llvm-mingw-20260908-ucrt-x86_64/bin" --x64-media-archive C:/Repos/.task-temp/boothush-replay-series-20261114-a/libboothush_x64_media.a --output C:/Repos/.task-temp/boothush-tideworks-twins-20261215-b
+& C:/Repos/.task-temp/boothush-tideworks-twins-20261215-b/a/boothush-active.exe @run --video-fps 15 --evidence out/Tideworks-active
 ```
 
 ## Guest contract and time

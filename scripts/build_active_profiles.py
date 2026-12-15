@@ -64,7 +64,7 @@ def main():
         executable=build/'boothush-active.exe'
         link=[cxx,'-O3','-DNDEBUG','-municode','-static','-Wl,--no-insert-timestamp',
               *(build/x for x in OBJECTS),build/LIBRARIES[0],build/LIBRARIES[1],archive,
-              *(build/x for x in LIBRARIES[2:]),'-luser32','-lgdi32','-lbcrypt',
+              *(build/x for x in LIBRARIES[2:]),'-luser32','-lgdi32','-lwinmm','-lbcrypt',
               '-lkernel32','-lwinspool','-lshell32','-lole32','-loleaut32','-luuid',
               '-lcomdlg32','-ladvapi32','-o',executable]
         for label,cmd in (('configure',configure),('active-libraries',targets),('cli-objects',objects),('link',link)):

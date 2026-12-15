@@ -1,5 +1,35 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-15 v8 Windows input and build checks
+
+The new `tideworks_window` CTest target runs the game in a separate
+hidden BootHush build. Frame-driven Win32 messages control the guest
+through its normal registers. Synthetic focus loss released a held
+direction, an unfocused turn was ignored, and a restart tap reached the
+guest. In a separate run using the packaged ClasSICK art, 113 control
+reads and zero scheduled replay events led to victory and an Escape close
+after 114 frame publications. The test leaves the HWND hidden,
+simulates focus and suppresses the sound device. Human play remains
+unverified. The [guide](idea0002-tideworks.md) records the exact commands.
+
+The manual active-profile link now includes winmm. The two fresh builds
+produced identical SHA-256
+`e884b26589ed3cf41503aeec0a2746e8144eb218900e8f06036953036ae19137`.
+The pinned x64 media archive was reused unchanged. Two missing initializer
+warnings in the Mac transfer monitor were resolved with explicit zero
+address and length, preserving the disabled initial filter. Neither clean
+build emitted compiler warnings. The first twin, the rebuilt regular
+CLI and a second packaged run each matched all 219 original walkthrough
+evidence files byte for byte.
+
+The final guest-only Windows suite passed 25/25 CTest targets in
+247.67 seconds. Python discovery ran 372 cases with 28 optional skips.
+Two 61.200306-second exploratory runs with 137 events, including two
+restarts, produced identical complete JSON results. A three-minute
+idle stream published 2,700 frames and 7,938,000 samples, with 64,471
+trace records and none dropped. At similar rates a longer session will
+reach the 65,536-row trace cap. Check the dropped count in the result.
+
 ## 2026-12-15 v8 Tideworks
 
 Run [the playable level](idea0002-tideworks.md) for the current port.

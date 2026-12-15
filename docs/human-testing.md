@@ -1,5 +1,10 @@
 # Human testing in BootHush
 
+For the custom board, see [Tideworks controls and hidden-window
+verification](idea0002-tideworks.md). That profile uses `--play-window`
+and its own display, controls and streaming sound path. The Mac and 286
+instructions below apply to `--live`.
+
 BootHush remains headless by default. The owner's 2026-11-16 direction adds an explicit human testing path for the Mac/286 pair. `--live SCALE` opens an owned Windows window and paces guest execution to its modeled clock. It does not install global input hooks or move the host pointer. The window appears without taking foreground focus; click it to activate. Close it or reach the execution limit to finish.
 
 | Profile | Display and human controls |

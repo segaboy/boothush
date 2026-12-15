@@ -34,6 +34,11 @@
 
 namespace boothush::board {
 
+#if defined(_WIN32) && defined(BOOTHUSH_BOARD_WINDOW_TEST)
+// Only the separate hidden test CLI provides this event source.
+void hidden_play_input(HWND hwnd, unsigned frame);
+#endif
+
 // Optional owner-thread display. Only focused window messages feed the guest.
 class BoardPlayWindow {
 public:
@@ -82,7 +87,11 @@ public:
             error = "Could not create the board window, Win32 error " + std::to_string(GetLastError());
             return false;
         }
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        hidden_play_input(hwnd_, 0);
+#else
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+#endif
         return true;
     }
 
@@ -123,10 +132,20 @@ public:
         height_ = height;
         InvalidateRect(hwnd_, nullptr, FALSE);
         UpdateWindow(hwnd_);
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        hidden_play_input(hwnd_, ++presented_);
+#endif
     }
 
 private:
     HWND hwnd_ = nullptr;
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+    unsigned presented_ = 0;
+    bool test_focus_ = false;
+    bool focused() const { return test_focus_; }
+#else
+    bool focused() const { return GetFocus() == hwnd_; }
+#endif
     std::vector<uint32_t> pixels_;
     int width_ = 0, height_ = 0;
     uint32_t held_ = 0, taps_ = 0, m68k_taps_ = 0, turn_ = 0;
@@ -197,10 +216,10 @@ private:
         if (!self) return DefWindowProcW(hwnd, message, key, data);
         switch (message) {
         case WM_MOUSEACTIVATE:
-            if (LOWORD(data) == HTCLIENT && GetFocus() != hwnd) return MA_ACTIVATEANDEAT;
+            if (LOWORD(data) == HTCLIENT && !self->focused()) return MA_ACTIVATEANDEAT;
             break;
         case WM_KEYDOWN:
-            if (GetFocus() == hwnd && !(data & (1L << 30))) {
+            if (self->focused() && !(data & (1L << 30))) {
                 if (key == VK_ESCAPE) {
                     DestroyWindow(hwnd);
                     return 0;
@@ -216,7 +235,7 @@ private:
             self->held_ &= ~binding(key, data);
             break;
         case WM_LBUTTONDOWN:
-            if (GetFocus() == hwnd) {
+            if (self->focused()) {
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
                 self->dragging_ = TrackMouseEvent(&tracking) != FALSE;
                 self->drag_x_ = static_cast<short>(LOWORD(data));
@@ -235,7 +254,17 @@ private:
             self->dragging_ = false;
             self->turn_ = 0;
             return 0;
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        case WM_SETFOCUS:
+            self->test_focus_ = true;
+            return 0;
         case WM_KILLFOCUS:
+            self->test_focus_ = false;
+            self->clear_input();
+            return 0;
+#else
+        case WM_KILLFOCUS:
+#endif
         case WM_CANCELMODE:
             self->clear_input();
             break;

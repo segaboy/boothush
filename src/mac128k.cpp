@@ -158,7 +158,7 @@ struct mac128k {
     mac128k_ram_steps ram_steps{};
     bool observe_exceptions = false;
     mac128k_exception_state exceptions{};
-    mac128k_transfer_state transfer{UINT64_MAX, 0, 0, nullptr, {}, false, 0, {}};
+    mac128k_transfer_state transfer{UINT64_MAX, 0, 0, nullptr, {}, false, 0, {}, 0, 0};
     uint8_t irq_level = 0;
     std::unique_ptr<mac128k_mouse_witness_event[]> witness;
     uint64_t witness_first = 0;
@@ -857,7 +857,7 @@ const mac128k_exception_state *mac128k_get_exception_state(const mac128k *machin
 
 void mac128k_watch_transfer(mac128k *machine, uint32_t from_cycle)
 {
-    machine->transfer = {from_cycle, 0, 0, nullptr, {}, false, 0, {}};
+    machine->transfer = {from_cycle, 0, 0, nullptr, {}, false, 0, {}, 0, 0};
 }
 
 void mac128k_enable_transfer_writes(mac128k *machine)

@@ -2876,10 +2876,12 @@ static int run_custom_board(int argc, const char *const *argv) {
             machine.play_window = &window;
         }
         machine.streaming = !machine.audio_clocks.empty();
+#ifndef BOOTHUSH_BOARD_WINDOW_TEST
         if (window_requested && machine.streaming) {
             if (sound.open(machine.monitor.error)) machine.monitor.device = &sound;
             else std::cerr << machine.monitor.error << ". Continuing silently.\n";
         }
+#endif
     }
     std::string stop_status = machine.run(ticks, timeout_ms, until_us);
     if (machine.streaming && !stream_board_audio(machine, machine.monitor, machine.monitor.error, true))
@@ -2893,6 +2895,9 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["status"] = stop_status;
     if (window_requested || check_stream) {
         manifest["play"]["input"] = window_requested ? "window_messages" : "headless";
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        if (window_requested) manifest["play"]["input"] = "hidden_test_messages";
+#endif
         manifest["play"]["mixed_samples"] = machine.monitor.samples;
         manifest["play"]["pcm_sha256"] = machine.monitor.digest();
         manifest["play"]["submitted_samples"] = sound.queued_frames;
