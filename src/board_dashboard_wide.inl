@@ -99,7 +99,7 @@ inline void BoardDashboard::draw_wide() {
         text(Label, 120*i, 120*(i+1), 46, 24, rate[i], faint, DT_CENTER);
         text(Title, 120*i, 120*(i+1), 69, 30, values[i], i < 2 ? cyan : white, DT_CENTER);
     }
-    band(105, gpu.present ? (gpu.sega32x ? "GPU / PS1 + PVR2 + 32X" : gpu.dreamcast ? "GPU   /   PS1 + PVR2" : "GPU   /   PS1") : "GPU   /   UNAVAILABLE",
+    band(105, gpu.present ? (gpu.saturn ? "PS1  PVR2  VDP1  32X" : gpu.sega32x ? "GPU / PS1 + PVR2 + 32X" : gpu.dreamcast ? "GPU   /   PS1 + PVR2" : "GPU   /   PS1") : "GPU   /   UNAVAILABLE",
          f.last_interval_ns ? "FRAME   " + fixed(f.last_interval_ns / 1e6, 2) + " ms" : "FRAME   -", gold);
     if (gpu.present) {
         key(12, 144, 140, "GP0 IN / DONE");
@@ -119,8 +119,8 @@ inline void BoardDashboard::draw_wide() {
     if (gpu.dreamcast) {
         key(12, 154, 190, gpu.sega32x ? "32X SWAPS" : "PVR2 REG WRITES");
         num(147, 232, 190, count_label(gpu.sega32x ? gpu.overlay_swaps : gpu.pvr_commands), gold);
-        key(243, 385, 190, "SCAN PIXELS");
-        num(385, 468, 190, count_label(gpu.pvr_pixels), gold);
+        key(243, 385, 190, gpu.saturn ? "VDP1 SPRITES" : "SCAN PIXELS");
+        num(385, 468, 190, count_label(gpu.saturn ? gpu.vdp1_sprites : gpu.pvr_pixels), gold);
         y = 218;
     }
     auto tint = [&](int i, int h) { if (!(i % 2)) box(1, y, 479, h, alt); };

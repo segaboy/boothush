@@ -249,6 +249,38 @@ window into the 640×480 PVR2 output at double scale. See the
 priority, keying and bounds. Check the immutable artifacts with
 `python -B scripts/generate_idea0002_v14.py --boothush EXE --check`.
 
+## Saturn sprites and low work RAM on v15
+
+Board `idea0002-full-v15` keeps all 254 v14 instance IDs. The new
+`saturn_vdp1` backend drives the existing Saturn GPU. Both ARM masters
+share these read/write, non-executable apertures. The bridge presents
+little-endian words to the ARM60 and ST018.
+
+| Guest ABI field | Address range | Access width | Destination |
+| --- | --- | --- | --- |
+| `saturn_vdp1_vram_base` | `0x0a000000`-`0x0a07ffff` | 16 or 32 bits | `saturn.vdp1_vram_512k` |
+| `saturn_vdp1_base` | `0x0a080000`-`0x0a08003f` | 16 bits | `saturn.vdp1` |
+| `saturn_low_base` | `0x0b000000`-`0x0b0fffff` | 8, 16 or 32 bits | `saturn.work_ram_low_1m` |
+
+VDP1 fetches commands and direct-color textures from its 512 KiB bank.
+The separate 1 MiB low work RAM can hold shared guest data. Writing
+`1` to PTMR at offset `0x04` requests a draw. Frame publication
+swaps a completed 512x256 internal page into the 640x480 PVR2 output
+at native scale. A zero pixel leaves the underlying layer visible.
+The board adds X and Y position registers at offsets `0x20` and `0x22`
+(default 64, 224) and a blend control at `0x24` (default off).
+The two internal pages use no space in either guest-visible bank.
+See the [VDP1 programming guide](idea0002-saturn-vdp1.md) for supported
+commands, color formats, blending and limits.
+
+The v15 lock SHA-256 is
+`9c832de6bd705f9b07819cbb9d1bcb6582bc0522360e10eb9dbf7039d6f3de3b`.
+Check all generated artifacts with
+`python -B scripts/generate_idea0002_v15.py --boothush EXE --check`.
+Registration alone does not prove useful output. For an active sprite
+layer, inspect `saturn.vdp1` command and texture reads, completed swaps
+and visible pixels in the run manifest.
+
 ## Worker timing and reads on v11 and later
 
 The board clocks come from the lock. Two guest image fields control the

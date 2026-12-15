@@ -59,6 +59,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "ps1_gte",
         "pvr2_display",
     "sega32x_vdp_direct",
+    "saturn_vdp1",
         "ps1_spu",
         "nes_apu",
         "snes_spc700",
@@ -207,7 +208,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 14 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 15 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -335,6 +336,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     constexpr auto rsp = "n64.rsp", vr = "n64.cpu_vr4300", imem = "n64.rsp_imem_4k", dmem = "n64.rsp_dmem_4k";
     constexpr auto gpu = "jaguar.tom_gpu", host = "jaguar.cpu_m68000", local = "jaguar.tom_local_ram_4k";
     constexpr auto vdp = "sega32x.vdp_315_5781", fb0 = "sega32x.fb_dram_0_128k", fb1 = "sega32x.fb_dram_1_128k";
+    constexpr auto vdp1 = "saturn.vdp1", sprites = "saturn.vdp1_vram_512k", low = "saturn.work_ram_low_1m";
     const auto &screen = lock.at("output_contracts").at("play_display");
     for (const auto &[id, inst] : instances) {
         if (inst->at("backend_kind").as_string() == "ps1_gte" && (id != gte || version < 12)) {
@@ -342,7 +344,11 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             return false;
         }
         const auto &kind = inst->at("backend_kind").as_string();
-        if (kind == "sega32x_vdp_direct" && (id != vdp || version != 14)) {
+        if (kind == "saturn_vdp1" && (id != vdp1 || version != 15)) {
+            make_error(r, "invalid_saturn_vdp1", "Saturn sprite scanout requires its v15 socket", {id});
+            return false;
+        }
+        if (kind == "sega32x_vdp_direct" && (id != vdp || version < 14)) {
             make_error(r, "invalid_sega32x_vdp", "32X direct-color scanout requires its v14 socket", {id});
             return false;
         }
@@ -359,10 +365,22 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     const auto display_routes = std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
         return display_part(rt.at("from_id").as_string()) || display_part(rt.at("to_id").as_string());
     });
-    if (version != 14 && (display_windows || display_routes || screen.has("sega32x_overlay") ||
+    if (version < 14 && (display_windows || display_routes || screen.has("sega32x_overlay") ||
         abi.has("sega32x_vdp_base") || abi.has("sega32x_fb0_base") || abi.has("sega32x_fb1_base") ||
         abi.has("sega32x_fb_size"))) {
         make_error(r, "invalid_sega32x_vdp", "32X video wiring requires the v14 display contract", {vdp});
+        return false;
+    }
+    const auto saturn_part = [&](const std::string &id) { return id == vdp1 || id == sprites || id == low; };
+    const auto saturn_windows = std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
+        return saturn_part(w.at("master_id").as_string()) || saturn_part(w.at("target_id").as_string());
+    });
+    const auto saturn_routes = std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
+        return saturn_part(rt.at("from_id").as_string()) || saturn_part(rt.at("to_id").as_string());
+    });
+    if (version != 15 && (saturn_windows || saturn_routes || screen.has("saturn_vdp1_overlay") ||
+        abi.has("saturn_vdp1_base") || abi.has("saturn_vdp1_vram_base") || abi.has("saturn_low_base"))) {
+        make_error(r, "invalid_saturn_vdp1", "Saturn sprite and low RAM wiring requires v15", {vdp1, low});
         return false;
     }
     if (version < 12 && !abi.has("sh2_secondary_base")) return true;
@@ -436,7 +454,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version != 13 && version != 14) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 15) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -484,7 +502,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
            wire(gpu, local, "memory_bus", "tom_gpu_local", 32) &&
            wire(host, local, "memory_bus", "jaguar_m68k_gpu_ram", 16) &&
            wire(host, gpu, "register_bus", "jaguar_gpu_control", 16);
-    if (!local_valid || version != 14) return local_valid;
+    if (!local_valid || version < 14) return local_valid;
 
     // V14 exposes two independent 128 KiB physical stores. The bridge accepts
     // individual or paired ARM words, and the VDP consumes 16-bit words.
@@ -546,7 +564,63 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         make_error(r, "invalid_display_mode", "invalid keyed 32X layer for PVR2", {vdp});
         return false;
     }
-    return wire(vdp, "dreamcast.pvr2_clx2", "video_scanout", "sega32x_bgr555_overlay", 16);
+    if (!wire(vdp, "dreamcast.pvr2_clx2", "video_scanout", "sega32x_bgr555_overlay", 16)) return false;
+    if (version < 15) return true;
+
+    // V15 keeps the VDP1 command/texture bank independent of its two internal
+    // framebuffers. Both ARM masters see the same little-endian word bridge.
+    constexpr int command_base = 0x0a000000, vdp1_regs = 0x0a080000, low_base = 0x0b000000;
+    if (!active(vdp1, "saturn_vdp1") || instances.at(vdp1)->at("role").as_string() != "gpu" ||
+        instances.at(vdp1)->at("endianness").as_string() != "big" ||
+        !field(*instances.at(vdp1), "bus_width_bits", 16) ||
+        !field(abi, "saturn_vdp1_vram_base", command_base) || !field(abi, "saturn_vdp1_base", vdp1_regs) ||
+        !field(abi, "saturn_low_base", low_base)) {
+        make_error(r, "invalid_saturn_vdp1", "invalid VDP1 device or Saturn apertures", {vdp1, sprites, low});
+        return false;
+    }
+    for (const std::string bank : {sprites, low}) {
+        const int capacity = bank == sprites ? 512 << 10 : 1 << 20;
+        if (!active(bank, "memory_bank") ||
+            instances.at(bank)->at("role").as_string() != (bank == sprites ? "vram" : "memory") ||
+            instances.at(bank)->at("endianness").as_string() != "big" ||
+            !field(*instances.at(bank), "capacity_bytes", capacity) ||
+            !field(*instances.at(bank), "usable_bytes", capacity) || !field(*instances.at(bank), "bus_width_bits", 16)) {
+            make_error(r, "invalid_saturn_memory", "invalid VDP1 VRAM or low work RAM", {bank});
+            return false;
+        }
+    }
+    if (saturn_windows != 6) {
+        make_error(r, "invalid_address_map", "VDP1 and low RAM require two sets of three windows", {vdp1, sprites, low});
+        return false;
+    }
+    if (saturn_routes != 8) {
+        make_error(r, "invalid_route", "unexpected VDP1 or low RAM wiring", {vdp1, sprites, low});
+        return false;
+    }
+    for (auto cpu : {"3do.cpu_arm60", "snes.addon_st018"}) {
+        if (!window(cpu, sprites, command_base, 0, 512 << 10, false, true, {2, 4}) ||
+            !window(cpu, vdp1, vdp1_regs, 0, 0x40, false, true, {2}) ||
+            !window(cpu, low, low_base, 0, 1 << 20, false, true, {1, 2, 4}) ||
+            !wire(cpu, sprites, "memory_bus", "saturn_vdp1_le_words", 32) ||
+            !wire(cpu, vdp1, "register_bus", "saturn_vdp1_mmio", 16) ||
+            !wire(cpu, low, "memory_bus", "saturn_low_le", 32)) return false;
+    }
+    const auto &saturn_layer = screen.at("saturn_vdp1_overlay");
+    if (saturn_layer.at("device_id").as_string() != vdp1 ||
+        saturn_layer.at("command_memory_id").as_string() != sprites ||
+        !field(saturn_layer, "width", 512) || !field(saturn_layer, "height", 256) ||
+        !field(saturn_layer, "scale", 1) || !field(saturn_layer, "internal_buffers", 2) ||
+        saturn_layer.at("format").as_string() != "BGR555" ||
+        saturn_layer.at("origin").as_string() != "board_registers" ||
+        saturn_layer.at("mode").as_string() != "color_key_blend" ||
+        std::any_of(modes.begin(), modes.end(), [&](const JsonValue &mode) {
+            return mode.at("device_id").as_string() == vdp1 || saturn_part(mode.at("memory_id").as_string());
+        })) {
+        make_error(r, "invalid_display_mode", "invalid VDP1 internal layer for PVR2", {vdp1});
+        return false;
+    }
+    return wire(vdp1, sprites, "memory_bus", "saturn_vdp1_words", 16) &&
+           wire(vdp1, "dreamcast.pvr2_clx2", "video_scanout", "saturn_vdp1_bgr555_overlay", 16);
 }
 
 } // namespace

@@ -25,6 +25,9 @@ instance IDs. Neither a registered interface nor a clock advance proves
 that a chip returned a useful result.
 The v14 [32X display](docs/idea0002-32x-vdp.md) adds a keyed direct-color
 window from two guest-controlled framebuffer banks.
+The v15 [Saturn VDP1](docs/idea0002-saturn-vdp1.md) draws RGB555 sprites
+from guest command lists. Its shaded, double-buffered layer sits between
+the PS1 and 32X layers in the 640x480 composite.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with
