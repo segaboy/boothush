@@ -9,36 +9,39 @@ from pathlib import Path
 import struct
 
 
-def pixels(path, width):
+def pixels(path, width, height=960):
     with path.open("rb") as f:
         magic, length, offset, size, w, h, planes, bits, compression = struct.unpack(
             "<2sI4xIIiiHHI", f.read(34))
         if ((magic, length, offset, size, w, h, planes, bits, compression) !=
-                (b"BM", 54 + width * 960 * 4, 54, 40, width, -960, 1, 32, 0)
+                (b"BM", 54 + width * height * 4, 54, 40, width, -height, 1, 32, 0)
                 or path.stat().st_size != length):
-            raise ValueError(f"expected a complete top-down {width}x960 dashboard BMP at {path}")
+            raise ValueError(f"expected a complete top-down {width}x{height} dashboard BMP at {path}")
         f.seek(offset)
         return f.read()
 
 
 def verify(evidence, dashboard, panels):
-    image = pixels(dashboard, 1920)
+    height = 1080 if dashboard.stat().st_size == 54 + 1920*1080*4 else 960
+    game = height*4//3
+    image = pixels(dashboard, 1920, height)
     ppm = (evidence / "frame.ppm").read_bytes()
-    header = b"P6\n320 240\n255\n"
-    if not ppm.startswith(header) or len(ppm) != len(header) + 320 * 240 * 3:
-        raise ValueError("expected a native 320x240 guest frame")
-    # Each 4x4 tile must match one RGB pixel of the actual guest display.
-    # The 4th BMP byte is unused, not alpha.
-    for y in range(240):
-        start = len(header) + y * 320 * 3
-        row = ppm[start:start + 320 * 3]
-        for j in range(4):
-            x = (4*y+j) * 1920 * 4
-            scan = image[x:x + 1280 * 4]
-            for channel in range(3):
-                if scan[2-channel::4] != bytes(v for v in row[channel::3] for _ in range(4)):
-                    raise ValueError(f"guest screen mismatch on line {4*y+j}, channel {channel}")
-    print("All 1,228,800 display pixels match the 4:3 guest frame.")
+    w, h = (640, 480) if ppm.startswith(b"P6\n640 480\n") else (320, 240)
+    header = f"P6\n{w} {h}\n255\n".encode("ascii")
+    if not ppm.startswith(header) or len(ppm) != len(header) + w * h * 3:
+        raise ValueError("expected a native 320x240 or 640x480 guest frame")
+    # COLORONCOLOR samples the nearest pixel center with ties rounded up.
+    # The fourth BMP byte is unused. The panel starts after the 4:3 viewport.
+    indices = [(2*x+1)*w//(2*game) for x in range(game)]
+    for y in range(height):
+        source = (2*y+1)*h//(2*height)
+        start = len(header) + source*w*3
+        row = ppm[start:start + w*3]
+        scan = image[y*1920*4:(y*1920+game)*4]
+        for channel in range(3):
+            if scan[2-channel::4] != bytes(row[3*x+channel] for x in indices):
+                raise ValueError(f"guest screen mismatch on line {y}, channel {channel}")
+    print(f"All {game*height:,} display pixels match the 4:3 guest frame.")
     if panels:
         video = json.loads((evidence / "run_manifest.json").read_bytes())["video"]
         if (video["dropped_frames"] or video["captured_frames"] != len(video["samples"])
@@ -46,7 +49,7 @@ def verify(evidence, dashboard, panels):
             raise ValueError("expected one panel for every video sample")
         previous, last = None, None
         for index, sample in enumerate(video["samples"], 1):
-            data = pixels(panels / f"{index:06d}.bmp", 640)
+            data = pixels(panels / f"{index:06d}.bmp", 1920-game, height)
             publication = sample.get("publication")
             if publication is not None and publication == previous and data != last:
                 raise ValueError(f"panel changed during held publication {publication}")

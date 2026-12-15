@@ -20,6 +20,8 @@ public:
 
     uint64_t pixels_written = 0, high_water_written_offset = 0;
     uint64_t gp0_words = 0, gp1_words = 0;
+    uint64_t gp0_submitted = 0, gp0_completed = 0, gp0_aborted = 0;
+    mutable uint64_t texture_words = 0;
     uint64_t triangles = 0, rectangles = 0, uploads = 0, fills = 0;
     mutable uint64_t vram_reads = 0, display_reads = 0;
     bool display_disabled = true, mode_320x240 = false;
@@ -60,11 +62,14 @@ public:
         if (!used_) {
             needed_ = packet_length(value >> 24);
             if (!needed_) return fail("Unsupported PS1 GPU GP0 command", value);
+            ++gp0_submitted;
         }
         packet_[used_++] = value;
         if (used_ != needed_) return true;
         used_ = 0;
-        return execute();
+        if (!execute()) return false;
+        if (!remaining_) ++gp0_completed;
+        return true;
     }
 
     std::vector<uint8_t> render_rgb24() const {
@@ -119,6 +124,7 @@ private:
             u_window_ = v_window_ = Window{};
             [[fallthrough]];
         case 0x01:
+            if (pending()) ++gp0_aborted;
             used_ = remaining_ = 0;
             return true;
         case 0x02: return true; // IRQ acknowledge with no pending IRQ.
@@ -254,7 +260,10 @@ private:
             column_ = 0;
             ++upload_y_;
         }
-        if (--remaining_ == 0) ++uploads;
+        if (--remaining_ == 0) {
+            ++uploads;
+            ++gp0_completed;
+        }
     }
 
     static uint16_t solid(uint32_t color) {
@@ -302,6 +311,8 @@ private:
         unsigned page_x = (mode_ & 15) * 64;
         unsigned page_y = (mode_ & 16) * 16;
         unsigned depth = (mode_ >> 7) & 3;
+        // Indexed texels require the packed word and a palette lookup.
+        texture_words += depth >= 2 ? 1 : 2;
         if (depth >= 2) return read(page_x + u, page_y + v);
 
         unsigned index;

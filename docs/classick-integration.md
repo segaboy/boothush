@@ -3,6 +3,8 @@
 The custom board's [activity panel](board-activity.md), keyboard changes and
 60-second evidence option are specific to the custom machine. They leave
 Mac, PC, NES and x64 run and input contracts unchanged.
+The [wide dashboard and focused XInput controls](board-activity.md#wide-view)
+also require explicit custom-board options. Existing launchers keep their layout.
 
 For human sessions, the [local launch investigation](human-launch-20261117.md)
 records the interrupted M1R6 run and a wrapper that disables PowerShell

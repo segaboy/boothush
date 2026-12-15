@@ -76,12 +76,58 @@ class BoardActivityTest(unittest.TestCase):
                 self.assertEqual((w, abs(h)), (width, 960))
 
     def test_invalid_or_existing_output(self):
+        self.assertEqual(self.run_board("--gamepad", expected=2)["error_code"], "invalid_arguments")
         bad = {ARM: dict(monitor=DRAM + ":0x1fffff:2")}
         (self.root / "bad.json").write_text(json.dumps(bad), encoding="ascii")
         report = self.run_board("--dashboard-labels", "bad.json", "--activity-json", "out.json", expected=2)
         self.assertEqual(report["error_code"], "invalid_dashboard_labels")
         self.assertFalse((self.root / "out.json").exists())
         self.assertEqual(self.run_board("--activity-json", "probe.arm", expected=2)["error_code"], "output_error")
+
+    def test_panel_fields_and_geometry(self):
+        names = {ARM: dict(request=DRAM + ":0x100001:1", reply=DRAM + ":0x100000:1"),
+                 "$panel": dict(details=True, simulation=DRAM + ":0x100000:4",
+                                phase=DRAM + ":0x100000:1", phase_names=["Stopped"])}
+        (self.root / "labels.json").write_text(json.dumps(names), encoding="ascii")
+        common = ["--video-fps", "15", "--extended-audio", "--evidence"]
+        baseline = self.run_board(*common, "baseline")
+        extra = ["--dashboard-bmp", "wide.bmp", "--dashboard-frames", "strips"] if os.name == "nt" else []
+        observed = self.run_board(*common, "observed", "--dashboard-labels", "labels.json",
+                                  "--activity-json", "activity.json", *extra)
+        self.assertEqual(observed, baseline)
+        report = json.loads((self.root / "activity.json").read_bytes())
+        self.assertEqual(len(report["roster"]), 40)
+        self.assertFalse(report["roster"]["n64.rsp"]["registered"])
+        self.assertTrue(report["roster"][ARM]["registered"])
+        self.assertEqual(report["simulation"], 0)
+        self.assertEqual(report["phase"], 0)
+        self.assertEqual(report["cpus"][ARM]["sampled_reply_changes"], 2)
+        self.assertFalse(report["cpus"][ARM]["pending_at_publication"])
+        self.assertEqual(report["banks"][DRAM]["written_bytes"], 3)
+        self.assertGreater(report["last_interval_ns"], 0)
+        self.assertEqual(report["gpus"]["ps1.gpu"]["gp0_submitted"], 0)
+        if os.name == "nt":
+            for name, width in [("wide.bmp", 1920), ("strips/000001.bmp", 480)]:
+                data = (self.root / name).read_bytes()
+                self.assertEqual(struct.unpack_from("<ii", data, 18), (width, -1080))
+                self.assertEqual(len(data), 54 + width * 1080 * 4)
+            wide = (self.root / "wide.bmp").read_bytes()[54:]
+            for y in range(1080):
+                row = wide[y * 1920 * 4: (y + 1) * 1920 * 4]
+                self.assertEqual(row[:1440*4], bytes(1440*4))
+                self.assertTrue(any(row[1440*4:1440*4+3]))
+
+    def test_panel_bad_fields(self):
+        cases = [{"$panel": dict(details=1)},
+                 {"$panel": dict(details=True, simulation=DRAM + ":0x1fffff:4")},
+                 {"$panel": dict(details=True, phase=DRAM + ":0x0:2")},
+                 {"$panel": dict(details=True, phase_names=["missing field"])},
+                 {"$panel": dict(details=True), ARM: dict(request=DRAM + ":0x10:1")},
+                 {"$panel": dict(details=True), ARM: dict(request=DRAM + ":0:1", reply=DRAM + ":1:2")}]
+        for bad in cases:
+            (self.root / "bad.json").write_text(json.dumps(bad), encoding="ascii")
+            report = self.run_board("--dashboard-labels", "bad.json", "--activity-json", "bad_out.json", expected=2)
+            self.assertEqual(report["error_code"], "invalid_dashboard_labels")
 
 
 if __name__ == "__main__":

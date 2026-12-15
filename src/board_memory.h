@@ -17,17 +17,23 @@ struct ByteFootprint {
     std::vector<Block> blocks;
     uint64_t capacity = 0, loaded = 0, written = 0, populated = 0;
     uint64_t read_end = 0, write_end = 0;
+    uint64_t read_bytes = 0, written_bytes = 0;
     bool read_end_known = true;
 
     void read(uint64_t offset, uint64_t length) {
-        if (length && offset < capacity && length <= capacity - offset)
+        if (length && offset < capacity && length <= capacity - offset) {
             read_end = std::max(read_end, offset + length);
+            read_bytes += length;
+        }
     }
 
     // One block in the common case, including unaligned and repeated stores.
     void mark(uint64_t offset, uint64_t length, bool load = false) {
         if (!length || offset >= capacity || length > capacity - offset) return;
-        if (!load) write_end = std::max(write_end, offset + length);
+        if (!load) {
+            write_end = std::max(write_end, offset + length);
+            written_bytes += length;
+        }
         if (blocks.empty()) blocks.resize(static_cast<size_t>((capacity + 63) / 64));
         while (length) {
             auto &b = blocks[static_cast<size_t>(offset >> 6)];

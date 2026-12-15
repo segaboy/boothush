@@ -11,6 +11,11 @@ The [original two-stage guest](docs/idea0002-tideworks.md) stays in this
 repository as a frozen compatibility fixture for the v8-v10 tests.
 Develop new levels, guest features, art and music in Tideworks.
 
+For an exact 16:9 Windows client with a 4:3 game and a 4:9 panel, enable
+[`$panel.details`](docs/board-activity.md#wide-view) in the dashboard labels.
+This adds guest jobs, GPU counters, memory traffic and the full CPU roster.
+Use `--gamepad` with `--play-window` to opt into focused XInput controls.
+
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with
 `-DBOOTHUSH_GUEST_ONLY=ON` to run these guests exclusively through BootHush.

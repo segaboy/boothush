@@ -3,6 +3,7 @@
 #error This test requires the hidden window implementation.
 #endif
 #include "board_play_window.h"
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -30,6 +31,10 @@ static void exercise(uint32_t mask) {
     constexpr auto origin = MAKELPARAM(40, 40);
     const bool look = mask & BoardPlayWindow::look_mask;
     send(WM_SETFOCUS);
+    XINPUT_GAMEPAD ignored{};
+    ignored.wButtons = XINPUT_GAMEPAD_A;
+    window.test_pad(ignored);
+    expect(0);
     send(WM_KEYDOWN, VK_UP);
     send(WM_KEYDOWN, VK_CONTROL);
     send(WM_KEYDOWN, 'I');
@@ -91,11 +96,113 @@ static void exercise(uint32_t mask) {
     expect(0);
 }
 
+static void wide_panel_and_pad() {
+    // No XInput DLL is ever loaded by a hidden test binary.
+    char temp[MAX_PATH]{}, path[MAX_PATH]{};
+    if (!GetTempPathA(MAX_PATH, temp) || !GetTempFileNameA(temp, "bht", 0, path))
+        throw std::runtime_error("cannot reserve test labels");
+    std::ofstream(path) << R"({"$panel":{"details":true,"profile":true,"borderless":true}})";
+    BoardPlayWindow window;
+    std::string error;
+    bool ok = window.open(error, 1023, true, true, path, true);
+    DeleteFileA(path);
+    if (!ok) throw std::runtime_error(error);
+    auto expect = [&](uint32_t bits) {
+        auto a = window.keys(), b = window.keys(true);
+        if (a != bits || b != bits)
+            throw std::runtime_error("pad mismatch " + std::to_string(a) + "/" + std::to_string(b));
+    };
+    auto key = [](UINT key) {
+        SendMessageW(test_window, WM_KEYDOWN, key, 0);
+        SendMessageW(test_window, WM_KEYUP, key, 0);
+    };
+    XINPUT_GAMEPAD p{};
+    p.bRightTrigger = 255;
+    p.sThumbLX = -18000;
+    p.wButtons = XINPUT_GAMEPAD_A;
+    window.test_pad(p);
+    expect(0);
+    SendMessageW(test_window, WM_SETFOCUS, 0, 0);
+    window.test_pad(p);
+    expect(1 | 4 | 128);
+    key('D');
+    expect(1 | 4 | 8 | 128);
+    window.test_pad(p, false);
+    expect(0);
+    p.bRightTrigger = XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+    p.sThumbLX = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE;
+    p.wButtons = XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK;
+    window.test_pad(p);
+    window.test_pad({});
+    expect(512 | 64 | 256);
+    expect(0);
+    p.bLeftTrigger = 180;
+    p.sThumbLX = 18000;
+    p.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    window.test_pad(p);
+    expect(2 | 8 | 16);
+    SendMessageW(test_window, WM_KILLFOCUS, 0, 0);
+    expect(0);
+    SendMessageW(test_window, WM_SETFOCUS, 0, 0);
+    p = {};
+    p.wButtons = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    window.test_pad(p);
+    expect(1 | 4 | 32);
+    window.test_pad({});
+    expect(0);
+    auto aspect = [&](int w, int h) {
+        RECT rect{}, client{};
+        GetClientRect(test_window, &client);
+        GetWindowRect(test_window, &rect);
+        if (client.right*h != client.bottom*w || rect.right-rect.left != client.right ||
+            rect.bottom-rect.top != client.bottom || IsWindowVisible(test_window))
+            throw std::runtime_error("incorrect hidden client or borderless bounds");
+        for (UINT dpi : {96u, 144u}) {
+            for (RECT r : {RECT{0,0,1920,1040}, RECT{-2560,0,0,1440}, RECT{0,0,1366,768}}) {
+                const auto b = window.test_bounds(r, dpi);
+                if ((b.right-b.left)*h != (b.bottom-b.top)*w ||
+                    b.left < r.left || b.right > r.right || b.top < r.top || b.bottom > r.bottom)
+                    throw std::runtime_error("incorrect scaled window fit");
+            }
+        }
+    };
+    aspect(16, 9);
+    key(VK_F11);
+    aspect(16, 9);
+    key(VK_F2);
+    aspect(4, 3);
+    key(VK_F2);
+    key(VK_F11);
+    aspect(16, 9);
+    ActivityFrame f;
+    f.gpu.present = f.gpu.dreamcast = true;
+    f.cpus.push_back({"a.cpu", 16000000, 10, 20});
+    f.banks.push_back({"a.ram", 65536, 4096});
+    for (int i = 0; i < 40; ++i)
+        f.roster.push_back({"chip." + std::to_string(i), "cpu", "test", 16000000});
+    std::vector<uint8_t> rgb(640 * 480 * 3, 125);
+    for (int i = 0; i < 6; ++i) {
+        ++f.publications;
+        f.time_ns += 33333333;
+        window.activity(f);
+        window.present(rgb, 640, 480);
+        key(VK_NEXT);
+    }
+    JsonValue doc;
+    window.add_profile(doc);
+    const auto &profile = doc.at("host_profile");
+    if (profile.at("draws").as_u64() < 6 || profile.at("unique_painted").as_u64() != 6 ||
+        !profile.at("panel_ns").as_u64())
+        throw std::runtime_error("hidden panel paint timing not reported");
+    std::cout << "Hidden 640x480 panel and synthetic XInput passed " << json_canonical(doc) << '\n';
+}
+
 } // namespace boothush::board
 
 int main() {
     try {
         for (uint32_t mask : {511u, 1023u, 8191u}) boothush::board::exercise(mask);
+        boothush::board::wide_panel_and_pad();
         std::cout << "Hidden look controls, aliases, focus and legacy masks passed\n";
         return 0;
     } catch (const std::exception &e) {

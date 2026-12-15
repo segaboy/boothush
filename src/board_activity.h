@@ -7,12 +7,62 @@
 
 namespace boothush::board {
 
+// One sampled tag pair represents a single in-flight request. Observe only
+// at publication, so several replies between publications count once.
+struct ActivityField {
+    const uint8_t *bytes = nullptr;
+    unsigned width = 0;
+    uint32_t value() const {
+        uint32_t v = 0;
+        for (unsigned i = 0; i < width; ++i) v |= uint32_t(bytes[i]) << (8*i);
+        return v;
+    }
+};
+
+struct JobActivity {
+    bool monitored = false, pending = false;
+    uint64_t changes = 0, last_reply_ns = 0, pending_since_ns = 0;
+};
+
+struct JobProbe {
+    ActivityField request, reply;
+    uint32_t last_tag = 0;
+    JobActivity state;
+    void sample(uint64_t now) {
+        auto tag = reply.value();
+        if (tag != last_tag) {
+            last_tag = tag;
+            ++state.changes;
+            state.last_reply_ns = now;
+        }
+        const bool pending = request.value() != tag;
+        if (pending && !state.pending) state.pending_since_ns = now;
+        state.monitored = true;
+        state.pending = pending;
+    }
+};
+
+struct ChipActivity {
+    std::string id, role, backend;
+    uint64_t hz = 0;
+    bool disabled = false, implemented = false;
+};
+
+struct GpuActivity {
+    bool present = false, pending = false;
+    uint64_t submitted = 0, completed = 0, aborted = 0;
+    uint64_t triangles = 0, rectangles = 0, pixels = 0, texture_bytes = 0;
+    bool dreamcast = false;
+    uint64_t pvr_commands = 0, pvr_pixels = 0;
+};
+
 // Immutable by convention after publication. Counts are cumulative since
 // boot. Cycles include waits and polling, writes exclude read-only polling.
 struct CpuActivity {
     std::string id;
     uint64_t hz = 0, cycles = 0, writes = 0, changes = 0;
     bool probed = false;
+    JobActivity job{};
 };
 
 struct BankActivity {
@@ -21,6 +71,7 @@ struct BankActivity {
     uint64_t reads = 0, writes = 0;
     uint64_t read_end = 0, write_end = 0;
     bool read_end_known = true;
+    uint64_t read_bytes = 0, written_bytes = 0;
 };
 
 // The owner keeps the backing memory stable. Observe the final bytes in a
@@ -42,6 +93,10 @@ struct ActivityFrame {
     uint64_t time_ns = 0;
     std::vector<CpuActivity> cpus;
     std::vector<BankActivity> banks;
+    uint64_t publications = 0, last_interval_ns = 0;
+    GpuActivity gpu;
+    std::vector<ChipActivity> roster;
+    uint32_t phase = 0, simulation = 0;
 };
 
 } // namespace boothush::board

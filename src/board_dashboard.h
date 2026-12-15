@@ -4,6 +4,7 @@
 // The same DIB renderer feeds play, stopped snapshots and replay sidecars.
 #include "board_activity.h"
 #include "board_model.h"
+#include <chrono>
 
 #ifdef _WIN32
 namespace boothush::board {
@@ -110,6 +111,16 @@ class BoardDashboard {
     std::map<std::string, BoardPulse> events_, reads_, writes_;
     int page_ = 0, pages_ = 1;
     int width_ = 640;
+    bool detailed_ = false, live_ = false;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start_{};
+    uint64_t painted_ = 0, last_painted_ = 0;
+    uint64_t first_time_ = 0, first_frame_ = 0;
+    uint32_t first_step_ = 0;
+    double elapsed_s_ = 0;
+    bool profiling_ = false, borderless_ = false;
+    uint64_t draws_ = 0, draw_ns_ = 0;
+    void draw_wide();
     HDC dc_ = nullptr;
 
     static constexpr COLORREF ink = RGB(9, 16, 27), alt = RGB(13, 23, 37);
@@ -139,10 +150,10 @@ class BoardDashboard {
         };
         fonts_[Title] = font(22, FW_BOLD);
         fonts_[Section] = font(17, FW_BOLD);
-        fonts_[Label] = font(13, FW_BOLD);
-        fonts_[Body] = font(std::min(row-3, 16), FW_SEMIBOLD);
-        fonts_[Narrow] = font(14, FW_SEMIBOLD);
-        fonts_[Number] = font(std::min(row-2, 17), FW_NORMAL, L"Consolas");
+        fonts_[Label] = font(detailed_ ? 15 : 13, FW_BOLD);
+        fonts_[Body] = font(std::min(row-3, detailed_ ? 18 : 16), FW_SEMIBOLD);
+        fonts_[Narrow] = font(detailed_ ? 16 : 14, FW_SEMIBOLD);
+        fonts_[Number] = font(std::min(row-2, detailed_ ? 18 : 17), FW_NORMAL, L"Consolas");
         font_width_ = width_;
         font_row_ = row;
         for (auto f : fonts_) if (!f) font_width_ = 0; // Retry transient allocation failures.
@@ -153,7 +164,7 @@ class BoardDashboard {
         return RGB(channel(GetRValue(a), GetRValue(b)), channel(GetGValue(a), GetGValue(b)),
                    channel(GetBValue(a), GetBValue(b)));
     }
-    int px(int n) const { return MulDiv(n, width_, 640); }
+    int px(int n) const { return MulDiv(n, width_, detailed_ ? 480 : 640); }
     void box(int x, int y, int w, int h, COLORREF color) const {
         RECT r{px(x), px(y), px(x+w), px(y+h)};
         SetDCBrushColor(dc_, color);
@@ -306,7 +317,7 @@ public:
         if (!labels_.is_object()) { err = "expected dashboard label object"; return false; }
         for (const auto &[key, value] : labels_.as_object()) {
             if (!value.is_object()) { err = "expected label object for " + key; return false; }
-            for (const auto *field : {"system", "name", "role"}) {
+            for (const auto *field : {"system", "name", "role", "title", "depends"}) {
                 const auto &str = value.at(field);
                 if (value.has(field) && (!str.is_string() || str.as_string().size() > 160)) {
                     err = "invalid dashboard " + std::string(field) + " for " + key;
@@ -314,11 +325,56 @@ public:
                 }
             }
         }
+        const auto &panel = labels_.at("$panel");
+        detailed_ = panel.at("details").as_bool();
+        for (const auto *option : {"profile", "borderless"}) {
+            if (panel.has(option) && !panel.at(option).is_bool()) {
+                err = "invalid boolean panel flag " + std::string(option);
+                return false;
+            }
+        }
+        profiling_ = detailed_ && panel.at("profile").as_bool();
+        borderless_ = detailed_ && panel.at("borderless").as_bool();
+        if (detailed_) page_ = int(panel.at("page").as_u64() % 512);
         return true;
+    }
+
+    bool detailed() const { return detailed_; }
+    bool borderless() const { return borderless_; }
+    bool profiling() const { return profiling_; }
+    void add_profile(JsonValue &doc) const {
+        if (!profiling_) return;
+        auto &host = doc["host_profile"];
+        host["draws"] = draws_;
+        host["panel_ns"] = draw_ns_;
+        host["unique_painted"] = painted_;
+    }
+    void live() { live_ = true; }
+    std::wstring title() const {
+        const auto &s = labels_.at("$panel").at("title").as_string();
+        if (s.empty()) return L"BootHush  |  Click to focus";
+        wchar_t buf[256];
+        const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), buf, 256);
+        return std::wstring(buf, n);
+    }
+    void painted() {
+        if (frame_.publications > last_painted_) {
+            last_painted_ = frame_.publications;
+            ++painted_;
+        }
     }
 
     void update(const ActivityFrame &frame) {
         frame_ = frame;
+        if (detailed_ && frame.publications) {
+            if (!first_frame_) {
+                first_frame_ = frame.publications;
+                first_time_ = frame.time_ns;
+                first_step_ = frame.simulation;
+                if (live_) start_ = Clock::now();
+            }
+            if (live_) elapsed_s_ = std::chrono::duration<double>(Clock::now() - start_).count();
+        }
         for (const auto &c : frame_.cpus)
             events_[c.id].sample(frame.time_ns, c.probed ? c.changes : c.writes);
         for (const auto &b : frame_.banks) {
@@ -331,16 +387,31 @@ public:
     }
     void flip(int direction) { page_ = (page_ + direction + pages_) % pages_; }
 
-    void draw(HDC dc, int left, int width, int height) {
+    void draw(HDC dc, int left, int width, int height, int top = 0) {
         if (width < 1 || height < 1) return;
         dc_ = dc;
         int saved = SaveDC(dc);
         if (!saved) return;
         width_ = width;
-        SetViewportOrgEx(dc, left, 0, nullptr);
+        SetViewportOrgEx(dc, left, top, nullptr);
         IntersectClipRect(dc, 0, 0, width, height);
-        const int h = MulDiv(height, 640, width);
         SetBkMode(dc, TRANSPARENT);
+        if (detailed_) {
+            Clock::time_point before;
+            if (profiling_) {
+                GdiFlush(); // exclude previously queued guest scaling
+                before = Clock::now();
+            }
+            draw_wide();
+            if (profiling_) {
+                GdiFlush();
+                ++draws_;
+                draw_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-before).count();
+            }
+            RestoreDC(dc, saved);
+            return;
+        }
+        const int h = MulDiv(height, 640, width);
         box(0, 0, 640, h+2, ink);
         const int nc = int(frame_.cpus.size()), nb = int(frame_.banks.size());
         const int rows = std::max(2, (h-188)/19);
@@ -392,6 +463,8 @@ public:
         RestoreDC(dc, saved);
     }
 };
+
+#include "board_dashboard_wide.inl"
 
 } // namespace boothush::board
 #endif

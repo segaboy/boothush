@@ -26,6 +26,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <xinput.h>
 #pragma pop_macro("ERROR")
 #pragma pop_macro("interface")
 #pragma pop_macro("small")
@@ -59,6 +60,9 @@ public:
 #ifdef _WIN32
     ~BoardPlayWindow() {
         if (hwnd_) DestroyWindow(hwnd_);
+#ifndef BOOTHUSH_BOARD_WINDOW_TEST
+        if (xinput_) FreeLibrary(xinput_);
+#endif
         if (old_context_) SetThreadDpiAwarenessContext(old_context_);
     }
 
@@ -66,32 +70,50 @@ public:
         return dashboard_.configure(labels, err);
     }
     void activity(const ActivityFrame &frame) { dashboard_.update(frame); }
+    void add_profile(JsonValue &report) const { dashboard_.add_profile(report); }
 
     bool save_dashboard(const std::string &path, const std::vector<uint8_t> &rgb, std::string &err) {
-        if (rgb.size() != 320 * 240 * 3 || !canvas_.resize(1920, 960)) {
-            err = "dashboard needs a 320x240 publication and an offscreen canvas";
+        const int h = dashboard_.detailed() ? 1080 : 960;
+        const int scale = rgb.size() == 640*480*3 ? 2 : 1;
+        if (rgb.size() != size_t(320 * 240 * 3 * scale * scale) || !canvas_.resize(1920, h)) {
+            err = "dashboard needs a 320x240 or 640x480 publication and an offscreen canvas";
             return false;
         }
-        latch(rgb, 320, 240);
-        draw(canvas_.dc, 1920, 960, 640);
+        latch(rgb, 320*scale, 240*scale);
+        draw(canvas_.dc, 1920, h, dashboard_.detailed() ? 480 : 640);
         return canvas_.save(path, err);
     }
 
     bool save_panel(const std::string &path, std::string &err) {
-        if (!canvas_.resize(640, 960)) {
+        const int w = dashboard_.detailed() ? 480 : 640, h = dashboard_.detailed() ? 1080 : 960;
+        if (!canvas_.resize(w, h)) {
             err = "cannot allocate dashboard panel";
             return false;
         }
-        dashboard_.draw(canvas_.dc, 0, 640, 960);
+        dashboard_.draw(canvas_.dc, 0, w, h);
         return canvas_.save(path, err);
     }
 
     bool open(std::string &error, uint32_t play_mask = 511, [[maybe_unused]] bool double_rate = false,
-              bool dashboard = false, const std::string &labels = {})
+              bool dashboard = false, const std::string &labels = {}, bool gamepad = false)
     {
         if (hwnd_) return true;
         configured_ = show_panel_ = dashboard;
         if (dashboard && !configure_dashboard(labels, error)) return false;
+        dashboard_.live();
+        if (dashboard_.borderless()) style = WS_POPUP;
+        gamepad_ = gamepad;
+#ifndef BOOTHUSH_BOARD_WINDOW_TEST
+        if (gamepad_) {
+            xinput_ = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (xinput_)
+                get_state_ = reinterpret_cast<decltype(get_state_)>(GetProcAddress(xinput_, "XInputGetState"));
+            if (!get_state_) {
+                error = "XInput 1.4 unavailable. Remove --gamepad for keyboard-only play";
+                return false;
+            }
+        }
+#endif
         play_mask_ = play_mask;
         old_context_ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WNDCLASSW wc{};
@@ -110,6 +132,7 @@ public:
         else title += L"E / Space use  |  ";
         if (play_mask_ & look_mask) title += L"I/K tilt  |  J center  |  ";
         title += L"F / LCtrl fire  |  R restart  |  Esc quit";
+        if (dashboard_.detailed()) title = dashboard_.title() + L"  |  Esc quit";
         if (configured_) title += L"  |  F2 panel  |  F11 size";
         RECT area{};
         if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
@@ -142,6 +165,7 @@ public:
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (hwnd_ && gamepad_) poll_pad();
         return hwnd_ != nullptr;
     }
 
@@ -150,7 +174,9 @@ public:
         // A tap survives until each master samples its own input port.
         // Neither reader can clear an edge intended for the other.
         auto &pending = m68k ? m68k_taps_ : taps_;
-        const uint32_t k = held_ | pending;
+        auto &pad_pending = m68k ? m68k_pad_taps_ : pad_taps_;
+        const uint32_t k = held_ | pending | pad_ | pad_pending;
+        pad_pending = 0;
         pending = 0;
         // Keep physical aliases distinct so releasing W cannot release Up.
         uint32_t word = (k & play_mask_) | ((k >> 16) & 3u) | ((k & (ctrl_fire | mouse_fire)) ? 128u : 0u) | turn_;
@@ -173,8 +199,22 @@ public:
         if (!hwnd_ || width <= 0 || height <= 0 ||
             static_cast<uint64_t>(width) * height * 3 != rgb.size()) return;
         latch(rgb, width, height);
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        UpdateWindow(hwnd_);
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        // A hidden HWND need not receive WM_PAINT. In the explicit profiling
+        // mode, exercise the identical composition path in a private DIB.
+        if (dashboard_.profiling() && show_panel_) {
+            RECT rect{};
+            GetClientRect(hwnd_, &rect);
+            if (canvas_.resize(rect.right, rect.bottom)) {
+                draw(canvas_.dc, rect.right, rect.bottom, rect.right/4);
+                dashboard_.painted();
+            }
+        } else
+#endif
+        {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            UpdateWindow(hwnd_);
+        }
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
         // The 30 Hz renderer publishes two frames per 15 Hz input poll.
         // Deliver the same script at publications 1, 3, 5 ... including spawn.
@@ -192,7 +232,7 @@ private:
     BoardDashboard dashboard_;
     BoardCanvas canvas_;
     bool show_panel_ = false, configured_ = false, compact_ = false;
-    static constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
     // Pick whole 4:3 units after reserving the monitor, including on a
     // scaled desktop. F11 resizes without entering a modal drag loop.
@@ -202,6 +242,16 @@ private:
         const int tw = trim.right-trim.left, th = trim.bottom-trim.top;
         const int avail_w = std::max(4, int(work.right-work.left) - tw);
         const int avail_h = std::max(3, int(work.bottom-work.top) - th);
+        if (dashboard_.detailed()) {
+            // Keep the client in whole 16x9 units. F2 leaves a 12x9 game.
+            const int columns = show_panel_ ? 16 : 12;
+            const int units = std::max(1, std::min({avail_h/9, avail_w/columns,
+                                             MulDiv(compact_ ? 80 : 120, dpi, 96)}));
+            const int w = units * columns + tw, h = units * 9 + th;
+            const auto x = (work.left + work.right - w)/2;
+            const auto y = (work.top + work.bottom - h)/2;
+            return {x, y, x+w, y+h};
+        }
         int units = std::min({avail_h / 3, avail_w / (show_panel_ ? 6 : 4),
                               MulDiv(320, dpi, 96)});
         if (compact_) units = std::min(units, std::max(220, units*3/4));
@@ -228,9 +278,58 @@ private:
     bool double_rate_ = false;
     bool test_focus_ = false;
     bool focused() const { return test_focus_; }
+    XINPUT_GAMEPAD test_pad_{};
+    bool test_connected_ = false;
+public:
+    RECT test_bounds(RECT work, UINT dpi) const { return bounds(work, dpi); }
+    void test_pad(const XINPUT_GAMEPAD &pad, bool connected = true) {
+        test_pad_ = pad;
+        test_connected_ = connected;
+        if (gamepad_) poll_pad();
+    }
+private:
 #else
     bool focused() const { return GetFocus() == hwnd_; }
+    HMODULE xinput_ = nullptr;
+    decltype(&XInputGetState) get_state_ = nullptr;
+    ULONGLONG next_pad_check_ = 0;
 #endif
+    bool gamepad_ = false;
+    uint32_t pad_ = 0, pad_taps_ = 0, m68k_pad_taps_ = 0;
+    void clear_pad() { pad_ = pad_taps_ = m68k_pad_taps_ = 0; }
+
+    void poll_pad() {
+        if (!focused()) return clear_pad();
+#ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        if (!test_connected_) return clear_pad();
+        const auto &p = test_pad_;
+#else
+        if (GetForegroundWindow() != hwnd_ || IsIconic(hwnd_)) return clear_pad();
+        auto now = GetTickCount64();
+        if (now < next_pad_check_) return;
+        XINPUT_STATE state{};
+        if (!get_state_ || get_state_(0, &state) != ERROR_SUCCESS) {
+            next_pad_check_ = now + 500;
+            return clear_pad();
+        }
+        const auto &p = state.Gamepad;
+#endif
+        uint32_t keys = p.wButtons & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN |
+                                     XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
+        if (p.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) keys |= 1;
+        if (p.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) keys |= 2;
+        if (p.sThumbLX < -XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) keys |= 4;
+        if (p.sThumbLX > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) keys |= 8;
+        if (p.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) keys |= 16;
+        if (p.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) keys |= 32;
+        if (p.wButtons & XINPUT_GAMEPAD_START) keys |= 64;
+        if (p.wButtons & XINPUT_GAMEPAD_A) keys |= 128;
+        if (p.wButtons & XINPUT_GAMEPAD_BACK) keys |= 256;
+        if (p.wButtons & XINPUT_GAMEPAD_B) keys |= (play_mask_ & 512u) ? 512 : 64;
+        pad_taps_ |= keys & ~pad_;
+        m68k_pad_taps_ |= keys & ~pad_;
+        pad_ = keys;
+    }
     std::vector<uint32_t> pixels_;
     int width_ = 0, height_ = 0;
     uint32_t held_ = 0, taps_ = 0, m68k_taps_ = 0, turn_ = 0;
@@ -279,6 +378,7 @@ private:
 
     void clear_input()
     {
+        clear_pad();
         held_ = taps_ = m68k_taps_ = 0;
         motion_x_ = motion_y_ = 0;
         end_drag();
@@ -294,11 +394,16 @@ private:
     }
 
     void draw(HDC dc, int width, int height, int panel) {
-        const int left = width-panel;
-        const int unit = std::min(left/4, height/3);
+        const bool wide = panel && dashboard_.detailed();
+        const int fit = std::min(width/16, height/9);
+        const int left = wide ? fit*12 : width-panel;
+        const int unit = wide ? fit*3 : std::min(left/4, height/3);
         const int w = unit*4, h = unit*3;
-        if (left != w || height != h || pixels_.empty())
-            PatBlt(dc, 0, 0, left, height, BLACKNESS);
+        const int x = wide ? (width-16*fit)/2 : (left-w)/2;
+        const int y = (height-h)/2;
+        if (wide) panel = fit*4;
+        if (width != w+panel || height != h || pixels_.empty())
+            PatBlt(dc, 0, 0, width, height, BLACKNESS);
         if (!pixels_.empty()) {
             BITMAPINFO dib{};
             dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -308,10 +413,10 @@ private:
             dib.bmiHeader.biBitCount = 32;
             dib.bmiHeader.biCompression = BI_RGB;
             SetStretchBltMode(dc, COLORONCOLOR);
-            StretchDIBits(dc, (left - w) / 2, (height - h) / 2, w, h,
+            StretchDIBits(dc, x, y, w, h,
                           0, 0, width_, height_, pixels_.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
         }
-        if (panel) dashboard_.draw(dc, left, panel, height);
+        if (panel) dashboard_.draw(dc, wide ? x+w : left, panel, wide ? h : height, wide ? y : 0);
     }
 
     void paint() {
@@ -325,6 +430,7 @@ private:
             BitBlt(target, 0, 0, w, h, canvas_.dc, 0, 0, SRCCOPY);
         } else draw(target,w,h,0);
         EndPaint(hwnd_, &ps);
+        if (w && h) dashboard_.painted();
     }
 
     static LRESULT CALLBACK dispatch(HWND hwnd, UINT message, WPARAM key, LPARAM data)
@@ -371,8 +477,11 @@ private:
             if (self->focused()) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
+                const auto panel_width = self->dashboard_.detailed()
+                    ? 4*std::min(client.right/16, client.bottom/9)
+                    : std::min(client.right/3, client.bottom*2/3);
                 if (self->show_panel_ && static_cast<short>(LOWORD(data)) >=
-                        client.right - std::min(client.right/3, client.bottom*2/3)) return 0;
+                        client.right - panel_width) return 0;
 #ifndef BOOTHUSH_BOARD_WINDOW_TEST
                 // Hidden tests explicitly post WM_MOUSELEAVE, independent of the host pointer.
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
@@ -465,11 +574,13 @@ private:
         return false;
     }
     void activity(const ActivityFrame &) {}
+    void add_profile(JsonValue &) const {}
     bool save_dashboard(const std::string &, const std::vector<uint8_t> &, std::string &error) {
         return configure_dashboard({}, error);
     }
     bool save_panel(const std::string &, std::string &error) { return configure_dashboard({}, error); }
-    bool open(std::string &error, uint32_t = 511, bool = false, bool = false, const std::string & = {})
+    bool open(std::string &error, uint32_t = 511, bool = false, bool = false,
+              const std::string & = {}, bool = false)
     {
         error = "The custom board play window requires Windows";
         return false;

@@ -547,6 +547,11 @@ public:
     fs::path panel_frames_dir;
     std::map<std::string, uint64_t> store_counts;
     std::map<std::string, ActivityProbe> probes;
+    std::map<std::string, JobProbe> jobs;
+    ActivityField phase, simulation;
+    std::vector<ChipActivity> roster;
+    bool detailed = false;
+    uint64_t last_interval_ns = 0;
 
     uint64_t *write_counter(const std::string &id) {
         return track_activity ? &store_counts[id] : nullptr;
@@ -566,23 +571,71 @@ public:
             err = "expected at most 512 dashboard labels";
             return false;
         }
-        for (const auto &[id, label] : labels.as_object()) {
-            if (!label.has("monitor")) continue;
-            const auto &spec = label.at("monitor").as_string();
+        auto field = [&](const JsonValue &entry, const std::string &name, ActivityField &result,
+                         unsigned max_length = 4) {
+            const auto &spec = entry.as_string();
             const auto a = spec.find(':');
             const auto b = a == std::string::npos ? a : spec.find(':', a + 1);
             const auto bank = banks.find(spec.substr(0, a));
             uint64_t offset = 0, length = 0;
             if (b == std::string::npos || bank == banks.end() ||
                 !parse_board_number(spec.substr(a + 1, b - a - 1), offset, bank->second.usable_bytes) ||
-                !parse_board_number(spec.substr(b + 1), length, 4096) || !length ||
+                !parse_board_number(spec.substr(b + 1), length, max_length) || !length ||
                 length > bank->second.usable_bytes - offset) {
-                err = "invalid dashboard monitor for " + id + ", expected BANK:OFFSET:LENGTH";
+                err = "invalid dashboard monitor for " + name + ", expected BANK:OFFSET:LENGTH";
                 return false;
             }
-            auto &probe = probes[id];
-            probe.bytes = bank->second.data.data() + offset;
-            probe.previous.assign(probe.bytes, probe.bytes + length);
+            result = {bank->second.data.data() + offset, static_cast<unsigned>(length)};
+            return true;
+        };
+        const auto &panel = labels.at("$panel");
+        if (labels.has("$panel") && (!panel.is_object() || !panel.at("details").is_bool())) {
+            err = "$panel requires a boolean details flag";
+            return false;
+        }
+        detailed = panel.at("details").as_bool();
+        if (detailed) {
+            if (panel.has("phase") && !field(panel.at("phase"), "phase", phase, 1)) return false;
+            if (panel.has("simulation") && !field(panel.at("simulation"), "simulation", simulation)) return false;
+            if (panel.has("phase_names")) {
+                const auto &names = panel.at("phase_names");
+                if (!phase.bytes || !names.is_array() || names.as_array().size() > 256 ||
+                    std::any_of(names.as_array().begin(), names.as_array().end(),
+                        [](const auto &n){return !n.is_string() || n.as_string().size() > 80;})) {
+                    err = "phase_names needs a phase field and at most 256 names of up to 80 bytes";
+                    return false;
+                }
+            }
+            for (const auto &inst : lock_doc.at("instances").as_array()) {
+                auto role = inst.at("role").as_string();
+                if (role != "cpu" && role != "sub_cpu" && role != "audio_cpu") continue;
+                auto backend = inst.at("backend_kind").as_string();
+                roster.push_back({inst.at("instance_id").as_string(), role, backend,
+                                  inst.at("clock_hz").as_u64(), inst.at("disabled").as_bool(),
+                                  backend_is_implemented(backend)});
+            }
+            std::sort(roster.begin(), roster.end(), [](const auto &a, const auto &b){return a.id < b.id;});
+        }
+        for (const auto &[id, label] : labels.as_object()) {
+            if (detailed && (label.has("request") || label.has("reply"))) {
+                auto &job = jobs[id];
+                if (!field(label.at("request"), id + " request", job.request) ||
+                    !field(label.at("reply"), id + " reply", job.reply)) return false;
+                if (job.request.width != job.reply.width ||
+                    std::none_of(roster.begin(), roster.end(), [&](const auto &c){return c.id == id;})) {
+                    err = "job needs a locked processor and matching request and reply widths: " + id;
+                    return false;
+                }
+                job.last_tag = job.reply.value();
+                job.sample(0);
+            }
+            if (label.has("monitor")) {
+                ActivityField bytes;
+                if (!field(label.at("monitor"), id, bytes, 4096)) return false;
+                auto &probe = probes[id];
+                probe.bytes = bytes.bytes;
+                probe.previous.assign(probe.bytes, probe.bytes + bytes.width);
+            }
         }
         return true;
     }
@@ -590,11 +643,22 @@ public:
     ActivityFrame activity_frame(uint64_t now_ns) {
         ActivityFrame f;
         f.time_ns = now_ns;
+        if (detailed) {
+            f.publications = play_frames;
+            f.last_interval_ns = last_interval_ns;
+            f.roster = roster;
+            f.phase = phase.value();
+            f.simulation = simulation.value();
+            f.gpu = {ps1_gpu_present, ps1_gpu.pending(), ps1_gpu.gp0_submitted,
+                     ps1_gpu.gp0_completed, ps1_gpu.gp0_aborted, ps1_gpu.triangles,
+                     ps1_gpu.rectangles, ps1_gpu.pixels_written, ps1_gpu.texture_words * 2};
+        }
         auto cpu = [&](const std::string &id, const RationalClock &clock) {
             const auto writes = id == spc700_id ? spc700.store_count : store_counts[id];
             auto it = probes.find(id);
             f.cpus.push_back({id, clock.hz, clock.cycles, writes,
                               it == probes.end() ? writes : it->second.changes, it != probes.end()});
+            if (auto job = jobs.find(id); job != jobs.end()) f.cpus.back().job = job->second.state;
         };
         if (m68k_active) cpu(m68k_id, m68k_clock);
         if (cpu_6507_active) cpu(cpu_6507_id, cpu_6507_clock);
@@ -617,7 +681,7 @@ public:
             }
             if (!a.populated && !reads && !writes) continue;
             f.banks.push_back({id, a.capacity, a.populated, a.loaded, a.written, reads, writes,
-                               a.read_end, a.write_end, a.read_end_known});
+                               a.read_end, a.write_end, a.read_end_known, a.read_bytes, a.written_bytes});
         }
         return f;
     }
@@ -630,12 +694,42 @@ public:
         doc["publications"] = play_frames;
         doc["last_publication_ns"] = last_publish_ns;
         auto f = activity_frame(boundary_ns);
+        if (detailed) {
+            doc["last_interval_ns"] = f.last_interval_ns;
+            if (phase.bytes) doc["phase"] = uint64_t(f.phase);
+            if (simulation.bytes) doc["simulation"] = uint64_t(f.simulation);
+            for (const auto &chip : f.roster) {
+                auto &row = doc["roster"][chip.id];
+                row["role"] = chip.role;
+                row["backend"] = chip.backend;
+                row["disabled"] = chip.disabled;
+                row["registered"] = chip.implemented;
+                row["clock_hz"] = chip.hz;
+            }
+            if (f.gpu.present) {
+                auto &g = doc["gpus"]["ps1.gpu"];
+                g["gp0_submitted"] = f.gpu.submitted;
+                g["gp0_completed"] = f.gpu.completed;
+                g["gp0_aborted"] = f.gpu.aborted;
+                g["gp0_pending"] = f.gpu.pending;
+                g["triangles"] = f.gpu.triangles;
+                g["rectangles"] = f.gpu.rectangles;
+                g["pixels_written"] = f.gpu.pixels;
+                g["texture_bytes_read"] = f.gpu.texture_bytes;
+            }
+        }
         for (const auto &cpu : f.cpus) {
             auto &row = doc["cpus"][cpu.id];
             row["clock_hz"] = cpu.hz;
             row["cycles"] = cpu.cycles;
             row["writes"] = cpu.writes;
             if (cpu.probed) row["changed_publications"] = cpu.changes;
+            if (cpu.job.monitored) {
+                row["sampled_reply_changes"] = cpu.job.changes;
+                row["last_reply_change_ns"] = cpu.job.last_reply_ns;
+                row["pending_at_publication"] = cpu.job.pending;
+                if (cpu.job.pending) row["pending_since_ns"] = cpu.job.pending_since_ns;
+            }
         }
         for (const auto &bank : f.banks) {
             auto &row = doc["banks"][bank.id];
@@ -648,7 +742,12 @@ public:
             row["writes"] = bank.writes;
             row["read_end_exclusive"] = bank.read_end_known ? JsonValue(bank.read_end) : JsonValue(nullptr);
             row["write_end_exclusive"] = bank.write_end;
+            if (detailed) {
+                row["read_bytes"] = bank.read_end_known ? JsonValue(bank.read_bytes) : JsonValue(nullptr);
+                row["written_bytes"] = bank.written_bytes;
+            }
         }
+        if (activity_view) activity_view->add_profile(doc);
         return doc;
     }
 
@@ -1458,10 +1557,12 @@ public:
                     std::memcpy(dst + 320 * 3, dst, 320 * 3);
                 }
             }
+            if (detailed && play_frames) last_interval_ns = now_ns - last_publish_ns;
             ++play_frames;
             last_publish_ns = now_ns;
             record_trace(now_ns, master, w->target_id, "present", pc, addr, val, width, waits_out);
             for (auto &probe : probes) probe.second.sample();
+            for (auto &job : jobs) job.second.sample(now_ns);
             if (activity_view) activity_view->activity(activity_frame(now_ns));
             if (play_window) play_window->present(play_rgb, 320, 240);
             return;
@@ -2912,7 +3013,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t video_fps = 0;
     bool strict_full = false;
     bool coalesce_polls = false;
-    bool window_requested = false, check_stream = false, look_controls = false;
+    bool window_requested = false, check_stream = false, look_controls = false, gamepad = false;
     unsigned stem_seconds = 0;
     bool dashboard = false;
     std::string labels, dashboard_bmp, panel_frames, activity_json;
@@ -2955,6 +3056,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--strict-full") strict_full = true;
         else if (arg == "--coalesce-polls") coalesce_polls = true;
         else if (arg == "--play-window") window_requested = true;
+        else if (arg == "--gamepad") gamepad = true;
         else if (arg == "--look-controls") look_controls = true;
         else if (arg == "--check-stream") check_stream = true;
         else if (arg == "--long-audio" && !stem_seconds) stem_seconds = 30;
@@ -2971,6 +3073,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     const bool capture_panel = !dashboard_bmp.empty() || !panel_frames.empty();
+    if (gamepad && !window_requested) {
+        print_error_json("invalid_arguments", "--gamepad requires --play-window");
+        return 2;
+    }
     const bool track_activity = dashboard || capture_panel || !activity_json.empty();
     if ((dashboard && !window_requested) || (capture_panel && window_requested) ||
         (!panel_frames.empty() && !video_fps) || (!labels.empty() && !track_activity)) {
@@ -3156,7 +3262,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             return 2;
         }
         if (window_requested) {
-            if (!window.open(err, machine.play_mask, machine.ps1_gpu_present, dashboard, labels)) {
+            if (!window.open(err, machine.play_mask, machine.ps1_gpu_present, dashboard, labels, gamepad)) {
                 print_error_json("play_window_error", err);
                 return 2;
             }

@@ -41,6 +41,108 @@ samples and stop condition before claiming full-length coverage. Captures
 use the Windows fonts available on the host. Compare guest evidence across
 runs, since identical guest bytes need not produce identical GDI lettering.
 
+## Wide view
+
+Add a `$panel` object to a labels file and set `details` to true. All other
+fields in this example are optional. Pass the file with `--dashboard-labels`
+and use `--play-window --dashboard` for play or the headless outputs above.
+
+```json
+{
+  "$panel": {
+    "details": true, "borderless": true, "title": "Board test",
+    "simulation": "3do.dram_2m:0x10000:4",
+    "phase": "3do.dram_2m:0x10004:1",
+    "phase_names": ["Ready", "Working", "Done"]
+  },
+  "snes.addon_st018": {
+    "system": "SNES", "name": "ST018", "role": "Projection",
+    "depends": "ARM60", "monitor": "3do.dram_2m:0x10010:4",
+    "request": "3do.dram_2m:0x10008:4", "reply": "3do.dram_2m:0x1000c:4"
+  }
+}
+```
+
+The wide client fits whole 16-by-9 units. Each unit allocates 12 columns
+to the 4:3 game and four columns to the panel. The optional `borderless`
+flag removes the non-client frame for exact window capture. Click to focus,
+press Esc to exit, F11 for the compact size or F2 for a 4:3 game alone.
+The headless composite is 1920 by 1080 with 1440 game columns followed by
+480 instrument columns. Panel-only frames are 480 by 1080. The display
+accepts a native 320×240 or 640×480 publication. Run
+`python tests/verify_dashboard.py EVIDENCE DASHBOARD.bmp [PANEL_DIR]`
+to compare every scaled guest pixel. The default layout stays 1920 by 960.
+
+Page Up and Page Down cycle through the views. Set `page` to a zero-based
+starting page for a capture. The number of pages depends on the active banks
+and processors. The phase and performance strip remain visible on each page.
+
+| View | Interpretation |
+| --- | --- |
+| Summary | CPU store counts in cyan or changed-publication counts in gold. The memory rows show cumulative address population and separate read and write indicators. |
+| Guest jobs | Instance ID, modeled clock, cumulative cycles including waits and a guest-defined role and dependency. Q1 means the sampled request tag differs from its reply. Q0 means they match. ACK counts publications with a changed reply tag. The age in ms measures guest time since the last observed change. |
+| Memory traffic | Read and write bytes per guest second since boot, transaction counts and the highest written offset plus one. An opaque read leaves read throughput unavailable. K and M indicate binary units. |
+| Board | The lock's cpu, audio_cpu and sub_cpu roles, grouped by instance prefix. Disabled, unsupported, inactive, no cycles, awaiting reply and scheduled states describe the model. A scheduled chip can spend all its time polling. |
+
+Set `simulation` to a monotonic guest counter with 1–4 little-endian bytes.
+Use a one-byte `phase` with an optional array of names. A job's `request`
+and `reply` must be equally wide 1–4 byte tags in guest memory. These
+observe one outstanding request. Several replies between publications
+can collapse to one change, and tag wrap can hide a change. Inspect
+`pending_since_ns` in the activity file for extended waits. No deadline
+or causal completion is inferred. All probes require bounded bank ranges.
+See the monitor syntax below for the separate result-change probe.
+
+Guest FPS and simulation Hz average publications and simulation counter
+increments per guest second from the first publication. Frame ms is the
+last guest publication interval. In live mode, Paint FPS counts distinct
+published frames painted per wall second and Real Time shows elapsed guest
+seconds per wall second. Both averages use the same starting publication.
+Painting a frame does not verify monitor scanout. Headless replay shows
+dashes for unavailable host readings.
+
+The PS1 GP0 counters track accepted packet headers and completed commands.
+An upload completes at its last pixel. A reset or abort cancels a partial
+packet and increments `gp0_aborted`. Pending means a partially supplied
+packet or upload. This synchronous device has no additional FIFO. Geometry
+counts include clipped primitives, quads contribute two triangles, and
+pixel totals include fills and uploads. TEX counts texture reads in bytes,
+including CLUT fetches. Display, blend and mask reads are excluded from TEX.
+When a second output device reports PVR2 metrics the panel also shows its
+completed commands and output pixels separately.
+
+With `details`, `--activity-json` adds `roster`, `gpus`, `last_interval_ns`,
+optional simulation and phase values, per-job sampled tags and per-bank
+byte totals. The bank totals follow addressable accesses through the
+footprint tracker. A repeated write increases traffic each time.
+The optional `"profile": true` adds nondeterministic `host_profile` timings
+for panel draws. `panel_ns` totals panel rendering and GDI flushing across
+`draws`, excluding guest scaling and final presentation. Profiling itself
+forces synchronization. `unique_painted` counts distinct guest publications
+painted at least once through the play path. The hidden window test paints
+into a private bitmap in this mode. It never shows a window or opens a
+sound device. The deterministic run manifest excludes all panel metrics.
+
+## Optional controller
+
+`--gamepad` requires `--play-window` and uses Windows XInput 1.4 slot zero.
+Only a focused foreground game window polls a real controller. Focus loss
+or disconnection clears controller state. Keyboard bindings keep working
+independently. The hidden window test uses synthetic state and excludes
+the XInput loader at compile time.
+
+| Controller | Guest keyboard equivalent |
+| --- | --- |
+| Right and left triggers | W and S |
+| Left stick horizontal or D-pad left and right | A and D |
+| D-pad up and down | W and S |
+| Shoulder buttons | Left and right arrows |
+| A and B | F and Space |
+| Start and Back | E and R |
+
+The thresholds convert the left stick and triggers to digital buttons.
+This path never changes the guest play port or replay format.
+
 ## Reading the meters
 
 The labels file keys are locked instance IDs. These entries are examples

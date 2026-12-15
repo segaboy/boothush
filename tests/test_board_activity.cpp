@@ -66,6 +66,7 @@ int main() {
     mark_bank_read(bank, 50000, 4);
     CHECK(a.loaded == 97 && a.written == 5 && a.populated == 98);
     CHECK(a.write_end == 65537 && a.read_end == 50004);
+    CHECK(a.read_bytes == 4 && a.written_bytes == 6);
     CHECK(a.blocks.size() == 1025);
     // Malformed ranges must never resize storage or count a partial update.
     a.mark(UINT64_MAX, 4);
@@ -92,6 +93,16 @@ int main() {
     bytes[2] = 0;
     p.sample();
     CHECK(p.changes == 2);
+    JobProbe job{{bytes.data(), 1}, {bytes.data()+1, 1}};
+    bytes[0] = 42;
+    job.sample(10);
+    job.sample(11);
+    CHECK(job.state.pending && job.state.pending_since_ns == 10 && !job.state.changes);
+    bytes[1] = 42;
+    job.sample(12);
+    job.sample(13);
+    CHECK(!job.state.pending && job.state.last_reply_ns == 12 && job.state.changes == 1);
+    bytes[0] = bytes[1] = 0;
 
     // A real SPC700 store and the DSP echo ring touch overlapping ARAM.
     ByteFootprint aram;
@@ -125,4 +136,19 @@ int main() {
     gpu.render_rgb24();
     CHECK(vram.read_end == 2 * (239 * 1024 + 320) && gpu.vram_reads == 320 * 240);
     CHECK(vram.populated == 4);
+    CHECK(gpu.gp0_submitted == 2 && gpu.gp0_completed == 2 && !gpu.pending());
+    CHECK(gpu.write(0, 0x20000000));
+    CHECK(gpu.gp0_submitted == 3 && gpu.gp0_completed == 2 && gpu.pending());
+    CHECK(gpu.write(4, 0x01000000));
+    CHECK(!gpu.pending() && gpu.gp0_aborted == 1);
+    for (auto w : {0xa0000000u, 0u, 0x00010003u, 0u}) CHECK(gpu.write(0, w));
+    CHECK(gpu.pending() && gpu.gp0_completed == 2);
+    CHECK(gpu.write(0, 0));
+    CHECK(!gpu.pending() && gpu.gp0_completed == 3);
+    for (auto w : {0xe403bd3fu, 0x20ffffffu, 0u, 7u, 0x00070000u,
+                   0x65000000u, 0u, 0u, 0x00010002u}) CHECK(gpu.write(0, w));
+    CHECK(gpu.triangles == 1 && gpu.rectangles == 1 && gpu.texture_words == 4);
+    CHECK(gpu.gp0_completed == 6 && gpu.gp0_submitted == 7 && !gpu.pending());
+    for (auto w : {0xe1000100u, 0x65000000u, 0u, 0u, 0x00010002u}) CHECK(gpu.write(0, w));
+    CHECK(gpu.texture_words == 6 && gpu.gp0_completed == 8);
 }
