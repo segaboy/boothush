@@ -101,12 +101,55 @@ static void wide_panel_and_pad() {
     char temp[MAX_PATH]{}, path[MAX_PATH]{};
     if (!GetTempPathA(MAX_PATH, temp) || !GetTempFileNameA(temp, "bht", 0, path))
         throw std::runtime_error("cannot reserve test labels");
-    std::ofstream(path) << R"({"$panel":{"details":true,"profile":true,"borderless":true}})";
+    std::ofstream(path) << R"({"$panel":{"details":true,"profile":true,"borderless":true},
+         "z.pin":{"priority":3},"y.pin":{"priority":2}})";
     BoardPlayWindow window;
+    BoardDashboard dashboard;
     std::string error;
-    bool ok = window.open(error, 1023, true, true, path, true);
+    bool ok = window.open(error, 1023, true, true, path, true) && dashboard.configure(path, error);
     DeleteFileA(path);
     if (!ok) throw std::runtime_error(error);
+    ActivityFrame ranks;
+    ranks.publications = 1;
+    ranks.time_ns = 20000000;
+    ranks.cpus = {{"z.pin"}, {"y.pin"}, {"t.store"}, {"m.result"}, {"r.reply"}, {"a.wait"}};
+    ranks.cpus[2].writes = 900;
+    ranks.cpus[3].probed = true;
+    ranks.cpus[3].changes = 1;
+    ranks.cpus[4].job.monitored = true;
+    ranks.cpus[4].job.changes = 5;
+    ranks.cpus[5].job.monitored = ranks.cpus[5].job.pending = true;
+    ranks.cpus[5].writes = 999999;
+    ranks.banks = {{"a.quiet"}, {"b.busy"}, {"ps1.vram_1m"}};
+    ranks.banks[1].read_bytes = 4096;
+    auto check_order = [&](int active, const std::string &third, const std::string &bank) {
+        JsonValue doc;
+        dashboard.update(ranks);
+        dashboard.add_profile(doc);
+        auto &s = doc.at("panel_sample");
+        auto &c = s.at("cpu_order").as_array();
+        auto &b = s.at("bank_order").as_array();
+        if (s.at("active_cpus").as_int() != active || s.at("pinned_cpus").as_int() != 2 ||
+            c.size() != 6 || c[0].as_string() != "z.pin" || c[1].as_string() != "y.pin" ||
+            c[2].as_string() != third || b.size() != 3 || b[0].as_string() != "ps1.vram_1m" ||
+            b[1].as_string() != bank)
+            throw std::runtime_error("unexpected ranking " + json_canonical(s));
+        if (ranks.publications == 1 && (c[3].as_string() != "r.reply" || c[4].as_string() != "t.store" ||
+                                       c[5].as_string() != "a.wait"))
+            throw std::runtime_error("reply, raw store or waiting priority");
+    };
+    check_order(3, "m.result", "b.busy");
+    ++ranks.publications;
+    ranks.time_ns = 500000000;
+    ranks.banks[0].written_bytes = 8192;
+    ranks.cpus[4].job.changes = 7;
+    check_order(3, "m.result", "b.busy"); // hold ranking until a full second
+    ++ranks.publications;
+    ranks.time_ns = 1100000000;
+    check_order(1, "r.reply", "a.quiet"); // old probes expired, waiting stores still excluded
+    ++ranks.publications;
+    ranks.time_ns = 2200000000;
+    check_order(0, "a.wait", "a.quiet"); // ID order resolves idle ties
     auto expect = [&](uint32_t bits) {
         auto a = window.keys(), b = window.keys(true);
         if (a != bits || b != bits)
@@ -121,6 +164,24 @@ static void wide_panel_and_pad() {
     p.sThumbLX = -18000;
     p.wButtons = XINPUT_GAMEPAD_A;
     window.test_pad(p);
+    const LPARAM inside = MAKELPARAM(32, 45);
+    if (SendMessageW(test_window, WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN))
+            != MA_ACTIVATEANDEAT)
+        throw std::runtime_error("focus click was not consumed");
+    SendMessageW(test_window, WM_LBUTTONDOWN, MK_LBUTTON, inside);
+    SendMessageW(test_window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(88, 45));
+    expect(0);
+    SendMessageW(test_window, WM_SETFOCUS, 0, 0);
+    SendMessageW(test_window, WM_LBUTTONDOWN, MK_LBUTTON, inside);
+    SendMessageW(test_window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(88, 45));
+    expect(32);
+    SendMessageW(test_window, WM_LBUTTONUP, 0, MAKELPARAM(88, 45));
+    expect(0);
+    SendMessageW(test_window, WM_LBUTTONDOWN, MK_LBUTTON, inside);
+    SendMessageW(test_window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(8, 45));
+    expect(16);
+    SendMessageW(test_window, WM_KILLFOCUS, 0, 0);
+    SendMessageW(test_window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(99, 45));
     expect(0);
     SendMessageW(test_window, WM_SETFOCUS, 0, 0);
     window.test_pad(p);

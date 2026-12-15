@@ -56,7 +56,7 @@ and use `--play-window --dashboard` for play or the headless outputs above.
     "phase_names": ["Ready", "Working", "Done"]
   },
   "snes.addon_st018": {
-    "system": "SNES", "name": "ST018", "role": "Projection",
+    "system": "SNES", "name": "ST018", "role": "Projection", "priority": 3,
     "depends": "ARM60", "monitor": "3do.dram_2m:0x10010:4",
     "request": "3do.dram_2m:0x10008:4", "reply": "3do.dram_2m:0x1000c:4"
   }
@@ -79,10 +79,32 @@ and processors. The phase and performance strip remain visible on each page.
 
 | View | Interpretation |
 | --- | --- |
-| Summary | CPU store counts in cyan or changed-publication counts in gold. The memory rows show cumulative address population and separate read and write indicators. |
+| Summary | A pinned overview of processors and banks with recent activity. The memory rows show cumulative address population and separate read and write indicators. |
 | Guest jobs | Instance ID, modeled clock, cumulative cycles including waits and a guest-defined role and dependency. Q1 means the sampled request tag differs from its reply. Q0 means they match. ACK counts publications with a changed reply tag. The age in ms measures guest time since the last observed change. |
 | Memory traffic | Read and write bytes per guest second since boot, transaction counts and the highest written offset plus one. An opaque read leaves read throughput unavailable. K and M indicate binary units. |
 | Board | The lock's cpu, audio_cpu and sub_cpu roles, grouped by instance prefix. Disabled, unsupported, inactive, no cycles, awaiting reply and scheduled states describe the model. A scheduled chip can spend all its time polling. |
+
+Use an integer `priority` from 1 to 9 on a CPU or bank label to pin it above
+the automatically ranked rows. Higher priorities lead. IDs break ties
+within a pin level. PS1 and Dreamcast VRAM default to priority 1. Explicit
+zero allows any instance to move with activity. The thin left stripe marks
+a pin. PIN counts pinned processors across the overview, ACTIVE includes
+all scheduled processors with at least one qualifying event, and MORE counts
+processors on other overview pages, including quiet ones.
+
+**Activity** covers the current and seven previous 125 ms guest-time buckets.
+The overview first ranks changed result publications (gold CHG), then changed
+reply tags (green ACK), then stores on processors with neither probe (cyan
+WR). Each row shows the highest qualifying event category and its count.
+Repeated writes by a probed worker cannot promote it. With no qualifying
+events, an unmatched request shows WAIT and an otherwise quiet probe shows
+IDLE. These labels describe observed fields. They cannot measure CPU busy time.
+Bank ranking uses changed byte totals over the same interval, with transaction
+counts breaking ties. The ranking refreshes at most once per guest second
+after first publication unless the roster grows. Counts refresh every
+publication. Job, traffic and board pages always retain instance ID order.
+The `panel_sample` object in an instrumented display capture records both
+orders, the latest ranking time, the publication time and active and pinned counts.
 
 Set `simulation` to a monotonic guest counter with 1–4 little-endian bytes.
 Use a one-byte `phase` with an optional array of names. A job's `request`
@@ -108,8 +130,10 @@ packet or upload. This synchronous device has no additional FIFO. Geometry
 counts include clipped primitives, quads contribute two triangles, and
 pixel totals include fills and uploads. TEX counts texture reads in bytes,
 including CLUT fetches. Display, blend and mask reads are excluded from TEX.
-When a second output device reports PVR2 metrics the panel also shows its
-completed commands and output pixels separately.
+When a second output device reports PVR2 metrics the panel shows its
+accepted display-register writes and scanned pixels separately. Scanout
+reads include pixels later covered by the keyed PS1 layer. Use
+`visible_pixels` in the PVR2 report to count the exposed background.
 
 With `details`, `--activity-json` adds `roster`, `gpus`, `last_interval_ns`,
 optional simulation and phase values, per-job sampled tags and per-bank

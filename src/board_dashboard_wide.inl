@@ -1,5 +1,42 @@
 // Supplemental presentation for the 4:9 panel. Coordinates are logical
 // pixels on a 480x1080 grid. The game occupies the other 12:9 of the client.
+// Keep the original ID order for every detail page. The overview uses small
+// index lists ranked once per guest second, without polling the bus.
+inline void BoardDashboard::rank_summary() {
+    const auto &f = frame_;
+    pinned_ = active_ = 0;
+    for (const auto &c : f.cpus) {
+        stores_[c.id].sample(f.time_ns, c.writes);
+        replies_[c.id].sample(f.time_ns, c.job.changes);
+        pinned_ += priority(c.id) > 0;
+        active_ += recent_event(c).recent() > 0;
+    }
+    for (const auto &b : f.banks)
+        traffic_[b.id].sample(f.time_ns, b.read_bytes + b.written_bytes);
+
+    if (f.publications != 1 && cpu_order_.size() == f.cpus.size() && bank_order_.size() == f.banks.size() &&
+        f.time_ns >= ranked_ns_ && f.time_ns - ranked_ns_ < 1000000000) return;
+    ranked_ns_ = f.time_ns;
+    auto rank = [&](const auto &rows, auto &order, auto score) {
+        order.resize(rows.size());
+        std::iota(order.begin(), order.end(), size_t{});
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            const auto pa = priority(rows[a].id), pb = priority(rows[b].id);
+            if (pa != pb) return pa > pb;
+            if (pa) return false; // Fixed pin order within one tier.
+            return score(rows[a]) > score(rows[b]);
+        });
+    };
+    rank(f.cpus, cpu_order_, [&](const auto &c) {
+        return std::tuple(c.probed ? events_.at(c.id).recent() : 0,
+                          replies_.at(c.id).recent(),
+                          !c.probed && !c.job.monitored ? stores_.at(c.id).recent() : 0);
+    });
+    rank(f.banks, bank_order_, [&](const auto &b) {
+        return std::pair(traffic_.at(b.id).recent(), reads_.at(b.id).recent() + writes_.at(b.id).recent());
+    });
+}
+
 inline void BoardDashboard::draw_wide() {
     const auto &panel = labels_.at("$panel");
     const auto &f = frame_;
@@ -82,30 +119,38 @@ inline void BoardDashboard::draw_wide() {
     }
     int y = 198;
     if (gpu.dreamcast) {
-        key(12, 144, 190, "PVR2   COMMANDS");
+        key(12, 154, 190, "PVR2 REG WRITES");
         num(147, 232, 190, count_label(gpu.pvr_commands), gold);
-        key(243, 385, 190, "OUTPUT PIXELS");
+        key(243, 385, 190, "SCAN PIXELS");
         num(385, 468, 190, count_label(gpu.pvr_pixels), gold);
         y = 218;
     }
     auto tint = [&](int i, int h) { if (!(i % 2)) box(1, y, 479, h, alt); };
     if (page < summary) {
         int c0 = (page % cp) * cpu_rows, b0 = (page % mp) * mem_rows;
-        band(y, "CPU   /   " + std::to_string(nc) + " OF " + std::to_string(nr), "STORES    /    CHANGES", cyan);
+        const int other = nc - std::min(cpu_rows, nc - c0);
+        band(y, "CPU   /   " + std::to_string(nc) + " OF " + std::to_string(nr),
+             std::to_string(pinned_)+" PIN    "+std::to_string(active_)+" ACTIVE    "+
+             std::to_string(other)+" MORE", cyan);
         y += 33;
         key(29, 205, y, "CHIP");
-        key(209, 361, y, "GUEST JOB");
-        text(Label, 365, 468, y, 25, "EVENTS", faint, DT_RIGHT);
+        key(209, 345, y, "GUEST JOB");
+        text(Label, 345, 468, y, 25, "ACTIVITY  1s", faint, DT_RIGHT);
         y += 26;
         for (int i = c0; i < std::min(nc, c0+cpu_rows); ++i, y += 23) {
-            const auto &c = f.cpus[i];
-            const auto &p = events_.at(c.id);
-            const auto color = c.probed ? gold : cyan;
+            const auto &c = f.cpus[cpu_order_[i]];
+            const auto &p = recent_event(c);
+            const bool changed = c.probed && events_.at(c.id).recent();
+            const auto color = changed ? gold : c.job.monitored ? green : cyan;
+            const std::string kind = changed ? "CHG " : c.job.monitored ? "ACK " : "WR ";
+            const auto count = p.recent();
             tint(i, 23);
-            lamp(15, y+11, color, p.glow(f.time_ns));
+            if (priority(c.id)) box(1, y+2, 3, 19, cyan);
+            lamp(15, y+11, color, count ? std::max(80, p.glow(f.time_ns)) : 0);
             text(Body, 29, 205, y, 23, id(c.id), white);
-            text(Body, 209, 385, y, 23, labels_.at(c.id).at("role").as_string(), faint);
-            num(387, 468, y-1, count_label(p.total), color);
+            text(Body, 209, 360, y, 23, labels_.at(c.id).at("role").as_string(), faint);
+            num(361, 468, y-1, count ? kind + count_label(count) : c.job.pending ? "WAIT" : "IDLE",
+                count ? color : c.job.pending ? gold : faint);
         }
         y += 6;
         band(y, "MEM   /   " + std::to_string(nb), "UNIQUE LOADED OR WRITTEN", green);
@@ -117,9 +162,10 @@ inline void BoardDashboard::draw_wide() {
         key(455, 479, y, "W", gold);
         y += 26;
         for (int i = b0; i < std::min(nb, b0+mem_rows); ++i, y += 23) {
-            const auto &b = f.banks[i];
+            const auto &b = f.banks[bank_order_[i]];
             const double pct = b.capacity ? 100.*b.populated/b.capacity : 0;
             tint(i, 23);
+            if (priority(b.id)) box(1, y+2, 3, 19, green);
             text(Body, 12, 200, y, 23, id(b.id), white);
             num(202, 323, y-1, size_label(b.populated)+"/"+size_label(b.capacity));
             std::string p = pct && pct < 0.1 ? "<0.1%" : pct < 100 && pct >= 99.95 ? ">99.9%" : fixed(pct, 1)+"%";

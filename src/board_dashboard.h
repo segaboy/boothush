@@ -5,6 +5,8 @@
 #include "board_activity.h"
 #include "board_model.h"
 #include <chrono>
+#include <numeric>
+#include <tuple>
 
 #ifdef _WIN32
 namespace boothush::board {
@@ -99,6 +101,9 @@ struct BoardPulse {
         }
     }
 
+    uint64_t recent() const {
+        return std::accumulate(bars.begin(), bars.end(), uint64_t{});
+    }
     int glow(uint64_t time_ns) const {
         if (!total || time_ns < last_ns || time_ns - last_ns >= 550000000) return 0;
         return std::min(255, int((550000000 - (time_ns - last_ns)) / 1600000));
@@ -109,6 +114,22 @@ class BoardDashboard {
     ActivityFrame frame_;
     JsonValue labels_;
     std::map<std::string, BoardPulse> events_, reads_, writes_;
+    std::map<std::string, BoardPulse> stores_, replies_, traffic_;
+    std::vector<size_t> cpu_order_, bank_order_;
+    uint64_t ranked_ns_ = 0;
+    int active_ = 0, pinned_ = 0;
+    int priority(const std::string &id) const {
+        const auto &v = labels_.at(id).at("priority");
+        if (v.is_int()) return int(v.as_int());
+        return id == "ps1.vram_1m" || id == "dreamcast.vram_8m" ? 1 : 0;
+    }
+    const BoardPulse &recent_event(const CpuActivity &c) const {
+        const auto &result = events_.at(c.id);
+        if (c.probed && (result.recent() || !c.job.monitored)) return result;
+        if (c.job.monitored) return replies_.at(c.id);
+        return stores_.at(c.id);
+    }
+    void rank_summary();
     int page_ = 0, pages_ = 1;
     int width_ = 640;
     bool detailed_ = false, live_ = false;
@@ -317,6 +338,11 @@ public:
         if (!labels_.is_object()) { err = "expected dashboard label object"; return false; }
         for (const auto &[key, value] : labels_.as_object()) {
             if (!value.is_object()) { err = "expected label object for " + key; return false; }
+            const auto &priority = value.at("priority");
+            if (value.has("priority") && (!priority.is_int() || priority.as_u64(10) > 9)) {
+                err = "expected integer priority from 0 through 9 for " + key;
+                return false;
+            }
             for (const auto *field : {"system", "name", "role", "title", "depends"}) {
                 const auto &str = value.at(field);
                 if (value.has(field) && (!str.is_string() || str.as_string().size() > 160)) {
@@ -343,6 +369,18 @@ public:
     bool borderless() const { return borderless_; }
     bool profiling() const { return profiling_; }
     void add_profile(JsonValue &doc) const {
+        if (detailed_) {
+            auto &summary = doc["panel_sample"];
+            summary["publication_ns"] = frame_.time_ns;
+            summary["ranked_ns"] = ranked_ns_;
+            summary["active_cpus"] = active_;
+            summary["pinned_cpus"] = pinned_;
+            JsonValue::Array cpus, banks;
+            for (size_t i : cpu_order_) cpus.emplace_back(frame_.cpus[i].id);
+            for (size_t i : bank_order_) banks.emplace_back(frame_.banks[i].id);
+            summary["cpu_order"] = std::move(cpus);
+            summary["bank_order"] = std::move(banks);
+        }
         if (!profiling_) return;
         auto &host = doc["host_profile"];
         host["draws"] = draws_;
@@ -384,6 +422,7 @@ public:
         auto order = [](const auto &a, const auto &b) { return a.id < b.id; };
         std::sort(frame_.cpus.begin(), frame_.cpus.end(), order);
         std::sort(frame_.banks.begin(), frame_.banks.end(), order);
+        if (detailed_) rank_summary();
     }
     void flip(int direction) { page_ = (page_ + direction + pages_) % pages_; }
 
