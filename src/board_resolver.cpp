@@ -1,0 +1,735 @@
+#include "board_model.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace boothush::board {
+
+bool backend_is_implemented(const std::string &backend_kind) {
+    static const std::set<std::string> kImplemented = {
+        "m68000_moira",
+        "sh4_core",
+        "sh2_core",
+        "mips_r3000a",
+        "mips_vr4300",
+        "cpu_arm32",
+        "cpu_z80",
+        "cpu_lr35902",
+        "cpu_v30mz",
+        "cpu_8048",
+        "cpu_cp1610",
+        "cpu_tlcs900h",
+        "cpu_superfx",
+        "cpu_6507",
+        "cpu_6502",
+        "addon_svp",
+        "addon_dsp1",
+        "addon_cx4",
+        "addon_sdd1",
+        "addon_spc7110",
+        "addon_vrc6",
+        "addon_ym2413",
+        "addon_dpc",
+        "atari2600_riot",
+        "atari2600_tia_audio",
+        "atari2600_tia_video",
+        "atari_pokey",
+        "ay3_8914",
+        "wavetable_psg",
+        "lynx_mikey_audio",
+        "odyssey2_audio",
+        "console_dsp_audio",
+        "genesis_vdp",
+        "genesis_psg_sn76489",
+        "genesis_fm_ym2612",
+        "gb_apu",
+        "sega32x_pwm",
+        "ps1_spu",
+        "nes_apu",
+        "snes_spc700",
+        "snes_sdsp",
+        "memory_bank",
+        "memory_rom",
+        "helper_decoder",
+        "helper_bridge",
+        "helper_latch",
+        "helper_mailbox",
+        "helper_reset_ctrl",
+        "helper_bank_selector",
+        "helper_arbiter",
+        "helper_compositor",
+        "helper_mixer",
+    };
+    return kImplemented.count(backend_kind) > 0;
+}
+
+bool read_text_file(const std::string &path, std::string &out, std::string &error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "cannot open file: " + path;
+        return false;
+    }
+    std::ostringstream oss;
+    oss << in.rdbuf();
+    if (in.bad()) {
+        error = "failed reading file: " + path;
+        return false;
+    }
+    out = oss.str();
+    return true;
+}
+
+bool write_text_file(const std::string &path, const std::string &content, bool allow_overwrite, std::string &error) {
+    std::error_code ec;
+    fs::path p(path);
+    if (!allow_overwrite && fs::exists(p, ec)) {
+        error = "refusing to overwrite existing output file: " + path;
+        return false;
+    }
+    if (p.has_parent_path()) {
+        fs::create_directories(p.parent_path(), ec);
+    }
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "cannot create file: " + path;
+        return false;
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    if (!out.good()) {
+        error = "failed writing file: " + path;
+        return false;
+    }
+    return true;
+}
+
+std::string compute_lock_sha256(const JsonValue &lock_doc) {
+    JsonValue copy = lock_doc;
+    if (copy.is_object()) {
+        copy.as_object_mut().erase("lock_sha256");
+    }
+    return Sha256::hex(json_canonical(copy));
+}
+
+namespace {
+
+bool is_cpu_role(const std::string &role) {
+    return role == "cpu" || role == "audio_cpu" || role == "sub_cpu";
+}
+
+bool is_memory_role(const std::string &role) {
+    return role == "memory" || role == "rom" || role == "vram" || role == "sound_ram" || role == "scratchpad";
+}
+
+bool is_audio_role(const std::string &role) {
+    return role == "audio" || role == "audio_dsp" || role == "audio_mixer";
+}
+
+bool is_display_role(const std::string &role) {
+    return role == "gpu" || role == "video" || role == "display_compositor";
+}
+
+bool is_helper_role(const std::string &role) {
+    return role == "helper" || role == "bridge" || role == "arbiter" || role == "decoder" ||
+           role == "display_compositor" || role == "audio_mixer";
+}
+
+void make_error(ResolveReport &r, const std::string &code, const std::string &msg,
+                std::vector<std::string> chain = {}, std::vector<std::string> remedies = {}) {
+    r.ok = false;
+    r.error_code = code;
+    r.error_message = msg;
+    r.dependency_chain = std::move(chain);
+    r.remedies = std::move(remedies);
+}
+
+} // namespace
+
+ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
+    ResolveReport r;
+    if (!lock_doc.is_object()) {
+        make_error(r, "malformed_lock", "lock document must be a JSON object");
+        return r;
+    }
+    if (lock_doc.at("schema_version").as_string() != "boothush.board_lock.v1") {
+        make_error(r, "malformed_lock", "expected schema_version 'boothush.board_lock.v1'");
+        return r;
+    }
+    const std::string computed_hash = compute_lock_sha256(lock_doc);
+    if (verify_hash) {
+        const std::string declared = lock_doc.at("lock_sha256").as_string();
+        if (declared.empty() || declared != computed_hash) {
+            make_error(r, "lock_hash_mismatch",
+                       "lock_sha256 does not match canonical lock contents (expected " + computed_hash + ")",
+                       {}, {"Re-run --board-resolve to regenerate canonical lock_sha256"});
+            return r;
+        }
+    }
+
+    // 1. Index all instances and check for duplicate IDs.
+    std::map<std::string, const JsonValue *> instances;
+    const auto &inst_arr = lock_doc.at("instances").as_array();
+    if (inst_arr.empty()) {
+        make_error(r, "empty_board", "board contains zero instances");
+        return r;
+    }
+    for (const auto &inst : inst_arr) {
+        const std::string id = inst.at("instance_id").as_string();
+        if (id.empty()) {
+            make_error(r, "malformed_instance", "instance missing non-empty instance_id");
+            return r;
+        }
+        if (instances.count(id)) {
+            make_error(r, "duplicate_instance_id", "duplicate hardware instance_id: " + id, {id},
+                       {"Assign a distinct stable instance_id to every installed physical part"});
+            return r;
+        }
+        instances[id] = &inst;
+    }
+
+    // 2. Boot CPU and reset/toolchain validation.
+    const std::string boot_cpu = lock_doc.at("boot_cpu").as_string();
+    if (boot_cpu.empty() || !instances.count(boot_cpu)) {
+        make_error(r, "invalid_boot_cpu", "boot_cpu '" + boot_cpu + "' is not installed on the board",
+                   {boot_cpu}, {"Select an installed programmable CPU as boot_cpu"});
+        return r;
+    }
+    const JsonValue *boot_inst = instances[boot_cpu];
+    if (!is_cpu_role(boot_inst->at("role").as_string())) {
+        make_error(r, "invalid_boot_cpu", "boot_cpu '" + boot_cpu + "' is not a programmable CPU (role=" +
+                   boot_inst->at("role").as_string() + ")",
+                   {boot_cpu}, {"Choose a programmable processor such as genesis.cpu_m68000"});
+        return r;
+    }
+    if (boot_inst->at("toolchain_contract").as_string().empty()) {
+        make_error(r, "invalid_boot_toolchain",
+                   "boot_cpu '" + boot_cpu + "' has no valid reset code/toolchain contract",
+                   {boot_cpu, "toolchain_contract"},
+                   {"Provide a verified toolchain_contract or select a supported boot CPU"});
+        return r;
+    }
+
+    // 3. Collect explicit exclusions and routes for dependency validation.
+    std::set<std::string> excluded;
+    for (const auto &ex : lock_doc.at("excluded_instances").as_array()) {
+        excluded.insert(ex.as_string());
+    }
+
+    // Check required companion dependencies.
+    std::set<std::string> active_alternate_interfaces;
+    const auto &routes = lock_doc.at("routes").as_array();
+    for (const auto &rt : routes) {
+        const std::string alt = rt.at("alternate_interface").as_string();
+        if (!alt.empty()) {
+            active_alternate_interfaces.insert(rt.at("to_id").as_string() + ":" + alt);
+        }
+    }
+
+    for (const auto &[id, inst] : instances) {
+        if (inst->at("disabled").as_bool(false)) continue;
+        for (const auto &req : inst->at("requires").as_array()) {
+            const std::string req_id = req.as_string();
+            bool satisfied = instances.count(req_id) && !instances[req_id]->at("disabled").as_bool(false);
+            if (!satisfied) {
+                // Check if an explicit alternate interface waives this companion (e.g. direct_rdp without RSP).
+                bool waived = false;
+                for (const auto &alt_rule : inst->at("alternate_interfaces").as_array()) {
+                    if (alt_rule.at("waives").as_string() == req_id) {
+                        std::string key = id + ":" + alt_rule.at("name").as_string();
+                        if (active_alternate_interfaces.count(key)) {
+                            waived = true;
+                            r.diagnostics.push_back("Alternate interface '" + alt_rule.at("name").as_string() +
+                                                    "' active on " + id + " (waives " + req_id + ")");
+                            break;
+                        }
+                    }
+                }
+                if (!waived) {
+                    std::string why = excluded.count(req_id) ? "explicitly excluded" : "not installed or disabled";
+                    make_error(r, "missing_dependency",
+                               "device '" + id + "' requires '" + req_id + "' which is " + why,
+                               {id, "requires", req_id},
+                               {"Include '" + req_id + "' in the board selection or declare an explicit supported alternate interface"});
+                    return r;
+                }
+            }
+        }
+    }
+
+    // 4. Validate routes: endpoints exist, no wiring cycle in helper/bridge chains, check direct_rdp producer.
+    std::map<std::string, std::vector<std::string>> helper_graph;
+    for (const auto &rt : routes) {
+        const std::string rid = rt.at("route_id").as_string();
+        const std::string from = rt.at("from_id").as_string();
+        const std::string to = rt.at("to_id").as_string();
+        const std::string via = rt.at("via_id").as_string();
+        if (!instances.count(from) || instances[from]->at("disabled").as_bool(false)) {
+            make_error(r, "invalid_route", "route '" + rid + "' source '" + from + "' is missing or disabled",
+                       {rid, from}, {"Restore source device or remove route"});
+            return r;
+        }
+        if (!instances.count(to) || instances[to]->at("disabled").as_bool(false)) {
+            make_error(r, "invalid_route", "route '" + rid + "' destination '" + to + "' is missing or disabled",
+                       {rid, to}, {"Restore destination device or add a valid replacement route"});
+            return r;
+        }
+        if (!via.empty() && (!instances.count(via) || instances[via]->at("disabled").as_bool(false))) {
+            make_error(r, "missing_route_controller",
+                       "route '" + rid + "' controller/bridge '" + via + "' is missing or disabled",
+                       {from, via, to}, {"Install the required memory controller or bridge helper '" + via + "'"});
+            return r;
+        }
+        // Check for explicit RSP command route when RSP is missing.
+        if (rt.at("protocol").as_string() == "rsp_display_list" && !instances.count("n64.rsp")) {
+            make_error(r, "missing_rsp_for_display_list",
+                       "route '" + rid + "' uses protocol 'rsp_display_list' but 'n64.rsp' is excluded",
+                       {from, rid, "n64.rsp", to},
+                       {"Re-enable n64.rsp or select explicit alternate_interface 'direct_rdp' with low-level RDP commands"});
+            return r;
+        }
+        if (is_helper_role(instances[from]->at("role").as_string()) &&
+            is_helper_role(instances[to]->at("role").as_string())) {
+            helper_graph[from].push_back(to);
+        }
+        if (!via.empty() && is_helper_role(instances[via]->at("role").as_string())) {
+            if (is_helper_role(instances[from]->at("role").as_string())) helper_graph[from].push_back(via);
+            if (is_helper_role(instances[to]->at("role").as_string())) helper_graph[via].push_back(to);
+        }
+    }
+
+    // Cycle detection (DFS 3-color) on helper wiring graph.
+    std::map<std::string, int> color; // 0=unvisited, 1=visiting, 2=done
+    std::vector<std::string> stack;
+    auto dfs = [&](auto &self, const std::string &u) -> bool {
+        color[u] = 1;
+        stack.push_back(u);
+        for (const auto &v : helper_graph[u]) {
+            if (color[v] == 1) {
+                std::vector<std::string> cycle;
+                auto it = std::find(stack.begin(), stack.end(), v);
+                cycle.insert(cycle.end(), it, stack.end());
+                cycle.push_back(v);
+                make_error(r, "wiring_cycle", "detected combinational/bridge wiring cycle involving '" + v + "'",
+                           cycle, {"Break the cyclic helper route into a DAG with explicit endpoints"});
+                return false;
+            }
+            if (color[v] == 0 && !self(self, v)) return false;
+        }
+        stack.pop_back();
+        color[u] = 2;
+        return true;
+    };
+    for (const auto &[u, _] : helper_graph) {
+        if (color[u] == 0 && !dfs(dfs, u)) return r;
+    }
+
+    // 5. Validate address maps per master: valid targets, cap bounds, no illegal overlaps, boot CPU reset coverage.
+    struct Range {
+        uint64_t base;
+        uint64_t end;
+        std::string target;
+        bool exec;
+        bool write;
+    };
+    std::map<std::string, std::vector<Range>> master_ranges;
+    const auto &addr_maps = lock_doc.at("address_maps").as_array();
+    for (const auto &entry : addr_maps) {
+        const std::string master = entry.at("master_id").as_string();
+        const std::string target = entry.at("target_id").as_string();
+        const std::string via = entry.at("via_id").as_string();
+        uint64_t base = entry.at("base").as_u64();
+        uint64_t size = entry.at("size").as_u64();
+        uint64_t target_offset = entry.at("target_offset").as_u64(0);
+        if (!instances.count(master) || instances[master]->at("disabled").as_bool(false)) {
+            make_error(r, "invalid_address_map", "address map references missing/disabled master '" + master + "'",
+                       {master});
+            return r;
+        }
+        if (!instances.count(target) || instances[target]->at("disabled").as_bool(false)) {
+            make_error(r, "stranded_master",
+                       "master '" + master + "' maps missing or disabled target '" + target + "'",
+                       {master, target}, {"Restore target memory/device or route master to a valid replacement bank"});
+            return r;
+        }
+        if (!via.empty() && (!instances.count(via) || instances[via]->at("disabled").as_bool(false))) {
+            make_error(r, "missing_route_controller",
+                       "master '" + master + "' window to '" + target + "' requires missing controller '" + via + "'",
+                       {master, via, target}, {"Add controller '" + via + "' to the board helpers"});
+            return r;
+        }
+        if (size == 0) {
+            make_error(r, "invalid_address_map", "zero-size address window on master '" + master + "'", {master, target});
+            return r;
+        }
+        const JsonValue *tinst = instances[target];
+        if (is_memory_role(tinst->at("role").as_string())) {
+            uint64_t usable = tinst->at("usable_bytes").as_u64(tinst->at("capacity_bytes").as_u64(0));
+            uint64_t bank_count = entry.at("bank_count").as_u64(0);
+            uint64_t bank_size = entry.at("bank_size").as_u64(0);
+            uint64_t alias_mask = entry.at("alias_mask").as_u64(0);
+            if (bank_count > 0 && bank_size > 0) {
+                if (target_offset + bank_count * bank_size > usable) {
+                    make_error(r, "memory_cap_exceeded",
+                               "banked window on '" + master + "' exceeds usable bytes (" +
+                                   std::to_string(usable) + ") of '" + target + "'",
+                               {master, target}, {"Reduce bank_count or increase usable_bytes within physical capacity"});
+                    return r;
+                }
+            } else {
+                uint64_t effective_span = (alias_mask > 0 && alias_mask + 1 < size) ? (alias_mask + 1) : size;
+                if (target_offset + effective_span > usable) {
+                    make_error(r, "memory_cap_exceeded",
+                               "window [" + std::to_string(base) + ",+" + std::to_string(size) + ") on '" +
+                                   master + "' exceeds usable bytes (" + std::to_string(usable) + ") of '" + target + "'",
+                               {master, target}, {"Adjust window size/offset or select a larger memory bank"});
+                    return r;
+                }
+            }
+        }
+        Range cur{base, base + size, target, entry.at("exec").as_bool(false), entry.at("write").as_bool(false)};
+        for (const auto &prev : master_ranges[master]) {
+            if (cur.base < prev.end && prev.base < cur.end) {
+                make_error(r, "address_overlap",
+                           "address overlap on master '" + master + "' between '" + prev.target + "' and '" +
+                               cur.target + "'",
+                           {master, prev.target, cur.target},
+                           {"Assign non-overlapping address ranges per master"});
+                return r;
+            }
+        }
+        master_ranges[master].push_back(cur);
+    }
+
+    // Check that every active master that declares requires_work_ram has at least one writable memory window.
+    for (const auto &[id, inst] : instances) {
+        if (inst->at("disabled").as_bool(false)) continue;
+        if (inst->at("requires_writable_ram").as_bool(false)) {
+            bool has_ram = false;
+            for (const auto &rng : master_ranges[id]) {
+                if (rng.write && is_memory_role(instances[rng.target]->at("role").as_string())) {
+                    has_ram = true;
+                    break;
+                }
+            }
+            if (!has_ram) {
+                make_error(r, "stranded_master",
+                           "master '" + id + "' has no writable memory route (stock RAM disabled without valid transplant)",
+                           {id}, {"Route '" + id + "' to a valid writable RAM bank"});
+                return r;
+            }
+        }
+    }
+
+    // Check boot CPU has executable boot region covering its reset vector address.
+    uint64_t reset_vec = boot_inst->at("reset_vector_address").as_u64(0);
+    bool boot_covered = false;
+    for (const auto &rng : master_ranges[boot_cpu]) {
+        if (rng.exec && reset_vec >= rng.base && reset_vec < rng.end) {
+            boot_covered = true;
+            break;
+        }
+    }
+    if (!boot_covered) {
+        make_error(r, "unmapped_boot_vector",
+                   "boot_cpu '" + boot_cpu + "' reset vector address " + std::to_string(reset_vec) +
+                       " is not mapped to an executable region",
+                   {boot_cpu}, {"Map an executable boot ROM covering the boot CPU reset vector"});
+        return r;
+    }
+
+    // 6. Display buffer fit validation (e.g. N64 + 32X 128 KiB framebuffer check).
+    for (const auto &dm : lock_doc.at("display_modes").as_array()) {
+        const std::string dev = dm.at("device_id").as_string();
+        const std::string mem = dm.at("memory_id").as_string();
+        const std::string mode_name = dm.at("mode_name").as_string();
+        const std::string tia_mode = dm.at("tia_mode").as_string();
+        if (tia_mode == "cosmetic_filter") {
+            make_error(r, "cosmetic_filter_not_hardware",
+                       "display mode '" + mode_name + "' on '" + dev +
+                           "' is a cosmetic filter, not real timed TIA hardware output",
+                       {dev, mode_name},
+                       {"Use timed_tia_writes with guest-controlled scanline sync for hardware TIA credit"});
+            return r;
+        }
+        if (!mem.empty()) {
+            if (!instances.count(mem) || instances[mem]->at("disabled").as_bool(false)) {
+                make_error(r, "missing_display_memory",
+                           "display mode '" + mode_name + "' references missing memory '" + mem + "'",
+                           {dev, mem});
+                return r;
+            }
+            uint64_t w = dm.at("width").as_u64(0);
+            uint64_t h = dm.at("height").as_u64(0);
+            uint64_t bpp = dm.at("bpp").as_u64(0);
+            uint64_t overhead = dm.at("overhead_bytes").as_u64(0);
+            uint64_t needed = (w * h * bpp + 7) / 8 + overhead;
+            uint64_t usable = instances[mem]->at("usable_bytes").as_u64(
+                instances[mem]->at("capacity_bytes").as_u64(0));
+            if (needed > usable) {
+                make_error(r, "framebuffer_exceeds_bank",
+                           "display mode '" + mode_name + "' requires " + std::to_string(needed) +
+                               " bytes (" + std::to_string(w) + "x" + std::to_string(h) + "x" +
+                               std::to_string(bpp) + "bpp + " + std::to_string(overhead) +
+                               "B overhead), exceeding bank '" + mem + "' usable capacity (" +
+                               std::to_string(usable) + " bytes)",
+                           {dev, mem},
+                           {"Choose a feasible packed format (e.g. 320x224x8bpp + 512B line table = 72192B <= 131072B) or select a larger VRAM bank"});
+                return r;
+            }
+        }
+    }
+
+    // 7. Compute resolved-vs-supported summary counts.
+    int total_instances = 0, total_chips = 0, total_cpus = 0, total_audio = 0, total_memory = 0,
+        total_display = 0, total_helpers = 0;
+    int impl_instances = 0, impl_cpus = 0, impl_audio = 0, impl_memory = 0, impl_display = 0, impl_helpers = 0;
+    int unresolved_physical_memory = 0;
+    JsonValue::Array unsupported_ids;
+    JsonValue::Array supported_ids;
+
+    for (const auto &[id, inst] : instances) {
+        if (inst->at("disabled").as_bool(false)) continue;
+        ++total_instances;
+        const std::string role = inst->at("role").as_string();
+        const std::string bk = inst->at("backend_kind").as_string();
+        const bool is_sub = inst->at("is_subfunction").as_bool(false);
+        const bool impl = backend_is_implemented(bk);
+        if (!is_sub && !is_helper_role(role) && !is_memory_role(role)) ++total_chips;
+        if (is_cpu_role(role)) {
+            ++total_cpus;
+            if (impl) ++impl_cpus;
+        }
+        if (is_audio_role(role)) {
+            ++total_audio;
+            if (impl) ++impl_audio;
+        }
+        if (is_memory_role(role)) {
+            ++total_memory;
+            if (impl) ++impl_memory;
+            if (!inst->at("physical_layout_resolved").as_bool(true)) ++unresolved_physical_memory;
+        }
+        if (is_display_role(role)) {
+            ++total_display;
+            if (impl) ++impl_display;
+        }
+        if (is_helper_role(role)) {
+            ++total_helpers;
+            if (impl) ++impl_helpers;
+        }
+        if (impl) {
+            ++impl_instances;
+            supported_ids.emplace_back(id);
+        } else {
+            unsupported_ids.emplace_back(id);
+        }
+    }
+
+    JsonValue summary;
+    summary["board_id"] = lock_doc.at("board_id");
+    summary["lock_sha256"] = computed_hash;
+    summary["boot_cpu"] = boot_cpu;
+    summary["valid"] = true;
+    summary["counts"]["total_instances"] = total_instances;
+    summary["counts"]["implemented_instances"] = impl_instances;
+    summary["counts"]["unimplemented_instances"] = total_instances - impl_instances;
+    summary["counts"]["physical_ic_packages"] = total_chips;
+    summary["counts"]["programmable_processors"] = total_cpus;
+    summary["counts"]["implemented_processors"] = impl_cpus;
+    summary["counts"]["audio_blocks"] = total_audio;
+    summary["counts"]["implemented_audio_blocks"] = impl_audio;
+    summary["counts"]["memory_devices"] = total_memory;
+    summary["counts"]["implemented_memory_devices"] = impl_memory;
+    summary["counts"]["unresolved_physical_memory_layouts"] = unresolved_physical_memory;
+    summary["counts"]["display_functions"] = total_display;
+    summary["counts"]["implemented_display_functions"] = impl_display;
+    summary["counts"]["support_helpers"] = total_helpers;
+    summary["counts"]["implemented_helpers"] = impl_helpers;
+    summary["supported_instance_ids"] = std::move(supported_ids);
+    summary["unsupported_instance_ids"] = std::move(unsupported_ids);
+    summary["full_board_runnable"] = (total_instances == impl_instances);
+    summary["prefix_runnable"] = backend_is_implemented(boot_inst->at("backend_kind").as_string());
+
+    r.ok = true;
+    r.lock_sha256 = computed_hash;
+    r.lock_doc = lock_doc;
+    r.lock_doc["lock_sha256"] = computed_hash;
+    r.validation_summary = std::move(summary);
+    return r;
+}
+
+ResolveReport resolve_board_from_file(const std::string &selection_path) {
+    ResolveReport r;
+    std::string sel_text, err;
+    if (!read_text_file(selection_path, sel_text, err)) {
+        make_error(r, "io_error", err);
+        return r;
+    }
+    JsonValue sel;
+    if (!parse_json(sel_text, sel, err)) {
+        make_error(r, "malformed_selection", err);
+        return r;
+    }
+    if (sel.at("schema_version").as_string() != "boothush.selection.v1") {
+        make_error(r, "malformed_selection", "expected schema_version 'boothush.selection.v1'");
+        return r;
+    }
+
+    fs::path sel_p(selection_path);
+    fs::path cat_p = sel_p.parent_path() / sel.at("catalog_path").as_string();
+    std::string cat_text;
+    if (!read_text_file(cat_p.string(), cat_text, err)) {
+        make_error(r, "missing_catalog", err);
+        return r;
+    }
+    JsonValue cat;
+    if (!parse_json(cat_text, cat, err)) {
+        make_error(r, "malformed_catalog", err);
+        return r;
+    }
+
+    // Build donor lookup from catalog.
+    std::map<std::string, const JsonValue *> donors;
+    for (const auto &d : cat.at("donors").as_array()) {
+        donors[d.at("donor_id").as_string()] = &d;
+    }
+
+    std::vector<std::string> included_donors;
+    bool include_all = false;
+    for (const auto &d : sel.at("include_donors").as_array()) {
+        if (d.as_string() == "*") include_all = true;
+        else included_donors.push_back(d.as_string());
+    }
+    if (include_all) {
+        included_donors.clear();
+        for (const auto &[did, _] : donors) included_donors.push_back(did);
+    } else {
+        std::sort(included_donors.begin(), included_donors.end());
+    }
+
+    std::set<std::string> excluded;
+    for (const auto &ex : sel.at("exclude_instances").as_array()) {
+        excluded.insert(ex.as_string());
+    }
+
+    // Memory overrides map.
+    std::map<std::string, const JsonValue *> mem_overrides;
+    for (const auto &mo : sel.at("memory_overrides").as_array()) {
+        mem_overrides[mo.at("instance_id").as_string()] = &mo;
+    }
+
+    JsonValue lock;
+    lock["schema_version"] = "boothush.board_lock.v1";
+    lock["board_id"] = sel.at("board_id");
+    lock["description"] = sel.at("description");
+    lock["catalog_schema_version"] = cat.at("schema_version");
+    lock["catalog_sha256"] = Sha256::hex(json_canonical(cat));
+    lock["selection_policy"] = cat.at("selection_policy");
+    lock["boot_cpu"] = sel.at("boot_cpu");
+    if (sel.has("primary_cpu")) lock["primary_cpu"] = sel.at("primary_cpu");
+    lock["timing_model"] = sel.has("timing_model") ? sel.at("timing_model") : JsonValue("rational_exact_u128");
+    lock["guest_abi"] = sel.has("guest_abi") ? sel.at("guest_abi") : JsonValue(JsonValue::Object{});
+    lock["output_contracts"] = sel.has("output_contracts") ? sel.at("output_contracts") : JsonValue(JsonValue::Object{});
+    lock["excluded_instances"] = sel.has("exclude_instances") ? sel.at("exclude_instances") : JsonValue(JsonValue::Array{});
+    lock["address_maps"] = sel.has("address_maps") ? sel.at("address_maps") : JsonValue(JsonValue::Array{});
+    lock["routes"] = sel.has("routes") ? sel.at("routes") : JsonValue(JsonValue::Array{});
+    lock["display_modes"] = sel.has("display_modes") ? sel.at("display_modes") : JsonValue(JsonValue::Array{});
+
+    JsonValue::Array donor_manifests;
+    JsonValue::Array resolved_instances;
+    for (const auto &did : included_donors) {
+        auto it = donors.find(did);
+        if (it == donors.end()) {
+            make_error(r, "unknown_donor", "selection references unknown donor_id '" + did + "'", {did});
+            return r;
+        }
+        const JsonValue *d = it->second;
+        JsonValue dm;
+        dm["donor_id"] = d->at("donor_id");
+        dm["name"] = d->at("name");
+        dm["category"] = d->at("category");
+        dm["reference_revision"] = d->at("reference_revision");
+        dm["region"] = d->at("region");
+        donor_manifests.push_back(std::move(dm));
+
+        for (const auto &inst : d->at("instances").as_array()) {
+            const std::string iid = inst.at("instance_id").as_string();
+            if (excluded.count(iid)) continue;
+            JsonValue copy = inst;
+            copy["donor_id"] = did;
+            copy["donor_revision"] = d->at("reference_revision");
+            if (copy.has("capacity_bytes") && !copy.has("usable_bytes")) {
+                copy["usable_bytes"] = copy["capacity_bytes"];
+            }
+            if (mem_overrides.count(iid)) {
+                const JsonValue *ov = mem_overrides[iid];
+                const std::string mode = ov->at("mode").as_string();
+                copy["memory_mode"] = mode;
+                if (ov->has("notes")) copy["memory_override_notes"] = ov->at("notes");
+                if (mode == "disabled") {
+                    copy["disabled"] = true;
+                    copy["usable_bytes"] = static_cast<int64_t>(0);
+                } else if (mode == "cap") {
+                    uint64_t cap = ov->at("usable_bytes").as_u64();
+                    uint64_t cap_max = copy.at("capacity_bytes").as_u64();
+                    if (cap > cap_max) {
+                        make_error(r, "invalid_memory_cap",
+                                   "cap (" + std::to_string(cap) + ") exceeds installed capacity (" +
+                                       std::to_string(cap_max) + ") on '" + iid + "'",
+                                   {iid});
+                        return r;
+                    }
+                    copy["usable_bytes"] = static_cast<int64_t>(cap);
+                } else if (mode == "expansion" || mode == "transplant") {
+                    uint64_t bytes = ov->at("usable_bytes").as_u64();
+                    copy["capacity_bytes"] = static_cast<int64_t>(bytes);
+                    copy["usable_bytes"] = static_cast<int64_t>(bytes);
+                    if (ov->has("source_donor")) copy["transplanted_from"] = ov->at("source_donor");
+                }
+            } else if (is_memory_role(copy.at("role").as_string())) {
+                copy["memory_mode"] = "stock";
+            }
+            resolved_instances.push_back(std::move(copy));
+        }
+    }
+
+    // Add explicit custom board instances & helpers from selection.
+    for (const auto &extra : sel.at("extra_instances").as_array()) {
+        resolved_instances.push_back(extra);
+    }
+    for (const auto &h : sel.at("helpers").as_array()) {
+        resolved_instances.push_back(h);
+    }
+
+    // Deterministic sort by instance_id!
+    std::sort(resolved_instances.begin(), resolved_instances.end(),
+              [](const JsonValue &a, const JsonValue &b) {
+                  return a.at("instance_id").as_string() < b.at("instance_id").as_string();
+              });
+
+    lock["donors"] = std::move(donor_manifests);
+    lock["instances"] = std::move(resolved_instances);
+
+    return validate_board_lock(lock, false);
+}
+
+ResolveReport validate_board_lock_file(const std::string &lock_path) {
+    ResolveReport r;
+    std::string text, err;
+    if (!read_text_file(lock_path, text, err)) {
+        make_error(r, "io_error", err);
+        return r;
+    }
+    JsonValue doc;
+    if (!parse_json(text, doc, err)) {
+        make_error(r, "malformed_lock", err);
+        return r;
+    }
+    return validate_board_lock(doc, true);
+}
+
+} // namespace boothush::board

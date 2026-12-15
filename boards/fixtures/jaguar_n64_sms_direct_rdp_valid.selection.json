@@ -1,0 +1,71 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "jaguar.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 2097152,
+      "exec": true,
+      "master_id": "jaguar.cpu_m68000",
+      "read": true,
+      "size": 2097152,
+      "target_id": "jaguar.dram_2m",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-jaguar-n64-sms-direct-rdp-valid",
+  "boot_cpu": "jaguar.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "Jaguar processors + N64 RDP/VI + SMS audio using explicit direct_rdp low-level alternate interface.",
+  "exclude_instances": [
+    "n64.cpu_vr4300",
+    "n64.rsp",
+    "n64.rsp_imem_4k",
+    "n64.rsp_dmem_4k",
+    "n64.ai",
+    "sms.cpu_z80a",
+    "sms.ram_8k",
+    "genesis.cpu_m68000",
+    "genesis.cpu_z80a",
+    "genesis.vdp_315_5313",
+    "genesis.psg_sn76489",
+    "genesis.fm_ym2612",
+    "genesis.work_ram_64k",
+    "genesis.vram_64k",
+    "genesis.cram_128b",
+    "genesis.z80_sram_8k"
+  ],
+  "include_donors": [
+    "jaguar",
+    "n64",
+    "sms",
+    "genesis"
+  ],
+  "routes": [
+    {
+      "alternate_interface": "direct_rdp",
+      "from_id": "jaguar.tom_gpu",
+      "kind": "command_fifo",
+      "protocol": "low_level_rdp",
+      "route_id": "r.jag_to_rdp_direct",
+      "to_id": "n64.rdp"
+    }
+  ],
+  "schema_version": "boothush.selection.v1"
+}

@@ -1,0 +1,45 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 65536,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-invalid-address-overlap",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "Invalid board containing overlapping 68000 address windows.",
+  "exclude_instances": [
+    "genesis.cpu_z80a",
+    "genesis.z80_sram_8k"
+  ],
+  "include_donors": [
+    "genesis"
+  ],
+  "routes": [],
+  "schema_version": "boothush.selection.v1"
+}

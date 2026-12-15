@@ -1,0 +1,13 @@
+{
+  "address_maps": [],
+  "board_id": "fixture-invalid-boot-cpu",
+  "boot_cpu": "3do.cpu_arm60",
+  "catalog_path": "../catalog.json",
+  "description": "Invalid boot CPU selection with no verified reset toolchain contract.",
+  "exclude_instances": [],
+  "include_donors": [
+    "3do"
+  ],
+  "routes": [],
+  "schema_version": "boothush.selection.v1"
+}

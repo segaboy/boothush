@@ -1,0 +1,83 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 2097152,
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 262144,
+      "target_id": "sega32x.sdram_256k",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-n64-32x-flat-invalid",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "N64 RCP logic paired with Sega 32X memory attempting illegal flat 320x240x2B (153,600 B) in one 128 KiB display store.",
+  "display_modes": [
+    {
+      "bpp": 16,
+      "device_id": "n64.vi",
+      "height": 240,
+      "memory_id": "sega32x.fb_dram_0_128k",
+      "mode_name": "flat_320x240_rgba5551",
+      "overhead_bytes": 0,
+      "width": 320
+    }
+  ],
+  "exclude_instances": [
+    "n64.cpu_vr4300",
+    "n64.rdram_4m",
+    "genesis.cpu_z80a",
+    "genesis.vdp_315_5313",
+    "genesis.psg_sn76489",
+    "genesis.fm_ym2612",
+    "genesis.vram_64k",
+    "genesis.cram_128b",
+    "genesis.z80_sram_8k",
+    "sega32x.cpu_sh2_master",
+    "sega32x.cpu_sh2_slave",
+    "sega32x.vdp_315_5781",
+    "sega32x.pwm_audio"
+  ],
+  "include_donors": [
+    "n64",
+    "sega32x",
+    "genesis"
+  ],
+  "routes": [],
+  "schema_version": "boothush.selection.v1"
+}

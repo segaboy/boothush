@@ -12,7 +12,7 @@ X64_ARCHIVE_SHA = '1720431862157caa3a44c2cbd47fb4c6f64b75d5b3b22ccf70d0dd9b1b322
 OBJECTS = tuple('CMakeFiles/boothush.dir/src/'+name+'.obj' for name in
                 ('main.c','pc286.cpp','video_capture.c','media_convert.c'))
 LIBRARIES = ('libboothush_mac.a','libi286.a','libboothush_nes_core.a',
-             'libmoira.a','libboothush_devices.a')
+             'libboothush_board.a','libmoira.a','libboothush_devices.a')
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -45,7 +45,7 @@ def main():
                    '-DCMAKE_MAKE_PROGRAM='+str(ninja),'-DCMAKE_C_COMPILER='+str(cc),
                    '-DCMAKE_CXX_COMPILER='+str(cxx),'-DCMAKE_BUILD_TYPE=Release',
                    '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON','-DBUILD_TESTING=OFF']
-        targets=[cmake,'--build',build,'--target','boothush_mac','i286','boothush_nes_core']
+        targets=[cmake,'--build',build,'--target','boothush_mac','i286','boothush_nes_core','boothush_board']
         objects=[ninja,'-C',build,*OBJECTS]
         executable=build/'boothush-active.exe'
         link=[cxx,'-O3','-DNDEBUG','-municode','-static','-Wl,--no-insert-timestamp',

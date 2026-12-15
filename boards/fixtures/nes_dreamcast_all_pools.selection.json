@@ -1,0 +1,209 @@
+{
+  "address_maps": [
+    {
+      "alias_mask": 2047,
+      "allowed_widths": [
+        1
+      ],
+      "base": 0,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 8192,
+      "target_id": "nes.ram_2k",
+      "target_offset": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 20480,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 2,
+      "target_id": "fixture.dc_main_ctrl",
+      "target_offset": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 20496,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 2,
+      "target_id": "fixture.dc_vram_ctrl",
+      "target_offset": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 20512,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 2,
+      "target_id": "fixture.dc_aram_ctrl",
+      "target_offset": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "bank_count": 8192,
+      "bank_register": 20480,
+      "bank_size": 2048,
+      "base": 24576,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 2048,
+      "target_id": "dreamcast.main_ram_16m",
+      "target_offset": 0,
+      "via_id": "fixture.dc_main_ctrl",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "bank_count": 4096,
+      "bank_register": 20496,
+      "bank_size": 2048,
+      "base": 26624,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 2048,
+      "target_id": "dreamcast.vram_8m",
+      "target_offset": 0,
+      "via_id": "fixture.dc_vram_ctrl",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "bank_count": 1024,
+      "bank_register": 20512,
+      "bank_size": 2048,
+      "base": 28672,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 2048,
+      "target_id": "dreamcast.audio_ram_2m",
+      "target_offset": 0,
+      "via_id": "fixture.dc_aram_ctrl",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 32768,
+      "exec": true,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 32768,
+      "target_id": "nes.boot_rom_32k",
+      "target_offset": 0,
+      "write": false
+    }
+  ],
+  "board_id": "fixture-nes-dreamcast-all-pools",
+  "boot_cpu": "nes.cpu_2a03",
+  "catalog_path": "../catalog.json",
+  "description": "NES 2A03 with distinct Dreamcast 16 MiB main, 8 MiB graphics, and 2 MiB audio pools.",
+  "exclude_instances": [
+    "dreamcast.cpu_sh4",
+    "dreamcast.pvr2_clx2",
+    "dreamcast.aica_arm7",
+    "dreamcast.aica_dsp"
+  ],
+  "helpers": [
+    {
+      "backend_kind": "helper_bank_selector",
+      "bus_width_bits": 8,
+      "clock_hz": 1789773,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "",
+      "instance_id": "fixture.dc_main_ctrl",
+      "is_subfunction": false,
+      "model": "Main Pool Bank Controller",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "helper",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_bank_selector",
+      "bus_width_bits": 8,
+      "clock_hz": 1789773,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "",
+      "instance_id": "fixture.dc_vram_ctrl",
+      "is_subfunction": false,
+      "model": "Graphics Pool Bank Controller",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "helper",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_bank_selector",
+      "bus_width_bits": 8,
+      "clock_hz": 1789773,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "",
+      "instance_id": "fixture.dc_aram_ctrl",
+      "is_subfunction": false,
+      "model": "Audio Pool Bank Controller",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "helper",
+      "timing_model": "bus_clocked"
+    }
+  ],
+  "include_donors": [
+    "nes",
+    "dreamcast"
+  ],
+  "routes": [
+    {
+      "from_id": "nes.cpu_2a03",
+      "kind": "banked_ram",
+      "route_id": "r.pool_main",
+      "to_id": "dreamcast.main_ram_16m",
+      "via_id": "fixture.dc_main_ctrl"
+    },
+    {
+      "from_id": "nes.cpu_2a03",
+      "kind": "banked_ram",
+      "route_id": "r.pool_vram",
+      "to_id": "dreamcast.vram_8m",
+      "via_id": "fixture.dc_vram_ctrl"
+    },
+    {
+      "from_id": "nes.cpu_2a03",
+      "kind": "banked_ram",
+      "route_id": "r.pool_aram",
+      "to_id": "dreamcast.audio_ram_2m",
+      "via_id": "fixture.dc_aram_ctrl"
+    }
+  ],
+  "schema_version": "boothush.selection.v1"
+}

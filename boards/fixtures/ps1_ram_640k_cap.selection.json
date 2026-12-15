@@ -1,0 +1,72 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "ps1.cpu_r3000a",
+      "read": true,
+      "size": 655360,
+      "target_id": "ps1.main_ram_2m",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-ps1-ram-640k-cap",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "PlayStation main RAM capped at 640 KiB (655,360 bytes).",
+  "exclude_instances": [
+    "genesis.cpu_z80a",
+    "genesis.vdp_315_5313",
+    "genesis.psg_sn76489",
+    "genesis.fm_ym2612",
+    "genesis.vram_64k",
+    "genesis.cram_128b",
+    "genesis.z80_sram_8k"
+  ],
+  "include_donors": [
+    "ps1",
+    "genesis"
+  ],
+  "memory_overrides": [
+    {
+      "instance_id": "ps1.main_ram_2m",
+      "mode": "cap",
+      "usable_bytes": 655360
+    }
+  ],
+  "routes": [],
+  "schema_version": "boothush.selection.v1"
+}

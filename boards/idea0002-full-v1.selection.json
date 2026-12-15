@@ -1,0 +1,539 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "Read-only boot ROM + reset vectors",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "target_offset": 0,
+      "via_id": "board.addr_decoder_m68k",
+      "wait_states": 0,
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "64 KiB Genesis main work RAM (no duplicate store)",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "target_offset": 0,
+      "via_id": "board.addr_decoder_m68k",
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "bank_count": 256,
+      "bank_register": 4194320,
+      "bank_size": 65536,
+      "base": 2097152,
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "64 KiB banked transfer window into Dreamcast 16 MiB main SDRAM",
+      "read": true,
+      "size": 65536,
+      "target_id": "dreamcast.main_ram_16m",
+      "target_offset": 0,
+      "via_id": "board.bank_sel_m68k_xfer",
+      "wait_states": 2,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 3145728,
+      "byte_lane": "odd",
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "Odd byte lanes 0x300001/3/5/7 -> SNES SPC700 CPUIO0..3",
+      "read": true,
+      "size": 8,
+      "target_id": "snes.cpu_spc700",
+      "target_offset": 0,
+      "via_id": "board.bridge_m68k_to_spc700",
+      "wait_states": 4,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 4194304,
+      "byte_lane": "odd",
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "Receive-data (0x400001), status (0x400003), ack (0x400005) from Atari 2600 6507",
+      "read": true,
+      "size": 6,
+      "target_id": "board.bridge_2600_to_m68k",
+      "target_offset": 0,
+      "via_id": "board.addr_decoder_m68k",
+      "wait_states": 2,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1,
+        2
+      ],
+      "base": 4194320,
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "Transfer bank selector register (0..255)",
+      "read": true,
+      "size": 2,
+      "target_id": "board.bank_sel_m68k_xfer",
+      "target_offset": 0,
+      "via_id": "board.addr_decoder_m68k",
+      "wait_states": 1,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        2,
+        4
+      ],
+      "base": 12582912,
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "notes": "Genesis 315-5313 VDP data (0xC00000) & control (0xC00004) ports",
+      "read": true,
+      "size": 16,
+      "target_id": "genesis.vdp_315_5313",
+      "target_offset": 0,
+      "via_id": "board.addr_decoder_m68k",
+      "wait_states": 1,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 0,
+      "exec": false,
+      "master_id": "atari2600.cpu_6507",
+      "notes": "TIA registers (video + AUDC/AUDF/AUDV audio)",
+      "read": true,
+      "size": 128,
+      "target_id": "atari2600.tia_co10444",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 128,
+      "exec": false,
+      "master_id": "atari2600.cpu_6507",
+      "notes": "128 B RIOT local zero-page/stack RAM",
+      "read": true,
+      "size": 128,
+      "target_id": "atari2600.riot_ram_128b",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "alias_mask": 127,
+      "allowed_widths": [
+        1
+      ],
+      "base": 384,
+      "exec": false,
+      "master_id": "atari2600.cpu_6507",
+      "notes": "128 B RIOT stack mirror ($0180-$01FF)",
+      "read": true,
+      "size": 128,
+      "target_id": "atari2600.riot_ram_128b",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 640,
+      "exec": false,
+      "master_id": "atari2600.cpu_6507",
+      "notes": "RIOT I/O (SWCHA=$0280) and timers",
+      "read": true,
+      "size": 32,
+      "target_id": "atari2600.riot_6532",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 3968,
+      "exec": false,
+      "master_id": "atari2600.cpu_6507",
+      "notes": "Decoded cartridge-side output latch ($0F80 data write, $0F81 status read, $0F82 seq)",
+      "read": true,
+      "size": 4,
+      "target_id": "board.bridge_2600_to_m68k",
+      "target_offset": 0,
+      "wait_states": 1,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 4096,
+      "exec": true,
+      "master_id": "atari2600.cpu_6507",
+      "notes": "4 KiB 6507 cartridge ROM ($1000-$1FFF, reset vector $1FFC)",
+      "read": true,
+      "size": 4096,
+      "target_id": "atari2600.boot_rom_4k",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "snes.cpu_spc700",
+      "notes": "64 KiB SPC700 ARAM ($00F0-$00FF overlaid by internal S-SMP/CPUIO/DSP regs)",
+      "read": true,
+      "size": 65536,
+      "target_id": "snes.aram_64k",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "alias_mask": 2047,
+      "allowed_widths": [
+        1
+      ],
+      "base": 0,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "notes": "2 KiB stock NES RAM mirrored to $1FFF",
+      "read": true,
+      "size": 8192,
+      "target_id": "nes.ram_2k",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 32768,
+      "exec": true,
+      "master_id": "nes.cpu_2a03",
+      "notes": "32 KiB NES PRG ROM",
+      "read": true,
+      "size": 32768,
+      "target_id": "nes.boot_rom_32k",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "ps1.cpu_r3000a",
+      "read": true,
+      "size": 2097152,
+      "target_id": "ps1.main_ram_2m",
+      "target_offset": 0,
+      "wait_states": 0,
+      "write": true
+    }
+  ],
+  "board_id": "idea0002-full-v1",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "catalog.json",
+  "description": "IDEA-0002 flagship all-enabled custom console combining all 26 mainstream home consoles and LCD handhelds from Atari 2600 through Dreamcast.",
+  "display_modes": [
+    {
+      "bpp": 4,
+      "device_id": "genesis.vdp_315_5313",
+      "height": 224,
+      "memory_id": "genesis.vram_64k",
+      "mode_name": "H40_320x224_4bpp_tiles",
+      "overhead_bytes": 4096,
+      "width": 320
+    },
+    {
+      "bpp": 8,
+      "device_id": "atari2600.tia_co10444",
+      "height": 16,
+      "memory_id": "",
+      "mode_name": "TIA_timed_16line_hud_gauge",
+      "overhead_bytes": 0,
+      "tia_mode": "timed_tia_writes",
+      "width": 160
+    }
+  ],
+  "exclude_instances": [],
+  "guest_abi": {
+    "a2600_latch_data_addr": 3968,
+    "a2600_latch_status_addr": 3969,
+    "a2600_riot_ram_base": 128,
+    "a2600_riot_swcha_addr": 640,
+    "a2600_rom_base": 4096,
+    "m68k_boot_rom_base": 0,
+    "m68k_boot_rom_size": 131072,
+    "m68k_input_ack_addr": 4194309,
+    "m68k_input_data_addr": 4194305,
+    "m68k_input_status_addr": 4194307,
+    "m68k_spc_port_addrs": [
+      3145729,
+      3145731,
+      3145733,
+      3145735
+    ],
+    "m68k_vdp_ctrl_addr": 12582916,
+    "m68k_vdp_data_addr": 12582912,
+    "m68k_work_ram_base": 1048576,
+    "m68k_work_ram_size": 65536,
+    "m68k_xfer_bank_reg": 4194320,
+    "m68k_xfer_window_base": 2097152,
+    "m68k_xfer_window_size": 65536,
+    "spc700_aram_size": 65536,
+    "spc700_driver_entry": 512,
+    "version": 1
+  },
+  "helpers": [
+    {
+      "backend_kind": "helper_decoder",
+      "bus_width_bits": 16,
+      "clock_hz": 7670454,
+      "endianness": "big",
+      "fidelity_notes": "",
+      "hardware_reference": "Decodes 68000 boot ROM, 64 KiB work RAM, banked transfer window, VDP, SPC700 byte-lane bridge, and 6507 input latch",
+      "instance_id": "board.addr_decoder_m68k",
+      "is_subfunction": false,
+      "model": "68000 Main Address Decoder",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "decoder",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_latch",
+      "bus_width_bits": 8,
+      "clock_hz": 7670454,
+      "endianness": "big",
+      "fidelity_notes": "",
+      "hardware_reference": "Cartridge-side 1-byte latch + ready/ack/seq flags crossing 1.19 MHz 6507 to 7.67 MHz 68000 (0x400001 data, 0x400003 status, 0x400005 ack; 2 wait states)",
+      "instance_id": "board.bridge_2600_to_m68k",
+      "is_subfunction": false,
+      "model": "6507->68000 Clock-Domain Handshake Latch",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "bridge",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_bridge",
+      "bus_width_bits": 8,
+      "clock_hz": 7670454,
+      "endianness": "big",
+      "fidelity_notes": "",
+      "hardware_reference": "Maps 68000 odd byte lanes 0x300001/3/5/7 to SNES SPC700 CPUIO0..3 (rejects even/word/long accesses; 4 wait states)",
+      "instance_id": "board.bridge_m68k_to_spc700",
+      "is_subfunction": false,
+      "model": "68000->SPC700 Odd-Byte-Lane Bridge",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "bridge",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_bank_selector",
+      "bus_width_bits": 16,
+      "clock_hz": 7670454,
+      "endianness": "big",
+      "fidelity_notes": "",
+      "hardware_reference": "Selects 64 KiB page of dreamcast.main_ram_16m into 68000 window 0x200000-0x20FFFF via register 0x400010",
+      "instance_id": "board.bank_sel_m68k_xfer",
+      "is_subfunction": false,
+      "model": "68000 Transfer Bank Selector",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "helper",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_compositor",
+      "bus_width_bits": 24,
+      "clock_hz": 13423294,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "Composites Genesis 315-5313 320x224 main view with timed Atari 2600 TIA 16-scanline HUD gauge into 320x240 RGB24 PPM",
+      "instance_id": "board.display_compositor",
+      "is_subfunction": false,
+      "model": "Board Display Compositor",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "display_compositor",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_mixer",
+      "bus_width_bits": 16,
+      "clock_hz": 44100,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "44.1 kHz 16-bit deterministic integer mixer combining per-chip lossless stems (TIA audio + S-DSP + future sound chips)",
+      "instance_id": "board.audio_mixer",
+      "is_subfunction": false,
+      "model": "Board Deterministic Audio Mixer",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "audio_mixer",
+      "timing_model": "bus_clocked"
+    }
+  ],
+  "include_donors": [
+    "*"
+  ],
+  "memory_overrides": [],
+  "output_contracts": {
+    "audio": {
+      "bits": 16,
+      "channels": 1,
+      "format": "WAV_PCM16",
+      "sample_rate_hz": 44100
+    },
+    "compositor": {
+      "format": "PPM_P6_RGB24",
+      "height": 240,
+      "tia_hud_rows": [
+        224,
+        240
+      ],
+      "vdp_rows": [
+        0,
+        224
+      ],
+      "width": 320
+    }
+  },
+  "primary_cpu": "dreamcast.cpu_sh4",
+  "routes": [
+    {
+      "from_id": "atari2600.cpu_6507",
+      "kind": "handshake_latch",
+      "protocol": "seq_ready_ack_1byte",
+      "route_id": "route.2600_input_to_m68k",
+      "to_id": "genesis.cpu_m68000",
+      "via_id": "board.bridge_2600_to_m68k",
+      "wait_states": 2,
+      "width_bits": 8
+    },
+    {
+      "from_id": "genesis.cpu_m68000",
+      "kind": "byte_lane_mailbox",
+      "protocol": "spc700_cpuio_4port",
+      "route_id": "route.m68k_to_spc700",
+      "to_id": "snes.cpu_spc700",
+      "via_id": "board.bridge_m68k_to_spc700",
+      "wait_states": 4,
+      "width_bits": 8
+    },
+    {
+      "from_id": "snes.cpu_spc700",
+      "kind": "register_bus",
+      "protocol": "sdsp_f2_f3",
+      "route_id": "route.spc700_to_sdsp",
+      "to_id": "snes.dsp_sdsp",
+      "wait_states": 0,
+      "width_bits": 8
+    },
+    {
+      "from_id": "genesis.cpu_m68000",
+      "kind": "mmio_16bit",
+      "protocol": "vdp_data_ctrl",
+      "route_id": "route.m68k_to_vdp",
+      "to_id": "genesis.vdp_315_5313",
+      "via_id": "board.addr_decoder_m68k",
+      "wait_states": 1,
+      "width_bits": 16
+    },
+    {
+      "from_id": "genesis.vdp_315_5313",
+      "kind": "video_scanout",
+      "protocol": "rgb24_320x224",
+      "route_id": "route.vdp_to_compositor",
+      "to_id": "board.display_compositor",
+      "wait_states": 0,
+      "width_bits": 24
+    },
+    {
+      "from_id": "atari2600.tia_co10444",
+      "kind": "video_scanout",
+      "protocol": "timed_tia_scanlines_16",
+      "route_id": "route.tia_to_compositor",
+      "to_id": "board.display_compositor",
+      "wait_states": 0,
+      "width_bits": 24
+    },
+    {
+      "from_id": "snes.dsp_sdsp",
+      "kind": "audio_pcm",
+      "protocol": "pcm_32k_to_44k1",
+      "route_id": "route.sdsp_to_mixer",
+      "to_id": "board.audio_mixer",
+      "wait_states": 0,
+      "width_bits": 16
+    },
+    {
+      "from_id": "atari2600.tia_audio",
+      "kind": "audio_pcm",
+      "protocol": "pcm_31k4_to_44k1",
+      "route_id": "route.tia_audio_to_mixer",
+      "to_id": "board.audio_mixer",
+      "wait_states": 0,
+      "width_bits": 16
+    }
+  ],
+  "schema_version": "boothush.selection.v1",
+  "timing_model": "rational_exact_u128"
+}

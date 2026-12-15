@@ -1,0 +1,92 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-invalid-wiring-cycle",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "Invalid board containing a combinational bridge wiring cycle.",
+  "exclude_instances": [
+    "genesis.cpu_z80a",
+    "genesis.z80_sram_8k"
+  ],
+  "helpers": [
+    {
+      "backend_kind": "helper_bridge",
+      "bus_width_bits": 8,
+      "clock_hz": 0,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "",
+      "instance_id": "cyc.bridge_a",
+      "is_subfunction": false,
+      "model": "Bridge A",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "bridge",
+      "timing_model": "bus_clocked"
+    },
+    {
+      "backend_kind": "helper_bridge",
+      "bus_width_bits": 8,
+      "clock_hz": 0,
+      "endianness": "little",
+      "fidelity_notes": "",
+      "hardware_reference": "",
+      "instance_id": "cyc.bridge_b",
+      "is_subfunction": false,
+      "model": "Bridge B",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "bridge",
+      "timing_model": "bus_clocked"
+    }
+  ],
+  "include_donors": [
+    "genesis"
+  ],
+  "routes": [
+    {
+      "from_id": "cyc.bridge_a",
+      "kind": "bridge",
+      "route_id": "r.ab",
+      "to_id": "cyc.bridge_b"
+    },
+    {
+      "from_id": "cyc.bridge_b",
+      "kind": "bridge",
+      "route_id": "r.ba",
+      "to_id": "cyc.bridge_a"
+    }
+  ],
+  "schema_version": "boothush.selection.v1"
+}

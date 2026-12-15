@@ -1,0 +1,87 @@
+{
+  "address_maps": [
+    {
+      "alias_mask": 2047,
+      "allowed_widths": [
+        1
+      ],
+      "base": 0,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "notes": "First 2 KiB of Dreamcast SDRAM fixed as NES zero-page/stack/work RAM with standard $0000-$1FFF mirrors; bank 0 overlaps this fixed region.",
+      "read": true,
+      "size": 8192,
+      "target_id": "dreamcast.main_ram_16m",
+      "target_offset": 0,
+      "via_id": "fixture.dc_bank_ctrl",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "bank_count": 2048,
+      "bank_register": 20480,
+      "bank_size": 8192,
+      "base": 24576,
+      "exec": false,
+      "master_id": "nes.cpu_2a03",
+      "notes": "8 KiB banked window across full 16 MiB (banks 0..2047)",
+      "read": true,
+      "size": 8192,
+      "target_id": "dreamcast.main_ram_16m",
+      "target_offset": 0,
+      "via_id": "fixture.dc_bank_ctrl",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 32768,
+      "exec": true,
+      "master_id": "nes.cpu_2a03",
+      "read": true,
+      "size": 32768,
+      "target_id": "nes.boot_rom_32k",
+      "target_offset": 0,
+      "write": false
+    }
+  ],
+  "board_id": "fixture-nes-dreamcast-16m-no-ctrl-invalid",
+  "boot_cpu": "nes.cpu_2a03",
+  "catalog_path": "../catalog.json",
+  "description": "NES 2A03 with Dreamcast 16 MiB main SDRAM (2 KiB fixed + 8 KiB banked $6000-$7FFF with 11-bit selector).",
+  "exclude_instances": [
+    "dreamcast.cpu_sh4",
+    "dreamcast.pvr2_clx2",
+    "dreamcast.aica_arm7",
+    "dreamcast.aica_dsp",
+    "dreamcast.vram_8m",
+    "dreamcast.audio_ram_2m"
+  ],
+  "helpers": [],
+  "include_donors": [
+    "nes",
+    "dreamcast"
+  ],
+  "memory_overrides": [
+    {
+      "instance_id": "nes.ram_2k",
+      "mode": "disabled",
+      "notes": "Stock 2 KiB NES SRAM replaced by Dreamcast 16 MiB SDRAM"
+    }
+  ],
+  "routes": [
+    {
+      "from_id": "nes.cpu_2a03",
+      "kind": "banked_ram",
+      "route_id": "r.nes_dc_ram",
+      "to_id": "dreamcast.main_ram_16m",
+      "via_id": "fixture.dc_bank_ctrl",
+      "wait_states": 1,
+      "width_bits": 8
+    }
+  ],
+  "schema_version": "boothush.selection.v1"
+}

@@ -14,7 +14,7 @@ MOIRA := $(addprefix third_party/moira/,Moira.cpp MoiraCore68000.cpp MoiraCore68
 I286 := $(addprefix third_party/mame-i286/,i286.cpp i86.cpp)
 DEVICES := $(addprefix src/,ega.cpp iwm.cpp mac_keyboard.cpp mac_mouse.cpp mac_mouse_trace.cpp mac_rtc.cpp pc_at_devices.cpp pcat_floppy.cpp pcat_hard_disk.cpp pcat_keyboard.cpp)
 X64 := $(addprefix src/,x64_media.cpp x64_pe_loader.cpp x64_soft_probe.cpp x64_boot_services.cpp x64_efi_memory.cpp x64_efi_guest.cpp)
-CORE_CXX := $(MOIRA) $(I286) $(DEVICES) $(X64) src/mac128k.cpp src/nes.cpp src/pc286.cpp
+CORE_CXX := $(MOIRA) $(I286) $(DEVICES) $(X64) src/mac128k.cpp src/nes.cpp src/pc286.cpp src/board_resolver.cpp src/custom_board.cpp
 C_SRC := src/main.c src/video_capture.c platform/linux/live_stub.c platform/linux/media_convert_linux.c platform/linux/shim/shim.c platform/linux/shim/shim_main.c
 OBJ := $(patsubst %,$(OUT)/obj/%.o,$(CORE_CXX) $(C_SRC))
 -include $(OBJ:.o=.d)
@@ -60,7 +60,13 @@ $(TESTBIN)/nes_public_api_test: tests/test_nes_public_api.c src/nes_api.cpp $(LI
 	$(CXX) $(CXXFLAGS) -Iinclude -DBOOTHUSH_NES_BUILD -c src/nes_api.cpp -o $(TESTBIN)/nes_api.o
 	$(CC) $(CFLAGS) -Iinclude -c tests/test_nes_public_api.c -o $(TESTBIN)/nes_api_test.o
 	$(CXX) $(TESTBIN)/nes_api_test.o $(TESTBIN)/nes_api.o $(LIB_NES) -o $@
-CXX_TESTS := $(addprefix $(TESTBIN)/,$(addsuffix _test,$(DEVICE_TESTS)) x64_boot_services_test x64_efi_memory_test x64_efi_guest_test x64_pe_loader_test x64_soft_probe_test nes_cpu_test nes_public_api_test)
+$(TESTBIN)/quake_pvs_reference_test: ports/quake-idea0002/pvs_worker.c ports/quake-idea0002/pvs_reference_test.c
+	@mkdir -p $(TESTBIN)
+	$(CC) $(CFLAGS) ports/quake-idea0002/pvs_worker.c ports/quake-idea0002/pvs_reference_test.c -o $@
+$(TESTBIN)/quake_wad_loader_test: ports/quake-idea0002/wad_loader.c ports/quake-idea0002/wad_loader_test.c
+	@mkdir -p $(TESTBIN)
+	$(CC) $(CFLAGS) ports/quake-idea0002/wad_loader.c ports/quake-idea0002/wad_loader_test.c -o $@
+CXX_TESTS := $(addprefix $(TESTBIN)/,$(addsuffix _test,$(DEVICE_TESTS)) x64_boot_services_test x64_efi_memory_test x64_efi_guest_test x64_pe_loader_test x64_soft_probe_test nes_cpu_test nes_public_api_test quake_pvs_reference_test quake_wad_loader_test)
 PYTHON ?= python3
 .PHONY: check
 check: all $(CXX_TESTS)

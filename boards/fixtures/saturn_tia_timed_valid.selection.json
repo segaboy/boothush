@@ -1,0 +1,68 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-saturn-tia-timed-valid",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "Saturn + real timed Atari 2600 TIA writes with guest-controlled scanline sync.",
+  "display_modes": [
+    {
+      "bpp": 8,
+      "device_id": "atari2600.tia_co10444",
+      "height": 192,
+      "memory_id": "",
+      "mode_name": "saturn_timed_tia_scanlines",
+      "overhead_bytes": 0,
+      "tia_mode": "timed_tia_writes",
+      "width": 160
+    }
+  ],
+  "exclude_instances": [
+    "atari2600.cpu_6507",
+    "atari2600.riot_6532",
+    "atari2600.riot_ram_128b",
+    "atari2600.boot_rom_4k",
+    "genesis.cpu_z80a",
+    "genesis.vdp_315_5313",
+    "genesis.psg_sn76489",
+    "genesis.fm_ym2612",
+    "genesis.vram_64k",
+    "genesis.cram_128b",
+    "genesis.z80_sram_8k"
+  ],
+  "include_donors": [
+    "saturn",
+    "atari2600",
+    "genesis"
+  ],
+  "routes": [],
+  "schema_version": "boothush.selection.v1"
+}

@@ -1,0 +1,121 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 3145728,
+      "byte_lane": "odd",
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 8,
+      "target_id": "snes.cpu_spc700",
+      "via_id": "board.bridge_m68k_to_spc700",
+      "wait_states": 4,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        2,
+        4
+      ],
+      "base": 12582912,
+      "exec": false,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 16,
+      "target_id": "genesis.vdp_315_5313",
+      "wait_states": 1,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "snes.cpu_spc700",
+      "read": true,
+      "size": 65536,
+      "target_id": "snes.aram_64k",
+      "write": true
+    }
+  ],
+  "board_id": "fixture-genesis-snes-sound",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "Genesis 68000 + 315-5313 VDP wired across odd-byte-lane bridge to SNES SPC700 + S-DSP + 64 KiB ARAM.",
+  "exclude_instances": [
+    "genesis.cpu_z80a",
+    "genesis.fm_ym2612",
+    "genesis.z80_sram_8k",
+    "snes.cpu_5a22",
+    "snes.ppu1_5c77",
+    "snes.ppu2_5c78",
+    "snes.wram_128k",
+    "snes.vram_64k"
+  ],
+  "helpers": [
+    {
+      "backend_kind": "helper_bridge",
+      "bus_width_bits": 8,
+      "clock_hz": 7670454,
+      "endianness": "big",
+      "fidelity_notes": "",
+      "hardware_reference": "",
+      "instance_id": "board.bridge_m68k_to_spc700",
+      "is_subfunction": false,
+      "model": "68000->SPC700 Odd-Byte-Lane Bridge",
+      "parent_id": "board",
+      "requires": [],
+      "revision": "v1",
+      "role": "bridge",
+      "timing_model": "bus_clocked"
+    }
+  ],
+  "include_donors": [
+    "genesis",
+    "snes"
+  ],
+  "routes": [
+    {
+      "from_id": "genesis.cpu_m68000",
+      "kind": "byte_lane_mailbox",
+      "route_id": "r.gen_spc",
+      "to_id": "snes.cpu_spc700",
+      "via_id": "board.bridge_m68k_to_spc700",
+      "wait_states": 4,
+      "width_bits": 8
+    }
+  ],
+  "schema_version": "boothush.selection.v1"
+}

@@ -1,0 +1,99 @@
+{
+  "address_maps": [
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 131072,
+      "target_id": "genesis.boot_rom_128k",
+      "write": false
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 1048576,
+      "exec": true,
+      "master_id": "genesis.cpu_m68000",
+      "read": true,
+      "size": 65536,
+      "target_id": "genesis.work_ram_64k",
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 0,
+      "exec": true,
+      "master_id": "ps1.cpu_r3000a",
+      "read": true,
+      "size": 1048576,
+      "target_id": "saturn.work_ram_high_1m",
+      "wait_states": 0,
+      "write": true
+    },
+    {
+      "allowed_widths": [
+        1,
+        2,
+        4
+      ],
+      "base": 2097152,
+      "exec": true,
+      "master_id": "ps1.cpu_r3000a",
+      "read": true,
+      "size": 1048576,
+      "target_id": "saturn.work_ram_low_1m",
+      "wait_states": 2,
+      "write": true
+    }
+  ],
+  "board_id": "fixture-ps1-saturn-banks-transplant",
+  "boot_cpu": "genesis.cpu_m68000",
+  "catalog_path": "../catalog.json",
+  "description": "PlayStation stock main RAM disabled and transplanted to distinct Saturn Work RAM High (1 MiB, 0 wait) and Low (1 MiB, 2 wait).",
+  "exclude_instances": [
+    "genesis.cpu_z80a",
+    "genesis.vdp_315_5313",
+    "genesis.psg_sn76489",
+    "genesis.fm_ym2612",
+    "genesis.vram_64k",
+    "genesis.cram_128b",
+    "genesis.z80_sram_8k",
+    "saturn.cpu_sh2_master",
+    "saturn.cpu_sh2_slave",
+    "saturn.scu",
+    "saturn.vdp1",
+    "saturn.vdp2",
+    "saturn.cpu_m68ec000",
+    "saturn.scsp_fh1",
+    "saturn.vdp1_vram_512k",
+    "saturn.vdp2_vram_512k",
+    "saturn.sound_ram_512k"
+  ],
+  "include_donors": [
+    "ps1",
+    "saturn",
+    "genesis"
+  ],
+  "memory_overrides": [
+    {
+      "instance_id": "ps1.main_ram_2m",
+      "mode": "disabled",
+      "notes": "Removed in favor of Saturn banks"
+    }
+  ],
+  "routes": [],
+  "schema_version": "boothush.selection.v1"
+}

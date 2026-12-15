@@ -19,6 +19,7 @@
 #include "mac_mouse_trace.h"
 #include "pc286.h"
 #include "nes.h"
+#include "custom_board.h"
 #include "x64_media.h"
 #include "x64_soft_probe.h"
 #include "video_capture.h"
@@ -2590,8 +2591,68 @@ static int probe_x64_capability(void)
     return 0;
 }
 
+static char *wide_to_utf8_alloc(const wchar_t *src)
+{
+    size_t cap = wcslen(src) * 4 + 1, n = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    for (const wchar_t *p = src; *p; ++p) {
+        uint32_t c = (uint32_t)*p;
+        if (sizeof(wchar_t) == 2 && c >= 0xD800u && c <= 0xDBFFu && p[1] >= 0xDC00 && p[1] <= 0xDFFF) {
+            c = 0x10000u + (((c - 0xD800u) << 10) | ((uint32_t)p[1] - 0xDC00u));
+            ++p;
+        }
+        if (c < 0x80u) out[n++] = (char)c;
+        else if (c < 0x800u) { out[n++] = (char)(0xC0u | (c >> 6)); out[n++] = (char)(0x80u | (c & 0x3Fu)); }
+        else if (c < 0x10000u) {
+            out[n++] = (char)(0xE0u | (c >> 12));
+            out[n++] = (char)(0x80u | ((c >> 6) & 0x3Fu));
+            out[n++] = (char)(0x80u | (c & 0x3Fu));
+        } else {
+            out[n++] = (char)(0xF0u | (c >> 18));
+            out[n++] = (char)(0x80u | ((c >> 12) & 0x3Fu));
+            out[n++] = (char)(0x80u | ((c >> 6) & 0x3Fu));
+            out[n++] = (char)(0x80u | (c & 0x3Fu));
+        }
+    }
+    out[n] = '\0';
+    return out;
+}
+
+static int dispatch_utf8_cli(int argc, wchar_t **argv, int (*fn)(int, const char *const *))
+{
+    char **u8 = (char **)calloc((size_t)argc + 1, sizeof(char *));
+    if (!u8) return request_error("out of memory converting arguments");
+    for (int i = 0; i < argc; ++i) {
+        u8[i] = wide_to_utf8_alloc(argv[i]);
+        if (!u8[i]) {
+            for (int j = 0; j < i; ++j) free(u8[j]);
+            free(u8);
+            return request_error("out of memory converting argument");
+        }
+    }
+    int rc = fn(argc, (const char *const *)u8);
+    for (int i = 0; i < argc; ++i) free(u8[i]);
+    free(u8);
+    return rc;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc >= 2 && wcscmp(argv[1], L"--board-resolve") == 0) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return dispatch_utf8_cli(argc, argv, boothush_board_resolve_cli);
+    }
+    if (argc >= 2 && wcscmp(argv[1], L"--board-validate") == 0) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return dispatch_utf8_cli(argc, argv, boothush_board_validate_cli);
+    }
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (wcscmp(argv[i], L"--machine") == 0 && wcscmp(argv[i + 1], L"custom") == 0) {
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+            return dispatch_utf8_cli(argc, argv, boothush_custom_board_cli);
+        }
+    }
     for (int i=1;i+1<argc;i+=2) if(wcscmp(argv[i],L"--machine")==0 && wcscmp(argv[i+1],L"nes")==0) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
         return run_nes(argc,argv);
@@ -2636,6 +2697,10 @@ int wmain(int argc, wchar_t **argv)
     }
     if (argc == 2 && wcscmp(argv[1], L"--help") == 0) {
         puts("BootHush Windows emulator\n"
+             "Custom board: --board-resolve SELECTION.json --output LOCK.json\n"
+             "              --board-validate LOCK.json [--report REPORT.json]\n"
+             "              --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
+             "              --ticks N --timeout-ms N [--evidence DIR] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
              "Inspect only: --verify-x64-media DISK [--expect-efi EFI_FILE] (no execution)\n"
              "Map only: --map-x64-media DISK --load-base ADDRESS (no execution)\n"
              "Experimental x64 instruction probe: --probe-x64-software DISK --steps N (no firmware)\n"

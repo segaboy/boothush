@@ -13,6 +13,8 @@ The [x64 enablement notes](docs/classick-x64.md) describe the headless ClasSICK 
 
 The experimental [NES target](docs/nes.md) runs supported NROM and NES 2.0 mapper-2/submapper-1 cartridges headlessly, with NTSC/PAL timing models, independent scheduled input for both controllers, cycle-aligned input and memory observations, and approximate PPU and audio capture. CPU, graphics, audio and cartridge compatibility remain incomplete.
 
+The **IDEA-0002 custom board subsystem** resolves, validates, locks, and headlessly executes file-defined multi-chip virtual consoles via `--board-resolve`, `--board-validate`, and `--machine custom`. See the [hardware specification](docs/idea0002-hardware-spec.md), [operator guide](docs/idea0002-operator-guide.md), [Quake port guide](docs/idea0002-quake-port.md), and [current progress handoff](docs/idea0002-progress.md).
+
 The [capture guide](docs/headless-capture.md) describes bounded, indexed NES and Mac frame series. The NES profile provides a filtered execution witness, while the Mac profile has opt-in [keyboard](docs/mac-keyboard.md) fault injection and keyboard and display witnesses. The small [scenario comparison helper](docs/scenario-comparison.md) compares explicitly mapped captured values and guest times.
 
 Other Windows applications can embed that same core using the experimental [NES C library and API](docs/nes-api.md). The build installs a DLL, C header and CMake package; an independent consumer example is included.

@@ -1,0 +1,36 @@
+# IDEA-0002 Progress & Handoff
+
+## Current Highest Demonstrated Gates
+
+- **Gate A (Inventory and lock)**: PASSED
+  - `boards/idea0002-full-v1.lock.json` preserved untouched per DEC-0002 (26 donors, 166 instances, SHA-256 `20dbc5d44fc59fcf8d2c3e05024cebdb939fa7b1f751b1b3b51e0c708ce24a2c`, 18/18 conformance fixtures).
+  - `boards/idea0002-full-v2.lock.json` preserved untouched (170 instances, SHA-256 `6f4553321750bad3241bb144528e5e348fd3e9aee85c19c2b5462994d5470185`, 88/170 implemented).
+  - `boards/idea0002-full-v3.lock.json` preserved untouched (177 instances, SHA-256 `a6d58c583a54a55a0f4b775a93d131d92064a53251a39b13e388b2695525f611`, 123/177 implemented).
+  - `boards/idea0002-full-v4.lock.json` preserved untouched (194 instances, SHA-256 `f4b09caf31ef6c9056437ea6089cd8adb34f380d25055b42739dfd0221914f5e`, 161/194 implemented).
+  - Explicit successor `boards/idea0002-full-v5.lock.json` resolved & validated (26 donors + **24 authentic cartridge add-on chips & expansion RAM modules**, **221 instances**, SHA-256 `1d2d2aa58494b81e594bbf06f561f23703b209284036e05b47ab483b5940f9b6`, **188 / 221 implemented [85.1%]**: **37 / 40 CPUs**, **35 / 35 [100%] audio blocks**, **72 / 72 [100%] memory devices**, **41 / 42 helpers**, `33` remaining unimplemented secondary video/GPU chips).
+- **Gate B (Hardware execution)**: PASSED — **33 live CPUs across ALL 26 / 26 donor consoles + 3 programmable cartridge add-on CPUs** (`snes.addon_superfx` GSU-2 RISC, `snes.addon_sa1` 10.74 MHz 65C816, `snes.addon_st018` 21.48 MHz ARMv3) + **5 hardware cartridge math/geometry/decompression coprocessors** (`genesis.addon_svp`, `snes.addon_dsp1`, `snes.addon_cx4`, `snes.addon_sdd1`, `snes.addon_spc7110`) executing real native machine code & hardware math in exact `__uint128_t` rational lockstep over modeled buses, wait states, hardware reset control, bridges/mailboxes, and negative fault checks.
+- **Gate C (First Quake code)**: PASSED — Host C reference (`quake_pvs_reference`), ClasSICK `WAD2` loader (`quake_wad_loader`), and live 68000 guest `Quake_DecompressVis_Checked` + `Quake_R_MarkLeaves` pass all exact vectors, malformed-row guards, visframe reuse, A→B→A roundtrip, and 1-bit controlled PVS change.
+- **Gate D (Audiovisual multi-chip execution — expanded to ALL 26 CONSOLES + CARTRIDGE ADD-ON BAY: 33 CPUs / 34 Sound Chips / 3 Video Layers / 5 Hardware Coprocessors)**: PASSED
+  - `idea0002-full-v1` (`tests/test_idea0002_quake_sluice.py`): 3-CPU / 2-sound-chip *Sluice v1* (`22 / 166` `game_proven`).
+  - `idea0002-full-v2` (`tests/test_idea0002_v2_multichip.py`): 6-CPU / 5-sound-chip / 3-video-layer 3D ClasSICK *Sluice v2* (`36 / 170` `game_proven`).
+  - `idea0002-full-v3` (`tests/test_idea0002_v3_thirteen_cpu.py` + animated MP4 demo `scripts/render_sluice_v3_video.py`): 13-CPU / 10-sound-chip / 3-video-layer *Sluice v3* (`62 / 177` `game_proven`).
+  - `idea0002-full-v4` (`tests/test_idea0002_v4_all26_consoles.py`): ALL 26 consoles (30 CPUs / 27 Sound Chips / 3 Video Layers, `130 / 194` `game_proven`).
+  - `idea0002-full-v5` (`tests/test_idea0002_v5_addons.py`): **ALL 26 CONSOLES + 24 CARTRIDGE ADD-ON CHIPS & EXPANSION RAM MODULES (33 CPUs / 34 / 34 Hardware Sound Chips / 5 Hardware Coprocessors / 3 Video Layers)** live together:
+    - **Programmable Cartridge CPUs**: **SNES Super FX GSU-2** (real `MULT` `7×9=63` + 16 `PLOT` pixels into 64 KiB `snes.superfx_ram_64k`, ack `0x91`), **SNES SA-1** (`'SA1!'` in 2 KiB I-RAM, ack `0x92`), **SNES SETA ST018 ARMv3** (`'ST18'` in 16 KiB SRAM, ack `0x93`).
+    - **Hardware Math/Geometry/Decompression Coprocessors** (verified live into 128 KiB `genesis.svp_dram_128k`): **Sega SVP SSP1601** (3D rotation `(100,0)@45° → (70,70)`), **SNES NEC DSP-1** (`sin(90°)=32767, cos(90°)=0`), **SNES Capcom Cx4** (`sqrt(30²+40²)=50`), **SNES S-DD1** (`0x1234 → 0x13175234`), **SNES Sharp SPC7110** (`120×30=3600`, `120÷30=4`).
+    - **ALL 34 / 34 hardware sound generators** (all 27 v4 console chips + **Konami VRC6**, **Konami VRC7 YM2413 OPLL**, **Sunsoft 5B YM2149F**, **Namco 163 Wavetable**, **Nintendo MMC5**, **Atari 2600 Pitfall II DPC 3-ch**, **Master System YM2413 FM Sound Unit**) producing audible non-clipping 44.1 kHz stems (`clip == 0`) with cold-boot byte-exact replay and individual causal `--mute-audio` falsification proofs!
+    - **ALL 6 Expansion RAM Cartridges** live & verified: `genesis.svp_dram_128k` (128 KiB), `nes.mmc5_exram_1k` (1 KiB `'MMC5'`), `atari2600.addon_sara_ram_128b` (128 B `'SARA'`), `n64.addon_expansion_rdram_4m` (4 MiB `'EXPK'`), `saturn.addon_ram_cart_4m` (4 MiB `'4MB!'`), `pce.addon_arcade_ram_2m` (2 MiB `'AC2M'`).
+    - Verified coverage on `idea0002-full-v5`: **157 / 221 `game_proven`** (`full_release_qualified: false` while `33` secondary GPU/VDP chips remain unimplemented).
+- **Gate E (Full playable Quake C engine)**: IN PROGRESS — SH-4 core, hardware reset release, `Sys_FloatTime` (TMU0), live WAD2 parser, and live double-buffered 3D textured Sluice renderer are running; remaining work is cross-compiling full upstream WinQuake C (`host.c`, `pr_exec.c`, `sv_phys.c`, full BSP loader) with an SH-4 C cross-compiler onto `dreamcast.main_ram_16m`.
+- **Gate F (Full-board qualification)**: NOT YET REACHED — `157 / 221` instances `game_proven` on `idea0002-full-v5`; remaining unimplemented instances are strictly the **33 secondary display/GPU/coprocessor chips** (21 video chips, 8 GPUs, 3 GPU coprocessors, 1 Saturn SCU).
+
+## Hardware Bugs Exposed & Fixed by Guest Workloads
+
+1. **Genesis VDP 32-bit `MOVE.L` port mirror bug** (`src/custom_board.cpp`): Added authentic `+2`/`+6` port mirroring for Moira split 32-bit writes.
+2. **SH-4 hardware reset gating & multi-MHz standby stepping** (`src/custom_board.cpp`, `src/board_sh4.h`, `src/board_mips.h`, `src/board_arm.h`): Added clock sync on `board.sh4_reset_ctrl` release and authentic `SLEEP` / `WAIT` / `SWI` standby stepping.
+3. **CP1610 16-bit word-aligned AY-3-8914 register decode** (`src/custom_board.cpp`): Mapped 16-bit word offsets `(addr - base) >> 1` cleanly to AY-3-8914 registers `0..15`.
+
+## Next Concrete Failing Test / Target Milestone
+
+- **Next failing strict check**: `--machine custom --board boards/idea0002-full-v5.lock.json --strict-full` exits `1` (`status: "missing_backend"`) with the remaining `33` secondary display/GPU/coprocessor backends.
+- **Next engineering step**: Wire an SH-4 C cross-compiler (`sh4-elf-gcc`) for full upstream WinQuake C bring-up (Gate E), or implement the remaining 33 secondary display/GPU backends toward 100% Gate F qualification.
