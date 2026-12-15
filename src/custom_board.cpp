@@ -53,6 +53,7 @@
 #include "board_play_window.h"
 #include "board_play_sound.h"
 #include "board_stream_mix.h"
+#include "board_battery.h"
 
 namespace fs = std::filesystem;
 
@@ -3309,6 +3310,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     std::set<std::string> mute_audio;
     std::vector<std::string> overlays;
     std::vector<std::string> inspect_specs; // BANK_ID:OFFSET:LENGTH
+    std::string battery_spec, battery_path;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -3342,6 +3344,14 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--mute-audio" && i + 1 < argc) mute_audio.insert(argv[++i]);
         else if (arg == "--overlay" && i + 1 < argc) overlays.push_back(argv[++i]);
         else if (arg == "--inspect-bank" && i + 1 < argc) inspect_specs.push_back(argv[++i]);
+        else if ((arg == "--battery" || arg == "--battery-file") && i + 1 < argc) {
+            auto &value = arg == "--battery" ? battery_spec : battery_path;
+            if (!value.empty() || !*argv[i + 1] || std::string(argv[i + 1]).starts_with("--")) {
+                print_error_json("invalid_arguments", "supply " + arg + " once with a nonempty value");
+                return 2;
+            }
+            value = argv[++i];
+        }
         else if (arg == "--strict-full") strict_full = true;
         else if (arg == "--coalesce-polls") coalesce_polls = true;
         else if (arg == "--play-window") window_requested = true;
@@ -3362,6 +3372,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     const bool capture_panel = !dashboard_bmp.empty() || !panel_frames.empty();
+    if (battery_spec.empty() != battery_path.empty()) {
+        print_error_json("invalid_arguments", "--battery BANK:OFFSET:LENGTH requires --battery-file PATH and vice versa");
+        return 2;
+    }
     if (gamepad && !window_requested) {
         print_error_json("invalid_arguments", "--gamepad requires --play-window");
         return 2;
@@ -3429,17 +3443,20 @@ static int run_custom_board(int argc, const char *const *argv) {
         print_error_json("board_init_error", err);
         return 2;
     }
-    std::vector<BankInspection> inspections_requested;
-    for (const auto &spec : inspect_specs) {
+    auto parse_range = [&](const std::string &spec, uint64_t limit, BankInspection &request) {
         const auto c1 = spec.find(':');
         const auto c2 = c1 == std::string::npos ? c1 : spec.find(':', c1 + 1);
-        BankInspection request;
         request.id = spec.substr(0, c1);
         auto bank = machine.banks.find(request.id);
-        if (c2 == std::string::npos || bank == machine.banks.end() ||
-            !parse_board_number(spec.substr(c1 + 1, c2 - c1 - 1), request.offset, bank->second.usable_bytes) ||
-            !parse_board_number(spec.substr(c2 + 1), request.length, 4096) || !request.length ||
-            request.length > bank->second.usable_bytes - request.offset) {
+        return c2 != std::string::npos && bank != machine.banks.end() &&
+               parse_board_number(spec.substr(c1 + 1, c2 - c1 - 1), request.offset, bank->second.usable_bytes) &&
+               parse_board_number(spec.substr(c2 + 1), request.length, limit) && request.length &&
+               request.length <= bank->second.usable_bytes - request.offset;
+    };
+    std::vector<BankInspection> inspections_requested;
+    for (const auto &spec : inspect_specs) {
+        BankInspection request;
+        if (!parse_range(spec, 4096, request)) {
             print_error_json("invalid_inspection", "invalid bank, offset or length: " + spec);
             return 2;
         }
@@ -3459,6 +3476,19 @@ static int run_custom_board(int argc, const char *const *argv) {
     if (!machine.load_images(images_path, err)) {
         print_error_json("image_load_error", err);
         return 2;
+    }
+    BoardBattery battery;
+    if (!battery_spec.empty()) {
+        BankInspection range;
+        if (!parse_range(battery_spec, BoardBattery::max_bytes, range)) {
+            print_error_json("invalid_battery", "invalid bank, offset or length: " + battery_spec);
+            return 2;
+        }
+        if (!battery.load(battery_path, machine.banks.at(range.id), range.offset, range.length,
+                          machine.loaded_segments, err)) {
+            print_error_json("battery_load_error", err);
+            return 2;
+        }
     }
     for (const auto &w : machine.master_windows["3do.cpu_arm60"])
         if (w.target_id == "board.play_controls" && w.allow_read) machine.play_bus = true;
@@ -4156,6 +4186,11 @@ static int run_custom_board(int argc, const char *const *argv) {
             throw EvidenceWriteFailure{ed / "run_manifest.json"};
     }
 
+    if (!battery_spec.empty() && (stop_status == "window_closed" || stop_status == "guest_time_limit") &&
+        !battery.save(err)) {
+        print_error_json("battery_save_error", err);
+        return 2;
+    }
     std::cout << json_canonical(manifest) << "\n";
     return exit_code;
 }

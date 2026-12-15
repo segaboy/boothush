@@ -170,6 +170,42 @@ order. Legacy windows retain their existing lane conventions. Memory banks
 remain byte-addressable storage. Wait states are expressed in master cycles.
 CPU instructions and device interfaces model subsets of the physical parts.
 
+## Optional battery-backed RAM
+
+For a guest that reserves a writable RAM range for persistent data, add
+both `--battery BANK:OFFSET:LENGTH` and `--battery-file PATH`. The offset
+is a physical byte offset inside one existing bank. For example, this
+launch reserves 1 KiB of 3DO DRAM at offsets `0x1a0000` through `0x1a03ff`.
+Use an existing private directory and a separate file per guest and
+profile. Only one process should use a given file at a time.
+
+```powershell
+& $bh --machine custom --board $lock --images $images --ticks 10000000 `
+    --timeout-ms 30000 --until-us 100000 `
+    --battery 3do.dram_2m:0x1a0000:1024 --battery-file "$private\profile.sav"
+```
+
+The runner checks the bank, range and all loaded image segments before
+restoring RAM. Length may be 1 through 1,048,576 bytes. ROM, overlapping
+images and out-of-range slices are rejected. A missing file leaves the
+initial RAM contents in place. Explicit overlays run after restore.
+Without the pair the runner uses ordinary volatile RAM.
+
+The runner saves only on a normal play-window close or the requested
+`--until-us` boundary. A tick cap, timeout, guest fault or forced exit
+does not save. The runner checks the previous contents again, writes an
+exclusive sibling `.tmp` file, flushes it and renames it into place. A
+stale temporary file blocks a changed save. The destination must be an
+ordinary file with one link. Symbolic links and Windows reparse points
+in the path are rejected. Invalid saves produce a load error and stay
+untouched.
+
+Each save starts with five LF-terminated ASCII lines containing
+`BHBAT01`, bank ID, decimal offset, decimal length and lowercase SHA-256
+of the payload. Exactly that many raw RAM bytes follow. The guest owns
+their meaning. For reproducible runs, preserve the starting file or use
+a new private path.
+
 ## CLI Reference
 
 ```powershell
