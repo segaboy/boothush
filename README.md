@@ -23,6 +23,8 @@ separate IMEM and DMEM. The v12 and v13 contracts add shared SH-2 pages
 for both secondary processors. Their full-board locks retain the v10
 instance IDs. Neither a registered interface nor a clock advance proves
 that a chip returned a useful result.
+The v14 [32X display](docs/idea0002-32x-vdp.md) adds a keyed direct-color
+window from two guest-controlled framebuffer banks.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with

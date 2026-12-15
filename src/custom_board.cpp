@@ -22,6 +22,7 @@
 #include "board_model.h"
 #include "board_ps1_gpu.h"
 #include "board_pvr2.h"
+#include "board_32x_vdp.h"
 #include "board_retro_cpus.h"
 #include "board_scheduler.h"
 #include "board_sh4.h"
@@ -568,6 +569,24 @@ public:
     bool ps1_gpu_present = false;
     bool pvr_present = false;
     Pvr2Display pvr;
+    Vdp32x vdp32x;
+    bool has_32x_video = false;
+    MemoryBank *fb32x[2] = {};
+    JsonValue vdp32x_report() const {
+        JsonValue v;
+        v["mode"] = uint64_t(vdp32x.mode);
+        v["fs"] = uint64_t(vdp32x.fs);
+        v["frames"] = vdp32x.frames;
+        v["register_writes"] = vdp32x.register_writes;
+        v["swaps"] = vdp32x.swaps;
+        v["line_reads"] = vdp32x.line_reads;
+        v["pixels_read"] = vdp32x.pixels_read;
+        v["visible_pixels"] = vdp32x.visible_pixels;
+        v["output_pixels"] = vdp32x.output_pixels;
+        v["bank0_reads"] = vdp32x.bank_reads[0];
+        v["bank1_reads"] = vdp32x.bank_reads[1];
+        return v;
+    }
     unsigned screen_width() const { return pvr_present ? 640 : 320; }
     unsigned screen_height() const { return pvr_present ? 480 : 240; }
     JsonValue pvr_report() const {
@@ -712,6 +731,8 @@ public:
             f.gpu.dreamcast = pvr_present;
             f.gpu.pvr_pixels = pvr.pixels_read;
             f.gpu.pvr_commands = pvr.register_writes;
+            f.gpu.sega32x = has_32x_video;
+            f.gpu.overlay_swaps = vdp32x.swaps;
         }
         auto cpu = [&](const std::string &id, const RationalClock &clock) {
             const auto writes = id == spc700_id ? spc700.store_count : store_counts[id];
@@ -774,6 +795,7 @@ public:
                 row["clock_hz"] = chip.hz;
             }
             if (pvr_present) doc["gpus"]["dreamcast.pvr2_clx2"] = pvr_report();
+            if (has_32x_video) doc["gpus"]["sega32x.vdp_315_5781"] = vdp32x_report();
             if (f.gpu.present) {
                 auto &g = doc["gpus"]["ps1.gpu"];
                 g["gp0_submitted"] = f.gpu.submitted;
@@ -1104,6 +1126,8 @@ public:
                 ps1_gpu_present = true;
             } else if (bk == "pvr2_display" && id == "dreamcast.pvr2_clx2") {
                 pvr_present = true;
+            } else if (bk == "sega32x_vdp_direct" && id == "sega32x.vdp_315_5781") {
+                has_32x_video = true;
             } else if (bk == "helper_bank_selector") {
                 bank_selectors[id] = 0;
             }
@@ -1172,6 +1196,16 @@ public:
             ps1_gpu.reset(bank->second.data.data(), bank->second.live_written_bitmap.data(),
                           track_activity ? &bank->second.activity : nullptr);
             ps1_gpu.wide_allowed = pvr_present;
+        }
+        if (has_32x_video) {
+            for (int i = 0; i < 2; ++i) {
+                auto it = banks.find(i ? "sega32x.fb_dram_1_128k" : "sega32x.fb_dram_0_128k");
+                if (!pvr_present || it == banks.end() || it->second.usable_bytes != 131072) {
+                    err = "32X direct overlay requires PVR2 and two 128 KiB framebuffers";
+                    return false;
+                }
+                fb32x[i] = &it->second;
+            }
         }
         if (pvr_present && (!ps1_gpu_present || !banks.count("dreamcast.vram_8m") ||
                             banks.at("dreamcast.vram_8m").usable_bytes != 8388608)) {
@@ -1354,6 +1388,13 @@ public:
             trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                           "unavailable processor or invalid control register", pc, addr, width, now_ns);
             return 0;
+        }
+        if (has_32x_video && w->target_id == "sega32x.vdp_315_5781") {
+            uint32_t value = 0;
+            if (width != 2 || !vdp32x.read(uint32_t(addr - w->base), value))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "invalid 32X VDP register", pc, addr, width, now_ns);
+            return value;
         }
         if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
             uint32_t value = 0;
@@ -1646,6 +1687,13 @@ public:
                           "unavailable processor or invalid control command", pc, addr, width, now_ns);
             return;
         }
+        if (has_32x_video && w->target_id == "sega32x.vdp_315_5781") {
+            if (width != 2 || !vdp32x.write(uint32_t(addr - w->base), val))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "invalid 32X VDP configuration", pc, addr, width, now_ns);
+            else record_trace(now_ns, master, w->target_id, "vdp32x_write", pc, addr, val, width, waits_out);
+            return;
+        }
         if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
             if (width != 4 || !pvr.write(uint32_t(addr - w->base), val))
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
@@ -1692,6 +1740,18 @@ public:
                         return;
                     }
                     bank->second.read_count += 640*480;
+                    if (has_32x_video) {
+                        auto &a = *fb32x[0], &b = *fb32x[1];
+                        const uint64_t old0 = vdp32x.bank_reads[0], old1 = vdp32x.bank_reads[1];
+                        if (!vdp32x.publish(a.data, b.data, track_activity ? &a.activity : nullptr,
+                                            track_activity ? &b.activity : nullptr, play_rgb)) {
+                            trigger_fault("invalid_display_route", master, "sega32x.vdp_315_5781",
+                                          w->via_id, "read", "invalid 32X overlay", pc, addr, width, now_ns);
+                            return;
+                        }
+                        a.read_count += vdp32x.bank_reads[0] - old0;
+                        b.read_count += vdp32x.bank_reads[1] - old1;
+                    }
                 } else play_rgb = ps1_gpu.render_rgb24();
                 record_trace(now_ns, master, "ps1.gpu", "gp0_words_since_present", pc, addr,
                              static_cast<uint32_t>(ps1_gpu.gp0_words - gp0_at_present), width, waits_out);
@@ -3882,6 +3942,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         bank.write_count += gpu.pixels_written;
         bank.max_offset_written = std::max<uint64_t>(bank.max_offset_written, gpu.high_water_written_offset);
         if (machine.pvr_present) manifest["devices"]["dreamcast.pvr2_clx2"] = machine.pvr_report();
+        if (machine.has_32x_video) manifest["devices"]["sega32x.vdp_315_5781"] = machine.vdp32x_report();
         manifest["video"]["source"] = machine.pvr_present ? "dreamcast.pvr2_clx2" : "ps1.gpu";
         manifest["video"]["native_width"] = int(machine.screen_width());
         manifest["video"]["native_height"] = int(machine.screen_height());

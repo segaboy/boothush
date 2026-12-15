@@ -58,6 +58,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "ps1_gpu",
         "ps1_gte",
         "pvr2_display",
+    "sega32x_vdp_direct",
         "ps1_spu",
         "nes_apu",
         "snes_spc700",
@@ -205,7 +206,8 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
         return obj.at(key).is_int() && obj.at(key).as_int() == value;
     };
     if (layered) {
-        if (!pvr_enabled || !(number(abi, "version", 11) || number(abi, "version", 12) || number(abi, "version", 13)) ||
+        if (!pvr_enabled || !abi.at("version").is_int() ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 14 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -332,17 +334,36 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     constexpr auto gte = "ps1.gte_cop2", mips = "ps1.cpu_r3000a";
     constexpr auto rsp = "n64.rsp", vr = "n64.cpu_vr4300", imem = "n64.rsp_imem_4k", dmem = "n64.rsp_dmem_4k";
     constexpr auto gpu = "jaguar.tom_gpu", host = "jaguar.cpu_m68000", local = "jaguar.tom_local_ram_4k";
+    constexpr auto vdp = "sega32x.vdp_315_5781", fb0 = "sega32x.fb_dram_0_128k", fb1 = "sega32x.fb_dram_1_128k";
+    const auto &screen = lock.at("output_contracts").at("play_display");
     for (const auto &[id, inst] : instances) {
         if (inst->at("backend_kind").as_string() == "ps1_gte" && (id != gte || version < 12)) {
             make_error(r, "invalid_gte", "COP2 requires the v12 PS1 GTE interface", {id});
             return false;
         }
         const auto &kind = inst->at("backend_kind").as_string();
+        if (kind == "sega32x_vdp_direct" && (id != vdp || version != 14)) {
+            make_error(r, "invalid_sega32x_vdp", "32X direct-color scanout requires its v14 socket", {id});
+            return false;
+        }
         if ((kind == "n64_rsp_scalar" && (id != rsp || version < 13)) ||
             (kind == "jaguar_gpu" && (id != gpu || version < 13))) {
             make_error(r, "invalid_local_processor", "local processor backend requires its v13 socket", {id});
             return false;
         }
+    }
+    const auto display_part = [&](const std::string &id) { return id == vdp || id == fb0 || id == fb1; };
+    const auto display_windows = std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
+        return display_part(w.at("master_id").as_string()) || display_part(w.at("target_id").as_string());
+    });
+    const auto display_routes = std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
+        return display_part(rt.at("from_id").as_string()) || display_part(rt.at("to_id").as_string());
+    });
+    if (version != 14 && (display_windows || display_routes || screen.has("sega32x_overlay") ||
+        abi.has("sega32x_vdp_base") || abi.has("sega32x_fb0_base") || abi.has("sega32x_fb1_base") ||
+        abi.has("sega32x_fb_size"))) {
+        make_error(r, "invalid_sega32x_vdp", "32X video wiring requires the v14 display contract", {vdp});
+        return false;
     }
     if (version < 12 && !abi.has("sh2_secondary_base")) return true;
     const auto field = [](const JsonValue &obj, const char *key, int value) {
@@ -415,7 +436,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if (version != 13 || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version != 13 && version != 14) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -449,7 +470,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         make_error(r, "invalid_address_map", "unexpected local processor aperture count", {rsp, gpu});
         return false;
     }
-    return window(rsp, imem, 0, 0, 4096, true, false, {4}) &&
+    const bool local_valid = window(rsp, imem, 0, 0, 4096, true, false, {4}) &&
            window(rsp, dmem, 4096, 0, 4096, false, true, {1, 2, 4}) &&
            window(vr, dmem, 0x04000000, 0, 4096, false, true, {1, 2, 4}) &&
            window(vr, rsp, 0x04040010, 0, 4, false, true, {1, 4}) &&
@@ -463,6 +484,69 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
            wire(gpu, local, "memory_bus", "tom_gpu_local", 32) &&
            wire(host, local, "memory_bus", "jaguar_m68k_gpu_ram", 16) &&
            wire(host, gpu, "register_bus", "jaguar_gpu_control", 16);
+    if (!local_valid || version != 14) return local_valid;
+
+    // V14 exposes two independent 128 KiB physical stores. The bridge accepts
+    // individual or paired ARM words, and the VDP consumes 16-bit words.
+    constexpr int fb_base = 0x09000000, bytes = 0x20000, regs = 0x09040000;
+    if (!active(vdp, "sega32x_vdp_direct") || instances.at(vdp)->at("role").as_string() != "video" ||
+        instances.at(vdp)->at("endianness").as_string() != "big" ||
+        !field(*instances.at(vdp), "bus_width_bits", 16) ||
+        !field(abi, "sega32x_fb0_base", fb_base) || !field(abi, "sega32x_fb1_base", fb_base + bytes) ||
+        !field(abi, "sega32x_fb_size", bytes) || !field(abi, "sega32x_vdp_base", regs)) {
+        make_error(r, "invalid_sega32x_vdp", "invalid 32X video aperture or device", {vdp});
+        return false;
+    }
+    if (display_windows != 6) {
+        make_error(r, "invalid_address_map", "32X requires two sets of three ARM windows", {vdp, fb0, fb1});
+        return false;
+    }
+    if (display_routes != 9) {
+        make_error(r, "invalid_route", "unexpected 32X display wiring", {vdp, fb0, fb1});
+        return false;
+    }
+    for (auto cpu : {"3do.cpu_arm60", "snes.addon_st018"}) {
+        if (!active(cpu, "cpu_arm32") || instances.at(cpu)->at("endianness").as_string() != "little") {
+            make_error(r, "invalid_sega32x_vdp", "32X word bridge requires a little-endian ARM master", {cpu});
+            return false;
+        }
+        if (!window(cpu, fb0, fb_base, 0, bytes, false, true, {2, 4}) ||
+            !window(cpu, fb1, fb_base + bytes, 0, bytes, false, true, {2, 4}) ||
+            !window(cpu, vdp, regs, 0, 0x20, false, true, {2}) ||
+            !wire(cpu, fb0, "memory_bus", "sega32x_le_words", 32) ||
+            !wire(cpu, fb1, "memory_bus", "sega32x_le_words", 32) ||
+            !wire(cpu, vdp, "register_bus", "sega32x_vdp_mmio", 16)) return false;
+    }
+    const auto &modes = lock.at("display_modes").as_array();
+    for (auto bank : {fb0, fb1}) {
+        if (!active(bank, "memory_bank") || instances.at(bank)->at("role").as_string() != "vram" ||
+            instances.at(bank)->at("endianness").as_string() != "big" ||
+            !field(*instances.at(bank), "capacity_bytes", bytes) ||
+            !field(*instances.at(bank), "usable_bytes", bytes) || !field(*instances.at(bank), "bus_width_bits", 16)) {
+            make_error(r, "invalid_sega32x_vram", "32X scanout requires two 128 KiB VRAM banks", {bank});
+            return false;
+        }
+        if (!wire(vdp, bank, "memory_bus", "sega32x_direct_words", 16)) return false;
+        if (std::count_if(modes.begin(), modes.end(), [&](const JsonValue &m) {
+                return m.at("device_id").as_string() == vdp && m.at("memory_id").as_string() == bank &&
+                       field(m, "width", 128) && field(m, "height", 28) && field(m, "bpp", 16) &&
+                       field(m, "overhead_bytes", 512);
+            }) != 1) {
+            make_error(r, "invalid_display_mode", "missing 32X window or line table", {vdp, bank});
+            return false;
+        }
+    }
+    const auto &layer = screen.at("sega32x_overlay");
+    const auto &stores = layer.at("memory_ids").as_array();
+    if (layer.at("device_id").as_string() != vdp || stores.size() != 2 ||
+        stores[0].as_string() != fb0 || stores[1].as_string() != fb1 ||
+        !field(layer, "width", 128) || !field(layer, "height", 28) || !field(layer, "scale", 2) ||
+        layer.at("format").as_string() != "BGR555" || layer.at("origin").as_string() != "line_table" ||
+        layer.at("mode").as_string() != "color_key_priority") {
+        make_error(r, "invalid_display_mode", "invalid keyed 32X layer for PVR2", {vdp});
+        return false;
+    }
+    return wire(vdp, "dreamcast.pvr2_clx2", "video_scanout", "sega32x_bgr555_overlay", 16);
 }
 
 } // namespace

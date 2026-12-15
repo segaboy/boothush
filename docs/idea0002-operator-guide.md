@@ -230,6 +230,25 @@ a new private path.
 & $bh --machine custom ... --strict-full
 ```
 
+## 32X video windows on v14
+
+Both the ARM60 and ST018 can read and write these three windows. Neither
+processor can execute code in them. A 32-bit store to a framebuffer
+writes two consecutive little-endian words, low halfword first.
+
+| Guest ABI field | Address range | Access width | Destination |
+| --- | --- | --- | --- |
+| `sega32x_fb0_base` | `0x09000000`–`0x0901ffff` | 16 or 32 bits | `sega32x.fb_dram_0_128k` |
+| `sega32x_fb1_base` | `0x09020000`–`0x0903ffff` | 16 or 32 bits | `sega32x.fb_dram_1_128k` |
+| `sega32x_vdp_base` | `0x09040000`–`0x0904001f` | 16 bits | `sega32x.vdp_315_5781` |
+
+Each framebuffer has `sega32x_fb_size` bytes (128 KiB). Frame publication
+latches the selected bank. Its line table feeds a 128×28 direct-color
+window into the 640×480 PVR2 output at double scale. See the
+[32X VDP register guide](idea0002-32x-vdp.md) for the implemented offsets,
+priority, keying and bounds. Check the immutable artifacts with
+`python -B scripts/generate_idea0002_v14.py --boothush EXE --check`.
+
 ## Worker timing and reads on v11 and later
 
 The board clocks come from the lock. Two guest image fields control the

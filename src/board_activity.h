@@ -57,6 +57,8 @@ struct GpuActivity {
     uint64_t triangles = 0, rectangles = 0, pixels = 0, texture_bytes = 0;
     bool dreamcast = false;
     uint64_t pvr_commands = 0, pvr_pixels = 0;
+    bool sega32x = false;
+    uint64_t overlay_swaps = 0;
 };
 
 // Immutable by convention after publication. Counts are cumulative since
