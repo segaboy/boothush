@@ -15,7 +15,7 @@ PITCH_HIGH = 0x0700
 TABLE_REGS = ((GAIN, 0x10), (PITCH_LOW, 0x12), (PITCH_HIGH, 0x13))
 
 
-def _player(abi):
+def _player(abi, score=None):
     """CPUIO0 accepts a gate edge, CPUIO1 accepts a held musical command.
 
     Idle rearms the mailbox. 0x80 releases voice 1. Other bytes hold a
@@ -78,7 +78,7 @@ def _player(abi):
     aram = bytearray(s.link_aram("entry", brr_blocks=impact))
     aram[SHARED_SPC_DIR_OFFSET:SHARED_SPC_DIR_OFFSET + len(SHARED_SPC_DIR)] = SHARED_SPC_DIR
     aram[SHARED_SPC_BRR_OFFSET:SHARED_SPC_BRR_OFFSET + len(SHARED_SPC_BRR)] = SHARED_SPC_BRR
-    for _, part, note, _, gain in compose():
+    for _, part, note, _, gain in compose() if score is None else score:
         if part not in PORTS:
             continue
         if not 1 <= note <= 127 or gain not in (9, 11):
@@ -90,12 +90,12 @@ def _player(abi):
     return bytes(aram)
 
 
-def configure_spc(manifest, directory, abi):
+def configure_spc(manifest, directory, abi, score=None):
     """Replace the existing SPC700 program or install it in an audio-only guest."""
     if abi["m68k_spc_port_addrs"][:2] != [0x300001, PORTS["snes.dsp_sdsp"]]:
         raise ValueError("unexpected SPC700 mailbox mapping")
     path = Path(directory) / "spc_score.aram"
-    program = _player(abi)
+    program = _player(abi, score)
     with path.open("xb") as out:
         out.write(program)
     image = dict(target_id="snes.aram_64k", path=path.name, offset=0, entry_pc=abi["spc700_driver_entry"])

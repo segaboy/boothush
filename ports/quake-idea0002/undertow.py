@@ -86,7 +86,7 @@ def compose():
     return sorted(notes)
 
 
-def emit_player(a, abi, shared):
+def emit_player(a, abi, shared, *, notes=None, pulses=PULSES, duration_us=DURATION_US):
     """68000 poll routine, clobbers D0-D5 and A0-A1. Each packet begins with a delta and DBRA count."""
     timer = abi["m68k_timer_us"]
     ports = abi["m68k_sound_ports"]
@@ -150,24 +150,28 @@ def emit_player(a, abi, shared):
 
     events = defaultdict(dict)
     ends = {}
-    for pulse, part, note, hold, gain in compose():
+    for pulse, part, note, hold, gain in compose() if notes is None else notes:
+        if pulse<0 or hold<1 or pulse+hold>pulses:
+            raise ValueError("note outside score")
         if pulse < ends.get(part, 0):
             raise ValueError(f"overlap at {pulse} on {part}")
         events[pulse][part] = (note, gain)
         ends[part] = pulse + hold
         events[pulse + hold][part] = (None, 1)
-    events.pop(PULSES, None)
+    events.pop(pulses, None)
+    if 0 not in events or pulses // 2 not in events:
+        raise ValueError("missing score entrance")
     times = sorted(events)
     def us(pulse):
-        return (pulse * DURATION_US + PULSES // 2) // PULSES
+        return (pulse * duration_us + pulses // 2) // pulses
     for index, pulse in enumerate(times):
         if pulse == 0:
             a.label("music_start")
-        if pulse == PULSES // 2:
+        if pulse == pulses // 2:
             a.label("music_gate")
         a.label(f"packet_{index}")
         frame = events[pulse]
-        if pulse in (0, PULSES // 2):
+        if pulse in (0, pulses // 2):
             # Reset stale notes on loop and the alternate entrance.
             frame = {d: frame.get(d, (None, 1)) for d in DEVICE_IDS}
         writes = []
@@ -181,7 +185,7 @@ def emit_player(a, abi, shared):
             for offset, width, data in voice(device, pitch, volume, shared=shared):
                 address = ports[device] + offset
                 writes.append(struct.pack(">IH", address | ((width - 1) << 31), data))
-        following = times[index + 1] if index + 1 < len(times) else PULSES
+        following = times[index + 1] if index + 1 < len(times) else pulses
         a.emit_bytes(struct.pack(">IH", us(following) - us(pulse), len(writes) - 1) + b"".join(writes))
         a.fixups.append((len(a.buf), "abs32", f"packet_{(index + 1) % len(times)}", a.pc))
         a.emit_bytes(bytes(4))

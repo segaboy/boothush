@@ -9,6 +9,10 @@
 enum { FORWARD = 1, BACK = 2, LEFT = 4, RIGHT = 8, TURN_L = 16, TURN_R = 32,
        USE = 64, PULSE = 128, RESTART = 256 };
 
+#ifdef TIDEWORKS_3D
+enum { JUMP = 512, CEILING = 384, BODY = 152, STEP = 32, LIFT = 48, GRAVITY = 7 };
+#endif
+
 int play_tile(const PlayState *s, int x, int y)
 {
     if ((unsigned)x >= 16 || (unsigned)y >= 16) return 1;
@@ -31,6 +35,12 @@ void play_init(PlayState *s)
     s->ticks = s->hurt = s->flash = s->enemy_flash = 0;
     s->cooldown = s->locked = s->med = 0;
     s->last_keys = 0;
+#ifdef TIDEWORKS_3D
+    /* Spawn origins are cell centers, clear of adjoining risers. */
+    s->z = s->max_z = floor_height(s->x, s->y);
+    s->grounded = 1;
+    s->vz = s->jumps = s->landings = s->blocked_step = 0;
+#endif
 }
 
 static int magnitude(int d) { return d < 0 ? -d : d; }
@@ -59,6 +69,73 @@ static void slide(const PlayState *s, int *x, int *y, int dx, int dy)
     if (dx && !blocked(s, *x + dx, *y)) *x += dx;
     if (dy && !blocked(s, *x, *y + dy)) *y += dy;
 }
+
+#ifdef TIDEWORKS_3D
+/* Fixed-step adaptation of the dry-walk path of WinQuake/sv_phys.c
+ * (SV_Physics_Client, SV_AddGravity, SV_WalkMove), id Software 1996-1997,
+ * GPL-2.0, commit bf4ac424ce754894ac8f1dae6a3981954bc9852d. Gravity
+ * precedes movement and stair assistance requires prior ground contact.
+ * The guest uses integral, axis-aligned floor faces and a level ceiling.
+ * A footprint test replaces swept hull traces and slope classification.
+ * The jump impulse and dimensions are specific to this level.
+ */
+static int support(int x, int y)
+{
+    int z = floor_height(x-52, y-52);
+    int other = floor_height(x+52, y-52);
+    if (other > z) z = other;
+    other = floor_height(x-52, y+52);
+    if (other > z) z = other;
+    other = floor_height(x+52, y+52);
+    return other > z ? other : z;
+}
+
+static void walk_axis(PlayState *s, int x, int y, int reach)
+{
+    if (blocked(s, x, y)) return;
+    int floor = support(x, y);
+    if (floor > reach || floor > CEILING - BODY) {
+        s->blocked_step = 1;
+        return;
+    }
+    s->x = x;
+    s->y = y;
+}
+
+static void walk(PlayState *s, int dx, int dy, uint32_t pressed)
+{
+    s->blocked_step = 0;
+    if (s->grounded && (pressed & JUMP)) {
+        s->grounded = 0;
+        s->vz = LIFT;
+        ++s->jumps;
+    }
+    s->vz -= GRAVITY;
+    int feet = s->z + s->vz;
+    if (feet >= CEILING - BODY) {
+        feet = CEILING - BODY;
+        s->vz = 0;
+    }
+
+    /* A descending body can land on a surface it cleared. While rising,
+     * its feet must reach the top before the leading edge can enter.
+     * Both axes share one step budget, even on a diagonal. */
+    int reach = s->grounded ? s->z + STEP : (feet > s->z ? feet : s->z);
+    if (dx) walk_axis(s, s->x + dx, s->y, reach);
+    if (dy) walk_axis(s, s->x, s->y + dy, reach);
+    int floor = support(s->x, s->y);
+    if (feet <= floor) {
+        if (!s->grounded) ++s->landings;
+        s->grounded = 1;
+        feet = floor;
+        s->vz = 0;
+    } else {
+        s->grounded = 0;
+    }
+    s->z = feet;
+    if (feet > s->max_z) s->max_z = feet;
+}
+#endif
 
 /* First solid cell along a segment from the player's center. Compare
  * crossing times by cross multiplication. A ray through a grid corner
@@ -145,8 +222,13 @@ void play_step(PlayState *s, uint32_t keys)
     int forward = !!(keys & FORWARD) - !!(keys & BACK);
     int right = !!(keys & RIGHT) - !!(keys & LEFT);
     int step = forward && right ? 34 : 48;
+#ifdef TIDEWORKS_3D
+    walk(s, step * (forward * c - right * sn) / 256,
+            step * (forward * sn + right * c) / 256, pressed);
+#else
     slide(s, &s->x, &s->y, step * (forward * c - right * sn) / 256,
                             step * (forward * sn + right * c) / 256);
+#endif
 
     if (interaction(s,close_to(s, KEY_X, KEY_Y, 144),0)&1) {
         s->key = 1;

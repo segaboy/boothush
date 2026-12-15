@@ -8,6 +8,6 @@ SECTIONS {
     ASSERT(. <= 0x10100, "state too large")
     .visibility 0x10100 : { KEEP(*(.visibility)) }
     .vmstats 0x10110 (NOLOAD) : { KEEP(*(.vmstats)) }
-    ASSERT(. <= 0x20000, "visibility overlaps art")
+    ASSERT(. <= 0x10140, "visibility overlaps renderer mailbox")
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) }
 }

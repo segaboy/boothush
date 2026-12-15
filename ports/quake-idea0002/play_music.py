@@ -1,10 +1,11 @@
-"""Assemble the interactive Sluice score for the v8 board.
+"""Assemble the interactive Sluice score for the v8 or v9 board.
 
 The ARM60 writes a door level at shared RAM +$600 and one effect command
 at +$601. Wait for the latter to clear before posting the next command.
 The 68000 counts accepted effects in a big-endian long at +$604.
 """
 from hashlib import sha256
+import json
 from pathlib import Path
 import struct
 
@@ -86,7 +87,7 @@ def _effects(a, abi):
         a.emit_bytes(bytes(4))  # zero duration releases the effect voice
 
 
-def _conductor(abi, ensemble):
+def _conductor(abi, ensemble, score=None):
     timer = abi["m68k_timer_us"]
     door = abi["m68k_work_ram_base"] + 0x600
     a = Asm68k()
@@ -103,8 +104,8 @@ def _conductor(abi, ensemble):
     a.bcc("beq", "dispatch")
     a.move_l_dn_abs(0, STATE + 12)
     if ensemble:
-        # Both entrances start on accented D. Leave enough guest time for
-        # the SPC700 to observe note-off even when D was already playing.
+        # Leave enough guest time for the SPC700 to observe note-off
+        # even when the new downbeat repeats the previous pitch.
         a.move_b_imm_abs(0x80, score_ports(abi)["snes.dsp_sdsp"])
         a.moveq(12, 5)
         a.label("release_wait")
@@ -143,24 +144,34 @@ def _conductor(abi, ensemble):
     a.bcc("bra", "poll")
 
     _effects(a, abi)
-    # Direct mode uses v6 packet encoding with the actual v8 addresses.
-    emit_player(a, abi if ensemble else dict(abi, version=6), shared=False)
+    # Direct mode uses v6 packet encoding with the current board addresses.
+    timing = {} if score is None else dict(notes=score["notes"], pulses=score["pulses"],
+                                           duration_us=score["duration_us"])
+    emit_player(a, abi if ensemble else dict(abi, version=6), shared=False, **timing)
     return a.link()
 
 
 def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False):
     """Add the 68000 conductor and either six mailbox players or one BRR payload."""
     abi = contract["guest_abi"]
-    if abi["version"] != 8:
-        raise ValueError("interactive Sluice music requires the v8 play interface")
+    if abi["version"] not in (8, 9):
+        raise ValueError("interactive Sluice music requires the v8 or v9 play interface")
     def add_image(name, payload, **fields):
         with (directory / name).open("xb") as output:
             output.write(payload)
         manifest["images"].append(dict(fields, path=name, sha256=sha256(payload).hexdigest()))
 
+    score = notes = None
+    if abi["version"] == 9:
+        from mountain_king import arrange
+        score = arrange()
+        notes = score["notes"]
+        with (directory / "score.json").open("x", encoding="utf-8") as output:
+            json.dump(score, output, indent=2)
+            output.write("\n")
     mailbox_parts = score_ports(abi) if ensemble else {}
     direct = [part for part in DEVICE_IDS if part not in mailbox_parts]
-    add_image("play_music.rom", _conductor(abi, ensemble),
+    add_image("play_music.rom", _conductor(abi, ensemble, score),
               target_id="genesis.boot_rom_128k", extra_audio_ids=direct)
     if ensemble:
         from score_dsp import configure_dsp
@@ -168,10 +179,10 @@ def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False):
         from score_z80 import add_z80_workers, configure_genesis
 
         start = len(manifest["images"])
-        add_z80_workers(manifest, directory)
-        configure_genesis(manifest, directory)
-        configure_dsp(manifest, directory)
-        configure_spc(manifest, directory, abi)
+        add_z80_workers(manifest, directory, notes)
+        configure_genesis(manifest, directory, notes)
+        configure_dsp(manifest, directory, notes)
+        configure_spc(manifest, directory, abi, notes)
         for image in manifest["images"][start:]:
             image["sha256"] = sha256((directory / image["path"]).read_bytes()).hexdigest()
     else:
@@ -186,3 +197,6 @@ def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False):
         "atari7800.tia_audio": 210, "nes.addon_vrc7": 372, "sms.addon_ym2413": 372,
         "genesis.fm_ym2612": 320, "genesis.psg_sn76489": 144, "nes.apu_2a03": 192,
     }
+    if score:
+        manifest["mix_q8"].update({"snes.dsp_sdsp": 472, "nes.addon_vrc7": 448,
+                                    "sms.addon_ym2413": 448, "ps1.spu": 310})

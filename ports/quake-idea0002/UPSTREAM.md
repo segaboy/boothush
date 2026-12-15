@@ -39,6 +39,22 @@ license. The v8 builder extracts a palette, wall, gate and portrait at build
 time and adds original indexed art. Use the resulting package locally.
 No rights to distribute a combined binary and art bundle are asserted.
 
+## V9 Tideworks 3D
+
+The dry walking path in `sluice_play_sim.c` adapts the ordering of gravity,
+movement and grounded stair assistance from `SV_Physics_Client`,
+`SV_AddGravity` and `SV_WalkMove` in id Software's
+[`WinQuake/sv_phys.c`](https://github.com/id-Software/Quake/blob/bf4ac424ce754894ac8f1dae6a3981954bc9852d/WinQuake/sv_phys.c)
+(blob `e13c0e443dccc8b3843f87b7ba6c472024d29c6d`, GPL v2). The fixed
+15 Hz step, dimensions, jump impulse, flat footprint and axial tests are
+local decisions. Swept collision, slopes and water physics remain open.
+
+`tideworks_faces.py` and `surface.c` use the BSP29 disk layouts identified
+above with original rectangular geometry and external texture sheets.
+`st018_render.c` is an original guest rasterizer. No proprietary level,
+texture or sound data were used. The [arrangement credits](../../docs/idea0002-music.md)
+cover the public-domain Grieg theme and the new instrumentation.
+
 ## Deliberate deviations from upstream
 
 1. **Per-worker scratch**: Removed the `static byte decompressed[MAX_MAP_LEAFS/8]` shared buffer so multiple workers can decompress PVS rows concurrently without races.

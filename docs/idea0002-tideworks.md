@@ -1,9 +1,10 @@
 # Tideworks | The Sluice
 
-This is a playable first-person level for the ClasSICK Quake port on
-BootHush's v8 board. Launch the local Windows build with
-`out\Tideworks\Play-Tideworks.cmd`. Keep its folder together. The launcher
-has no scripted input. Click once in the window to focus.
+Launch **`out\Tideworks-3D\Play-Tideworks.cmd`** on Windows. Keep the folder
+together and click the game to focus. This one-level ClasSICK Quake port
+runs on the v9 board with live movement, jumps and a new chip arrangement
+of [In the Hall of the Mountain King](idea0002-music.md). The launcher
+has no scripted input. The previous v8 build stays in `out\Tideworks`.
 
 | Action | Keyboard or mouse | Replay mask |
 | --- | --- | --- |
@@ -13,18 +14,94 @@ has no scripted input. Click once in the window to focus.
 | Use gate or exit | Space | 64 |
 | Fire a pulse | F or left Ctrl, hold for repeat | 128 |
 | Restart | R, release before next restart | 256 |
+| Jump from the ground (v9) | J, release before next jump | 512 |
 | Close | Escape | Window only |
 
 Walk through the gold key and stop by the gate. Press Space. Face the
 Skimmer and hold F until the HUD reads CLEAR. The Skimmer can chase you
 through the open gate. Repeated contact drains health. If hurt, look for
 the red medkit south of the pump hall. The exit is in the southeast.
-Walk east along the hall, turn right into the channel and use the green
-EXIT panel. On the north-up chart, cyan marks you, white marks your
-heading and gold marks the key, gate or exit. R works during a round,
+Walk east along the hall, turn right into the channel and climb the first
+two steps. In v9 press J while moving forward at the tall striped barrier.
+Use Space at the green EXIT panel. On the north-up chart, cyan marks you,
+white marks your heading and gold marks the key, gate or exit. R works during a round,
 after defeat and after completion.
 
-## Build a local copy
+## Build and verify the v9 package
+
+Use the tools in the build instructions below. From the checkout root,
+choose a fresh package folder. `--3d` opts into the v9 ABI. A silent
+build uses the two ARM processors, a direct music build adds the 68000,
+and `--ensemble` or `--package` adds another six sound CPUs.
+
+```powershell
+$bh = (Resolve-Path out/idea0002-audit-v6/boothush.exe).Path
+python -B scripts/generate_idea0002_v9.py --boothush $bh --check
+python -B ports/quake-idea0002/build_tideworks.py --3d --out-dir out/Tideworks-3D --package $bh
+Push-Location out/Tideworks-3D
+try {
+    $run = @('--machine','custom','--board','idea0002-full-v9.lock.json',
+             '--images','tideworks.images.json','--input','walkthrough.json',
+             '--video-fps','15','--ticks','330000000','--until-us','12000000',
+             '--timeout-ms','145000','--inspect-bank','3do.dram_2m:0x10000:108',
+             '--inspect-bank','3do.dram_2m:0x10100:4','--inspect-bank','3do.dram_2m:0x10140:48',
+             '--inspect-bank','genesis.work_ram_64k:0x500:20')
+    & ./boothush.exe @run --evidence ../Tideworks-3D-win
+    & ./boothush.exe @run --evidence ../Tideworks-3D-repeat
+} finally {
+    Pop-Location
+}
+Get-FileHash out/Tideworks-3D-*/run_manifest.json
+python -B scripts/check_idea0002_mix.py --images out/Tideworks-3D/tideworks.images.json --evidence out/Tideworks-3D-win
+python -B scripts/verify_tideworks_mix.py out/Tideworks-3D out/Tideworks-3D-win --jobs 4
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -R tideworks
+```
+
+The faster test uses `route.json` and 8,145,000 microseconds. Use
+`schedule(steps, START_3D)` to build v9 input. Frame zero is due at
+150,000 µs, with the first control read 66,667 µs later. Button masks
+are held until replaced. The v9 maximum is 1023. Earlier boards retain
+the 511 limit. A jump needs a fresh press on the ground. Holding the
+key through a landing never starts another jump.
+
+### Geometry, ownership and inspection
+
+The ARM60 validates the external-texture BSP29 subset, constructs the
+floor index and marks visible leaves. The ST018 reads its job, intersects
+those rectangles with vertical view planes and draws textured strips.
+The walls, ceiling, stairs, door and decks use the same projection.
+Horizontal visibility and collision still use different BSP trees.
+The floor support height is the maximum under four hull corners. A
+grounded player can step up 32 Q8 units. The third rise is 96. The eye
+is 112 above the feet and the body is 152 high beneath a ceiling at 384.
+
+The ST018 boots in 16 KiB of local RAM. Its data windows are
+`0x02000000` for 2 MiB of 3DO DRAM, `0x04000000` for 8 MiB of Dreamcast
+VRAM and `0x06000000` for the first MiB of Dreamcast main RAM, which
+holds the column and depth buffers. The mappings are specific to this
+custom board. The current A32 guests use byte and word transfers.
+The world uses 80 pairs of columns by 104 rows. Sprites and the HUD use
+the 160-pixel width. The ARM60 waits for the completed sequence number,
+draws the HUD and publishes a 160×120 frame doubled to 320×240.
+The fixed-rate evidence sampler can repeat the last complete image.
+
+Inspect these little-endian words in `3do.dram_2m` with `--inspect-bank`.
+
+| Offset and length | Meaning |
+| --- | --- |
+| `0x10000:108` | v8 state plus feet Z, vertical speed, grounded, jumps, landings, blocked step this poll, peak Z. One tile is 256 units. |
+| `0x10100:4` | Zero on success. Errors 20 through 28 denote face table, vertex, texture, edge tables, leaf ownership, face header, edge chain, geometry and floor coverage. Error 30 denotes no render acknowledgement in 250 ms. |
+| `0x10140:48` | Request, completion, visible leaf mask, key X/Y, medkit X/Y, faces considered, submitted after culling, nonempty spans, maximum worker latency in µs, late frames. Treat statistics as complete only after acknowledgement. |
+| `0x60000:4` | Published face count. The following 32-byte records store axis, distance, side, two U limits, two V limits and material. |
+| `0x64004:16` | Leaf start indices and exclusive end, 0, 65, 114 and 154. |
+
+This is an axial polygon subset with one deck per cell, a common ceiling,
+upright camera, billboard actors and distance shading. No sloped floors,
+overhangs, baked lightmaps, arbitrary BSPs or general QuakeC support.
+The Skimmer and interaction traces still use horizontal collision rules.
+Wall-clock speed depends on the host. See the [verified v9 run](idea0002-progress.md).
+
+## Build tools and preserved v8 package
 
 From the repository root on Windows, use CMake, Ninja, Python, LLVM Clang
 and ld.lld. Use fresh output paths. The generator refuses to overwrite
@@ -57,7 +134,7 @@ a drag beyond eight client pixels from the starting point turns until
 release or mouse leave. The host never grabs the system mouse. The game
 continues when unfocused. Actual refresh and playback depend on the host.
 
-## Reproduce a complete run with no display or sound device
+## Reproduce the v8 run with no display or sound device
 
 ```powershell
 $pkg = 'out/Tideworks'
@@ -142,7 +219,7 @@ fixture also samples an earlier stop after focus loss.
 & ./out/idea0002-audit-v6/boothush_board_window_test.exe --machine custom --board $board --images $images --play-window --ticks 100000000 --until-us 9000000 --timeout-ms 30000 --inspect-bank 3do.dram_2m:0x10000:80 --inspect-bank 3do.dram_2m:0x10110:16
 ```
 
-## December 15 verification
+## December 15 v8 verification
 
 These SHA-256 values identify the local run. ClasSICK-Assets was at
 `58b078c3c5dbe3428c96d3c0fdda74fbc44e4206` with local changes.
@@ -260,7 +337,7 @@ play. Closing the window can discard the last queued blocks. No speaker
 underrun measurement is available. Neither option accepts `--evidence`.
 Replay input is exclusive with the window.
 
-## Engine boundary
+## V8 engine boundary
 
 The freestanding C guest uses Clang's ARMv4 target and the A32 subset
 implemented on this ARM60 model. Its 12.5 MHz clock and instruction

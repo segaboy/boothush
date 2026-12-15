@@ -1,4 +1,44 @@
-# Undertow for The Sluice
+# Music for The Sluice
+
+## Tideworks 3D • In the Hall of the Mountain King
+
+Use recognizable public-domain compositions for new port music. Document
+the historical source, keep the melody clear and write new chip parts.
+Use original instrument data and avoid third-party recordings, MIDI
+performances and modern arrangements.
+
+The [v9 game](idea0002-tideworks.md) plays a new arrangement of Edvard
+Grieg's *In the Hall of the Mountain King*, *Peer Gynt* Suite No. 1,
+Op. 46, movement IV. The [Sibley Music Library catalog](https://urresearch.rochester.edu/institutionalPublicationPublicView.action?institutionalItemVersionId=17123)
+identifies a public-domain 1899 edition. Only the historical theme is
+used. The arrangement, accompaniment, synthesis commands and effects
+were authored for this board. No audio was sampled from a performance.
+
+[The score](../ports/quake-idea0002/mountain_king.py) gives the tune to
+the SNES DSP and alternating NES VRC7 and Master System YM2413 voices,
+with an N64 octave below. Four bars of short attacks lead to four bars
+with added percussion and a higher SNES line. Opening the gate jumps to
+that second entrance. Restarting with the gate closed returns to the first.
+Each half has its own downbeat and releases stale notes on entry.
+The 68000 reads compiled register packets and coordinates six other sound
+CPUs. Their note tables are built from the same arrangement. The readable
+`score.json` in the package contains 507 note events at 128 BPM, 16 pulses
+per beat, 512 pulses per 15-second loop. The game does not read a WAV.
+
+Capture one uninterrupted loop with the player standing still. Use new
+paths and run from the repository root after building the v9 package.
+
+```powershell
+$pkg = 'out/Tideworks-3D'
+& "$pkg/boothush.exe" --machine custom --board "$pkg/idea0002-full-v9.lock.json" --images "$pkg/tideworks.images.json" --ticks 330000000 --until-us 15000000 --timeout-ms 145000 --evidence out/Tideworks-3D-music
+python -B scripts/check_idea0002_mix.py --images "$pkg/tideworks.images.json" --evidence out/Tideworks-3D-music
+```
+
+`mix.wav` is mono, 44.1 kHz, signed 16-bit PCM. A separate WAV records
+each modeled source. The [walkthrough verification](idea0002-tideworks.md)
+also checks individual mutes with the gate and effects active.
+
+## Earlier builds • Undertow
 
 The original score plays on the IDEA-0002 custom machine. Use
 [v8 Tideworks](idea0002-tideworks.md) for live play and effects or **v7** for

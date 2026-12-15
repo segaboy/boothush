@@ -1,6 +1,6 @@
 # IDEA-0002 Quake I Source Port Build & Verification
 
-Start with the [v8 playable level](idea0002-tideworks.md) and
+Start with the [v9 playable level](idea0002-tideworks.md) and
 [guest-only build](idea0002-operator-guide.md). The
 [v7 score and gate commands](idea0002-music.md) still exercise the 35-master Sluice
 guest with a compiled ST018 visibility worker that switches the original
@@ -12,6 +12,9 @@ references mentioned below are historical and excluded from this workflow.
 - **Upstream**: `https://github.com/id-Software/Quake` commit `bf4ac424ce754894ac8f1dae6a3981954bc9852d` (GPL-2.0).
 - **Port subtree**: [ports/quake-idea0002/](../ports/quake-idea0002/) (standalone from BootHush; no proprietary PAKs or maps included).
 - **Implemented upstream slice**:
+  - `WinQuake/sv_phys.c` dry walking, gravity and stair stepping inform
+    the v9 Q8 movement code in [sluice_play_sim.c](../ports/quake-idea0002/sluice_play_sim.c).
+    The [ST018 rasterizer](../ports/quake-idea0002/st018_render.c) is original.
   - `WinQuake/model.c` (`Mod_DecompressVis`, `Mod_LeafPVS`) -> [pvs_worker.c](../ports/quake-idea0002/pvs_worker.c) and 68000 guest routine `Quake_DecompressVis_Checked` in [build_sluice_guest.py](../ports/quake-idea0002/build_sluice_guest.py).
   - `WinQuake/r_main.c` (`R_MarkLeaves`) -> [pvs_worker.c](../ports/quake-idea0002/pvs_worker.c) and 68000 guest routine `Quake_R_MarkLeaves`.
 

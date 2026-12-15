@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Tideworks. Freestanding ARM board guest. All input sampling, simulation,
- * visibility, texture projection, HUD and frame publication run here.
+ * visibility, HUD and frame publication run here. v9 delegates projection
+ * and the opaque world and billboard passes to the ST018.
  */
 #include "play_sim.h"
 #include "pvs_worker.h"
@@ -23,8 +24,15 @@
 
 __attribute__((section(".state"))) PlayState player;
 __attribute__((section(".visibility"))) volatile uint32_t map_error;
+#ifdef TIDEWORKS_3D
+#include "render_job.h"
+#define shades ((uint32_t (*)[256])SHADE_OFFSET)
+#define JOB ((volatile RenderJob *)JOB_OFFSET)
+__attribute__((noreturn)) static void level_error(void);
+#else
 static int depth[W];
 static uint32_t shades[4][256];
+#endif
 static bsp_node_t nodes[5];
 static bsp_world_t level;
 static uint8_t visible, scratch;
@@ -32,10 +40,12 @@ static int old_door;
 
 int32_t play_sin(int angle) { return SINE[angle & 255]; }
 int32_t play_cos(int angle) { return play_sin(angle + 64); }
+#ifndef TIDEWORKS_3D
 static int absval(int a) { return a < 0 ? -a : a; }
 static int min(int a,int b) { return a < b ? a : b; }
 static int max(int a,int b) { return a > b ? a : b; }
 static int reciprocal(int d) { return (int)INVERSE[min(8191, max(1, d))]; }
+#endif
 
 static void visibility(void)
 {
@@ -80,6 +90,7 @@ static void text(int x,int y,const char *s,uint32_t color)
     }
 }
 
+#ifndef TIDEWORKS_3D
 static void walls(int c,int s)
 {
     /* Integer grid traversal. The ray is a point on the camera plane, so its
@@ -166,6 +177,8 @@ static void sprite(int x,int y,int id,int scale,int height,int flash)
     }
 }
 
+#endif
+
 /* North stays up. Cyan is the player, white indicates the facing direction,
  * and gold follows the current objective. Never reveal an occluded enemy. */
 static void chart(void)
@@ -212,7 +225,13 @@ static void hud(void)
     chart();
     const char *mission=player.won ? "EXIT ONLINE" : !hp ? "OFFLINE" :
                         !player.key ? "FIND THE KEY" : !player.door ? "SPACE OPEN GATE" :
-                        !player.kills ? "F PULSE" : "SPACE USE EXIT";
+                        !player.kills ? "F PULSE" :
+#ifdef TIDEWORKS_3D
+                        player.x<12*256 ? "HEAD EAST" :
+                        player.y<7*256 ? "TURN SOUTH" :
+                        player.y<10*256 ? "J JUMP BARRIER" :
+#endif
+                        "SPACE USE EXIT";
     rect(2,2,67,9,NAVY); text(5,4,mission,GOLD);
     if (player.locked) {
         rect(43,72,74,9,NAVY); text(50,74,"ACCESS DENIED",RED);
@@ -228,6 +247,28 @@ static void hud(void)
 static void render(void)
 {
     visibility();
+#ifdef TIDEWORKS_3D
+    /* Snapshot ownership passes to the ST018 until it has finished every
+     * world store. Neither simulation nor the HUD runs during that interval. */
+    uint32_t mask=0, next=JOB->request+1;
+    for (int i=1; i<=3; ++i)
+        if (nodes[i].visframe==level.visframecount) mask|=1u<<(i-1);
+    JOB->leaves=mask;
+    JOB->key_x=KEY_X; JOB->key_y=KEY_Y;
+    JOB->med_x=MED_X; JOB->med_y=MED_Y;
+    uint32_t start=PORT(ARM60_TIMER_US);
+    __asm__ volatile ("" ::: "memory");
+    JOB->request=next;
+    while (JOB->complete!=next) {
+        if (PORT(ARM60_TIMER_US)-start>=250000) {
+            map_error=30;
+            level_error();
+        }
+        __asm__ volatile ("swi 0" ::: "memory");
+    }
+    uint32_t elapsed=PORT(ARM60_TIMER_US)-start;
+    if (elapsed>JOB->max_render_us) JOB->max_render_us=elapsed;
+#else
     /* Textured deck recedes into the distance. Sky and deck darken at
      * the horizon. Use two-pixel strips to fit the ARM instruction budget. */
     int c=play_cos(player.yaw),s=play_sin(player.yaw);
@@ -251,6 +292,7 @@ static void render(void)
         sprite(MED_X,MED_Y,9,160,78,0);
     if (player.enemy_hp && nodes[2].visframe==level.visframecount)
         sprite(player.enemy_x,player.enemy_y,7,300,0,player.enemy_flash);
+#endif
     hud();
 }
 
@@ -258,7 +300,9 @@ __attribute__((noreturn))
 static void level_error(void)
 {
     rect(0,0,W,H,NAVY);
-    text(42,58,map_error>=13 ? "INVALID GAME RULES" : "INVALID LEVEL DATA",RED);
+    text(42,58,map_error==30 ? "RENDER TIMEOUT" :
+         map_error>=20 ? "INVALID SURFACES" :
+         map_error>=13 ? "INVALID GAME RULES" : "INVALID LEVEL DATA",RED);
     __asm__ volatile ("" ::: "memory");
     PORT(ARM60_FRAME_PUBLISH)=0;
     for (;;) __asm__ volatile ("swi 0");
@@ -282,6 +326,9 @@ void boot(void)
         shades[3][i]=half-((color&0xfcfcfcu)>>2);
     }
     uint32_t frame=0, due=0;
+#ifdef TIDEWORKS_3D
+    due=START_US;
+#endif
     for (;;) {
         while ((int32_t)(PORT(ARM60_TIMER_US)-due)<0)
             __asm__ volatile ("swi 0" ::: "memory");
@@ -301,6 +348,11 @@ void boot(void)
         due+=66667;
         /* Never burst through stale input polls to repay missed deadlines. */
         uint32_t now=PORT(ARM60_TIMER_US);
-        if ((int32_t)(now-due)>0) due=now;
+        if ((int32_t)(now-due)>0) {
+#ifdef TIDEWORKS_3D
+            ++JOB->late_frames;
+#endif
+            due=now;
+        }
     }
 }

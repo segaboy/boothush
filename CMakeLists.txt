@@ -144,9 +144,14 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
     endif()
     add_test(NAME tideworks_window COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/tideworks_window.py" "$<TARGET_FILE:boothush_board_window_test>")
-    set_tests_properties(tideworks_window PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_test(NAME tideworks_3d COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/tideworks_3d.py" "$<TARGET_FILE:boothush>")
+    add_test(NAME tideworks_jump COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/tideworks_jump.py" "$<TARGET_FILE:boothush>")
+    set_tests_properties(tideworks_jump PROPERTIES TIMEOUT 200 SKIP_RETURN_CODE 77)
+    set_tests_properties(tideworks_window tideworks_3d PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     if(BOOTHUSH_GUEST_ONLY)
-        set_tests_properties(tideworks_window PROPERTIES FIXTURES_REQUIRED guest_only)
+        set_tests_properties(tideworks_window tideworks_3d tideworks_jump PROPERTIES FIXTURES_REQUIRED guest_only)
     endif()
     if(BOOTHUSH_TEST_MUSIC_LOOP)
         add_test(NAME idea0002_music_loop COMMAND "${Python3_EXECUTABLE}" -B

@@ -1,5 +1,75 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-15 v9 Tideworks 3D
+
+[Play and reproduce the level](idea0002-tideworks.md) with the
+[Grieg arrangement](idea0002-music.md). The v9 lock extends v8 with three
+ST018 memory routes and a jump bit. All earlier locks remain unchanged.
+The inventory still has 254 records, 221 registered and 33 unimplemented
+graphics devices. This run exercised nine CPU masters and twelve banks.
+The evidence supports no new whole-board or physical fidelity claims.
+
+The ARM60 loads the original BSP29 level and uses the floor polygons for
+ground contact. Its walking logic adapts the ordering of the dry movement
+path from Quake. The ST018 consumes leaf lists of 154 axial quads in 3DO
+RAM, uses 45,760 bytes of Dreamcast main RAM and writes the world to
+Dreamcast VRAM. The ARM60 finishes the HUD. A 250 ms deadline detects a
+missing worker. Culling rectangles outside the view wedge brought maximum
+worker time on the walkthrough down to 59,081 µs, within the 66,667 µs
+tick. This is guest time. No frame deadlines were missed on this route.
+
+Both 12-second walkthroughs executed 144,572,208 instructions, consumed
+all 16 changes, published 178 frames and captured 179 timed samples with
+120 distinct images. All 219 files matched byte for byte. The ARM60 won
+with 100 health, one jump, two landings and peak Z of 205 at tick 167.
+The direct route won at tick 109. Without J the same approach stopped
+at Y 2224, Z 64. The packaged art also passed hidden Win32 input, restart,
+victory and Escape with 114 control polls, 115 publications and zero replay
+events. The renderer tests changed a BSP texture and observed a different
+frame with identical player state, rejected invalid inputs at codes
+20–28 and reported code 30 when the worker was removed.
+
+Grieg's opening motif starts in B minor and returns with an octave
+doubling at the gate. Each of 36 isolated mutes changed the stream
+digest while preserving CPU, input and inspected state. The unmuted
+stream matched the recorded mix. Both the walkthrough and uninterrupted
+15-second cue reconstructed exactly from their 36 stems. Peaks were
+22,743 and 21,963 respectively, with no clipping, sample loss or
+truncation. A 15.2-second stream crossed the loop boundary and emitted
+670,320 samples. The jump test checks the actual music mailbox and
+compares the 13-note opening against spectral peaks in the mix after
+the gate. No human play or listening test was performed.
+
+All 27 guest-only CTest targets passed in split local runs, including
+the long v7 music test. Python discovery ran 377 cases with 28 optional
+skips. Run from the checkout root with the guest-only build and long
+test enabled as described in the play guide.
+
+```powershell
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 2 -R '^(tideworks_jump|idea0002_music_loop)$'
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 3 -E '^idea0002_music_loop$'
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -R '^tideworks_jump$'
+```
+
+| Local input or output | SHA-256 |
+| --- | --- |
+| v9 board lock | `d5a80c6cb4eab69e650188905501c092498ba95d4cb2a6962e397b6f6539925f` |
+| Packaged Windows BootHush | `65df8edb468db9612a1e795b9d6e43e4fb35cfc81656a1420ad03b7125c443cc` |
+| ClasSICK WAD | `d0d8316cbb0de6d39bf51c2da13332a160f84b0f2928498aa095d512746a080e` |
+| BSP29 | `35e436980e9c859a5f02d269e51d1df45a8c330f05687808ef8518b6e916e00b` |
+| ARM60 image | `b8a14f8d571af09a771c89df5628cd2036993f919474ba715162d71de2f6b981` |
+| ST018 worker | `3754cd02b2007ea76a1cd53c5e5e3302239c75d6276f2141178d9e498e84ce17` |
+| 68000 conductor | `d36655ba8b4086d5eb3fda1fd1c1c595af5c66b95ac3656aa3f89329f531450d` |
+| Image manifest | `60949857aed8c9376ac4d85180cf1d5a5d23369497ca91324f67952f7d4f676a` |
+| Walkthrough input | `496cdc71caaa486d9cc88ef68e1e82c4ca56092f472592f15805573b41fb8c59` |
+| Both walkthrough manifests | `68ffd017e15c8b3f486746b17f0b8688ee21d869bc2ddac25d5cece8c9a76949` |
+| Walkthrough PCM | `0651078df52530de64e0e9f47f2980ff9a7390e44e16e1ae651cd95c268ab2ed` |
+| Uninterrupted music WAV | `ebbb1f2f96691a7c6dcecfdd588aac4d1814aaa82a92191753b1004b972a7c83` |
+
+Future work includes non-axial surfaces, more complete collision and
+enemy physics, lighting, general program execution and the unimplemented
+video backends. The jump route tests the original level only.
+
 ## 2026-12-15 v8 Windows input and build checks
 
 The new `tideworks_window` CTest target runs the game in a separate

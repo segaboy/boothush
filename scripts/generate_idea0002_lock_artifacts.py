@@ -152,7 +152,7 @@ def generate(lock_path: Path, out_prefix: Path):
         job, consumer = default_job_for(inst)
         impl = inst.get("backend_kind", "unimplemented") in implemented_kinds
         status = "implemented" if impl else "unimplemented"
-        if lock["board_id"] in ("idea0002-full-v6", "idea0002-full-v7", "idea0002-full-v8") and impl:
+        if lock["board_id"] in ("idea0002-full-v6", "idea0002-full-v7", "idea0002-full-v8", "idea0002-full-v9") and impl:
             status = "registered"  # Code availability alone cannot establish participation.
             job, consumer = "", ""
         rows.append({

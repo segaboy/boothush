@@ -7,7 +7,12 @@
 
 #define MAP ((const uint32_t *)0x40000)
 #define SIZE (*(const uint32_t *)0x3fffc)
+#ifdef TIDEWORKS_3D
+#include "surface.h"
+#define MAX_PLANES 64
+#else
 #define MAX_PLANES 32
+#endif
 #define MAX_CLIPS 255
 
 typedef struct { int axis, dist; } Plane;
@@ -31,12 +36,30 @@ static const uint32_t *lump(unsigned id, unsigned stride, unsigned max_count, ui
     return MAP+(offset>>2);
 }
 
+#ifdef TIDEWORKS_3D
+const uint32_t *surface_lump(unsigned id, unsigned stride, unsigned cap, uint32_t *count)
+{
+    return lump(id,stride,cap,count);
+}
+
+int surface_plane(unsigned index, int *dist)
+{
+    if (index>=plane_count) return -1;
+    *dist=planes[index].dist;
+    return planes[index].axis;
+}
+#endif
+
 static int load_splits(unsigned id, unsigned stride, unsigned cap, Split *out, uint32_t *count)
 {
     const uint32_t *src=lump(id,stride,cap,count);
     if (!src) return 0;
     for (unsigned i=0; i<*count; ++i,src+=stride>>2) {
         if (src[0]>=plane_count) return 0;
+#ifdef TIDEWORKS_3D
+        /* Only surface records may use the added Z planes. */
+        if (planes[src[0]].axis==2) return 0;
+#endif
         out[i].plane=(int)src[0];
         /* Read both shorts in one word. ARM60 has no LDRH. */
         uint32_t children=*(const volatile uint32_t *)(src+1);
@@ -60,6 +83,16 @@ int load_map(void)
     if (!src) return 2;
     for (unsigned i=0; i<plane_count; ++i,src+=5) {
         unsigned axis=src[4];
+#ifdef TIDEWORKS_3D
+        if (axis==2) {
+            if (src[0] || src[1] || src[2]!=0x3f800000) return 3;
+            int z=surface_coord(src[3]);
+            if (z<0 || z>384 || (z&31)) return 4;
+            planes[i].axis=2;
+            planes[i].dist=z;
+            continue;
+        }
+#endif
         if (axis>1 || src[axis]!=0x3f800000 || src[1-axis] || src[2]) return 3;
         /* Exact binary32 integral plane distances in [256,3840]. */
         unsigned exp=src[3]>>23, mantissa=(src[3]&0x7fffff)|0x800000;
@@ -95,7 +128,11 @@ int load_map(void)
         for (int j=0; j<i; ++j)
             if (origins[2*j]==origins[2*i] && origins[2*j+1]==origins[2*i+1]) return 12;
     }
+#ifdef TIDEWORKS_3D
+    return load_surfaces();
+#else
     return 0;
+#endif
 }
 
 /* SV_HullPointContents classifies points on a split into the positive side. */

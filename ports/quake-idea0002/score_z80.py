@@ -151,11 +151,12 @@ def _player(part, size, score):
     return a.link()
 
 
-def add_z80_workers(manifest, directory):
+def add_z80_workers(manifest, directory, score=None):
     """Append both players. Existing Sluice audio owners keep their clocks."""
     from undertow import compose
 
-    score = compose()
+    if score is None:
+        score = compose()
     images = manifest["images"]
     paired = {image.get("paired_audio_id") for image in images}
     for part, (cpu, bank, size) in WORKERS.items():
@@ -170,7 +171,7 @@ def add_z80_workers(manifest, directory):
         images.append(image)
 
 
-def configure_genesis(manifest, directory):
+def configure_genesis(manifest, directory, score=None):
     """Install the v7 Genesis player without overwriting the legacy binary."""
     from undertow import compose
 
@@ -180,7 +181,7 @@ def configure_genesis(manifest, directory):
     if len(existing) > 1:
         raise ValueError("ambiguous Genesis Z80 driver")
     path = Path(directory) / "genesis_z80_score.bin"
-    program = _player(GENESIS_PSG, 8192, compose())
+    program = _player(GENESIS_PSG, 8192, compose() if score is None else score)
     with path.open("xb") as output:
         output.write(program)
     if existing:

@@ -1,10 +1,12 @@
 # BootHush
 
-**Play [Tideworks](docs/idea0002-tideworks.md)** on the v8 custom board.
-The new Windows launcher starts a first-person guest with live controls,
-a locked pump hall, a pursuing Skimmer and a working exit. The guest runs
-compiled Quake visibility and collision code with original level data and
-a 36-source score. This is one level of the ClasSICK port in development.
+**Play [Tideworks 3D](docs/idea0002-tideworks.md)** on the v9 custom board.
+Find the key, clear the pump hall and press **J** while moving to jump
+the striped barrier. The 3DO ARM60 handles collision, jumping and rules.
+The SNES ST018 draws 154 BSP surfaces through shared Dreamcast memory.
+Opening the gate brings in a louder section of [Grieg's Mountain King](docs/idea0002-music.md)
+arranged for 36 modeled sound sources. This is one original level of the
+ClasSICK port in development. The v8 build is still available.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with

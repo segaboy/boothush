@@ -21,9 +21,17 @@ typedef struct PlayState {
     int32_t enemy_x, enemy_y, enemy_hp, ticks;
     int32_t enemy_dir, hurt, flash, enemy_flash, cooldown, locked, med;
     uint32_t last_keys;
+#ifdef TIDEWORKS_3D
+    /* Preserve the 80-byte v8 telemetry prefix. z measures the feet in Q8
+     * tiles. vz is displacement per tick, blocked_step is a one-poll flag. */
+    int32_t z, vz, grounded, jumps, landings, blocked_step, max_z;
+#endif
 } PlayState;
 
 int load_map(void);
+#ifdef TIDEWORKS_3D
+int floor_height(int x, int y);
+#endif
 extern volatile uint32_t map_error;
 int load_progs(void);
 int interaction(const PlayState *s, int touch, int tile);

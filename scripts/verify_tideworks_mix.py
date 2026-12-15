@@ -22,9 +22,14 @@ def verify(folder, capture, jobs):
     exe = folder / "boothush.exe"
     if not exe.exists():
         exe = folder / "boothush"
-    command = [exe.resolve(), "--machine", "custom", "--board", "idea0002-full-v8.lock.json",
+    images = json.loads((folder / "tideworks.images.json").read_bytes())
+    board = images["board_id"]
+    if board not in ("idea0002-full-v8", "idea0002-full-v9"):
+        raise ValueError("expected the v8 or v9 play package")
+    ticks = "240000000" if board == "idea0002-full-v9" else "120000000"
+    command = [exe.resolve(), "--machine", "custom", "--board", board + ".lock.json",
                "--images", "tideworks.images.json", "--input", "walkthrough.json",
-               "--ticks", "120000000", "--until-us", "12000000", "--timeout-ms", "120000",
+               "--ticks", ticks, "--until-us", "12000000", "--timeout-ms", "120000",
                "--check-stream"]
     for item in manifest["inspections"]:
         command.extend(["--inspect-bank", f'{item["bank_id"]}:{item["offset"]}:{item["length"]}'])

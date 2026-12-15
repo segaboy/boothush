@@ -36,7 +36,7 @@ namespace boothush::board {
 
 #if defined(_WIN32) && defined(BOOTHUSH_BOARD_WINDOW_TEST)
 // Only the separate hidden test CLI provides this event source.
-void hidden_play_input(HWND hwnd, unsigned frame);
+void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled);
 #endif
 
 // Optional owner-thread display. Only focused window messages feed the guest.
@@ -49,9 +49,10 @@ public:
 #ifdef _WIN32
     ~BoardPlayWindow() { if (hwnd_) DestroyWindow(hwnd_); }
 
-    bool open(std::string &error)
+    bool open(std::string &error, uint32_t play_mask = 511)
     {
         if (hwnd_) return true;
+        play_mask_ = play_mask;
         WNDCLASSW wc{};
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpszClassName = L"BootHushBoardPlayWindow";
@@ -78,9 +79,11 @@ public:
             h = rect.bottom - rect.top;
             if (w <= area.right - area.left && h <= area.bottom - area.top) break;
         }
-        constexpr auto title = L"BootHush | Click to focus | W/S or Up/Down move | A/D strafe | "
-                               L"Left/Right or drag turn | Space use | F/LCtrl fire | R restart | Esc quit";
-        if (!CreateWindowExW(0, wc.lpszClassName, title, style,
+        std::wstring title = L"BootHush | Click to focus | W/S or Up/Down move | A/D strafe | "
+                             L"Left/Right or drag turn | Space use | F/LCtrl fire | ";
+        if (play_mask_ & 512u) title += L"J jump | ";
+        title += L"R restart | Esc quit";
+        if (!CreateWindowExW(0, wc.lpszClassName, title.c_str(), style,
                              area.left + (area.right - area.left - w) / 2,
                              area.top + (area.bottom - area.top - h) / 2,
                              w, h, nullptr, nullptr, wc.hInstance, this)) {
@@ -88,7 +91,7 @@ public:
             return false;
         }
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
-        hidden_play_input(hwnd_, 0);
+        hidden_play_input(hwnd_, 0, (play_mask_ & 512u) != 0);
 #else
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
 #endif
@@ -117,7 +120,8 @@ public:
         auto &pending = m68k ? m68k_taps_ : taps_;
         const uint32_t k = held_ | pending;
         pending = 0;
-        return (k & 511u) | ((k >> 9) & 3u) | ((k & 2048u) ? 128u : 0u) | turn_;
+        // Keep physical aliases distinct so releasing W cannot release Up.
+        return (k & play_mask_) | ((k >> 10) & 3u) | ((k & 4096u) ? 128u : 0u) | turn_;
     }
 
     void present(const std::vector<uint8_t> &rgb, int width, int height)
@@ -133,7 +137,7 @@ public:
         InvalidateRect(hwnd_, nullptr, FALSE);
         UpdateWindow(hwnd_);
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
-        hidden_play_input(hwnd_, ++presented_);
+        hidden_play_input(hwnd_, ++presented_, (play_mask_ & 512u) != 0);
 #endif
     }
 
@@ -149,6 +153,7 @@ private:
     std::vector<uint32_t> pixels_;
     int width_ = 0, height_ = 0;
     uint32_t held_ = 0, taps_ = 0, m68k_taps_ = 0, turn_ = 0;
+    uint32_t play_mask_ = 511;
     int drag_x_ = 0;
     bool dragging_ = false;
 
@@ -164,10 +169,11 @@ private:
         case VK_SPACE: return 64;
         case 'F': return 128;
         case 'R': return 256;
-        case VK_UP: return 512;
-        case VK_DOWN: return 1024;
-        case VK_LCONTROL: return 2048;
-        case VK_CONTROL: return (flags & (1L << 24)) ? 0 : 2048;
+        case 'J': return 512;
+        case VK_UP: return 1024;
+        case VK_DOWN: return 2048;
+        case VK_LCONTROL: return 4096;
+        case VK_CONTROL: return (flags & (1L << 24)) ? 0 : 4096;
         default: return 0;
         }
     }
@@ -295,7 +301,7 @@ private:
         return DefWindowProcW(hwnd, message, key, data);
     }
 #else
-    bool open(std::string &error)
+    bool open(std::string &error, uint32_t = 511)
     {
         error = "The custom board play window requires Windows";
         return false;

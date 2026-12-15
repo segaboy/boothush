@@ -146,11 +146,12 @@ def _saturn():
     return a.link()
 
 
-def configure_dsp(manifest, directory):
+def configure_dsp(manifest, directory, score=None):
     """Replace the Sluice worker paths or install both workers for preview."""
     from undertow import compose
 
-    score = compose()
+    if score is None:
+        score = compose()
     images = manifest["images"]
     for part, (cpu, bank) in WORKERS.items():
         entries = [image for image in images if image.get("cpu_id") == cpu]

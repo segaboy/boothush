@@ -1,7 +1,7 @@
 # IDEA-0002 Operator Guide
 
 For the playable level, see [Tideworks](idea0002-tideworks.md).
-The v8 launcher opts into a window and audio. The same images support
+The v9 and v8 launchers opt into a window and audio. The same images support
 headless replay, inspection, frame capture and stream verification.
 
 ## Guest-only regression

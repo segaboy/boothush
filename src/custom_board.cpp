@@ -531,6 +531,7 @@ public:
     std::vector<InputEvent> inputs;
     size_t next_input = 0;
     bool play_bus = false;
+    uint32_t play_mask = 511;
     BoardPlayWindow *play_window = nullptr;
     struct Monitor {
         BoardPlaySound *device = nullptr;
@@ -598,6 +599,9 @@ public:
         lock_sha256 = lock.at("lock_sha256").as_string();
         board_id = lock.at("board_id").as_string();
         boot_cpu = lock.at("boot_cpu").as_string();
+        const auto &abi = lock.at("guest_abi");
+        if (abi.at("version").as_int() >= 9 && abi.at("play_jump_mask").as_int() == 512)
+            play_mask |= 512;
 
         // 1. Allocate all physical memory banks (single backing store per physical bank!).
         uint64_t allocated = 0;
@@ -2220,8 +2224,10 @@ public:
             const bool swcha = ev.at("device_id").as_string() == "atari2600.riot_6532" && ev.at("pin").as_string() == "swcha";
             if ((!pad && !swcha) ||
                 !ev.at("time_ns").is_int() || ev.at("time_ns").as_int() < 0 ||
-                !ev.at("value").is_int() || ev.at("value").as_int() < 0 || ev.at("value").as_int() > (pad ? 511 : 255)) {
-                err = "expected nonnegative time_ns and RIOT swcha byte or routed play buttons 0..511";
+                !ev.at("value").is_int() || ev.at("value").as_int() < 0 ||
+                ev.at("value").as_int() > (pad ? play_mask : 255u)) {
+                err = "expected nonnegative time_ns and RIOT swcha byte or routed play buttons 0.." +
+                      std::to_string(play_mask);
                 return false;
             }
             InputEvent ie;
@@ -2869,7 +2875,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             return 2;
         }
         if (window_requested) {
-            if (!window.open(err)) {
+            if (!window.open(err, machine.play_mask)) {
                 print_error_json("play_window_error", err);
                 return 2;
             }

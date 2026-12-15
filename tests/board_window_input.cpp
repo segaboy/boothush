@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 namespace boothush::board {
-void hidden_play_input(HWND hwnd, unsigned frame)
+void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
 {
     if (!hwnd || IsWindowVisible(hwnd))
         throw std::runtime_error("expected a hidden playback window");
@@ -17,16 +17,28 @@ void hidden_play_input(HWND hwnd, unsigned frame)
     // Index 1 is the spawn frame. Each later frame reflects one input poll.
     // Start with overlapping movement bindings, lose focus, then verify that
     // an ignored key and a between-poll restart tap cannot stick.
+    if (jump_enabled) {
+        // V9 inserts a poll before focus loss. J is up while Up remains
+        // held. The original sequence resumes one presentation later.
+        if (frame == 2) {
+            post(WM_KEYUP, 'J');
+            return;
+        }
+        if (frame > 2) --frame;
+    }
     switch (frame) {
     case 0:
         post(WM_SETFOCUS);
         post(WM_KEYDOWN, 'W');
         post(WM_KEYDOWN, VK_UP);
         post(WM_KEYUP, 'W');
+        if (jump_enabled) post(WM_KEYDOWN, 'J');
         break;
     case 2:
+        if (jump_enabled) post(WM_KEYDOWN, 'J'); // clear held and pending J on focus loss
         post(WM_KILLFOCUS);
         post(WM_KEYDOWN, VK_RIGHT);
+        if (jump_enabled) post(WM_KEYDOWN, 'J'); // ignored when unfocused
         break;
     case 3:
         post(WM_SETFOCUS);
@@ -53,6 +65,14 @@ void hidden_play_input(HWND hwnd, unsigned frame)
     case 80:
         post(WM_KEYUP, VK_RIGHT);
         post(WM_KEYDOWN, 'W');
+        break;
+    case 94:
+        // Fourteen forward polls on the stairs, one forward jump,
+        // then seventeen more forward polls before using the exit.
+        if (jump_enabled) post(WM_KEYDOWN, 'J');
+        break;
+    case 95:
+        if (jump_enabled) post(WM_KEYUP, 'J');
         break;
     case 112:
         post(WM_KEYUP, 'W');
