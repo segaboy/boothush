@@ -99,9 +99,35 @@ inline void BoardDashboard::draw_wide() {
         text(Label, 120*i, 120*(i+1), 46, 24, rate[i], faint, DT_CENTER);
         text(Title, 120*i, 120*(i+1), 69, 30, values[i], i < 2 ? cyan : white, DT_CENTER);
     }
-    band(105, gpu.present ? (gpu.saturn ? "PS1  PVR2  VDP1  32X" : gpu.sega32x ? "GPU / PS1 + PVR2 + 32X" : gpu.dreamcast ? "GPU   /   PS1 + PVR2" : "GPU   /   PS1") : "GPU   /   UNAVAILABLE",
+    // Keep the three-row GPU strip. Detail pages retain the complete GP0 view.
+    const bool show_ta = gpu.ta && page < summary;
+    band(105, show_ta ? "PVR2 TILE ACCELERATOR" :
+         gpu.present ? (gpu.saturn ? "PS1  PVR2  VDP1  32X" : gpu.sega32x ? "GPU / PS1 + PVR2 + 32X" : gpu.dreamcast ? "GPU   /   PS1 + PVR2" : "GPU   /   PS1") : "GPU   /   UNAVAILABLE",
          f.last_interval_ns ? "FRAME   " + fixed(f.last_interval_ns / 1e6, 2) + " ms" : "FRAME   -", gold);
-    if (gpu.present) {
+    if (show_ta) {
+        // Six glyphs fit each cell in 720p captures. Round through unit
+        // boundaries before formatting, e.g. 999,999,999 becomes 1.0G.
+        auto total = [&](int x, int end, uint64_t n) {
+            double value = double(n);
+            unsigned unit = 0;
+            while (value >= 999.95) { value /= 1000; ++unit; }
+            num(x, end, 140, n < 1000000 ? std::to_string(n) : fixed(value, 1) + " KMGTPE"[unit], gold);
+        };
+        key(12, 42, 140, "TRI");
+        total(42, 113, gpu.ta_triangles);
+        key(124, 151, 140, "PX");
+        total(151, 223, gpu.ta_pixels);
+        key(234, 266, 140, "TEX");
+        total(266, 338, gpu.ta_texture_reads);
+        key(348, 395, 140, "TILES");
+        total(395, 468, gpu.ta_tiles);
+        key(12, 118, 165, "PS1 GP0 DONE");
+        num(118, 194, 165, count_label(gpu.completed));
+        key(210, 244, 165, "TRI");
+        num(244, 318, 165, count_label(gpu.triangles));
+        key(334, 398, 165, "TEX B");
+        num(398, 468, 165, size_label(gpu.texture_bytes));
+    } else if (gpu.present) {
         key(12, 144, 140, "GP0 IN / DONE");
         num(135, 302, 140, count_label(gpu.submitted) + " / " + count_label(gpu.completed));
         key(317, 410, 140, "PENDING");

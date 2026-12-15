@@ -61,6 +61,8 @@ struct GpuActivity {
     uint64_t vdp1_sprites = 0;
     bool sega32x = false;
     uint64_t overlay_swaps = 0;
+    bool ta = false;
+    uint64_t ta_triangles = 0, ta_pixels = 0, ta_tiles = 0, ta_texture_reads = 0;
 };
 
 // Immutable by convention after publication. Counts are cumulative since

@@ -143,10 +143,19 @@ packet or upload. This synchronous device has no additional FIFO. Geometry
 counts include clipped primitives, quads contribute two triangles, and
 pixel totals include fills and uploads. TEX counts texture reads in bytes,
 including CLUT fetches. Display, blend and mask reads are excluded from TEX.
-When a second output device reports PVR2 metrics the panel shows its
+On configurations with only PS1 and PVR2, the panel shows the latter's
 accepted display-register writes and scanned pixels separately. Scanout
 reads include pixels later covered by the keyed PS1 layer. Use
 `visible_pixels` in the PVR2 report to count the exposed background.
+
+On v16 boards with the PVR2 tile accelerator, the wide overview samples
+cumulative GPU totals at each publication. The first line shows PVR2
+triangles (TRI), pixels (PX), 16-bit texture words fetched (TEX) and visits
+to nonempty tiles (TILES). Revisiting a tile adds another visit. The second
+line shows completed PS1 GP0 commands, PS1 triangles and texture bytes
+(TEX B). The third line keeps the 32X swap and VDP1 sprite counts. Page
+past the overview for the full GP0 counters. Earlier boards retain the
+original GPU strip. The CPU and memory rows share the same layout on both.
 
 With `details`, `--activity-json` adds `roster`, `gpus`, `last_interval_ns`,
 optional simulation and phase values, per-job sampled tags and per-bank

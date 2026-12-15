@@ -58,8 +58,9 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "ps1_gpu",
         "ps1_gte",
         "pvr2_display",
-    "sega32x_vdp_direct",
-    "saturn_vdp1",
+        "pvr2_ta",
+        "sega32x_vdp_direct",
+        "saturn_vdp1",
         "ps1_spu",
         "nes_apu",
         "snes_spc700",
@@ -176,12 +177,26 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     const auto &abi = lock.at("guest_abi");
     const auto &maps = lock.at("address_maps").as_array();
     const auto &display = lock.at("output_contracts").at("play_display");
+    constexpr int vram32_base = 0x0d000000, fifo_base = 0x10000000;
+    const bool ta = abi.at("version").as_int() == 16;
+    const auto &routes = lock.at("routes").as_array();
+    const auto ta_routes = std::count_if(routes.begin(), routes.end(), [](const JsonValue &rt) {
+        const auto &proto = rt.at("protocol").as_string();
+        return proto == "pvr2_vram32" || proto == "pvr2_ta_fifo" ||
+               proto == "pvr2_ta_render" || proto == "pvr2_ta_list_dma";
+    });
+    if (!ta && (ta_routes || abi.has("pvr2_vram_base") || abi.has("pvr2_fifo_base") ||
+                display.has("pvr2_ta_overlay"))) {
+        make_error(r, "invalid_pvr2_ta", "PVR2 rendering requires the v16 board", {pvr});
+        return false;
+    }
     bool enabled = false, pvr_enabled = false;
     for (const auto &[id, inst] : instances) {
         if (inst->at("disabled").as_bool()) continue;
-        if (inst->at("backend_kind").as_string() == "pvr2_display") {
-            if (id != pvr || inst->at("role").as_string() != "gpu") {
-                make_error(r, "invalid_pvr2", "pvr2_display requires the Dreamcast PVR2 instance", {id});
+        const auto &backend = inst->at("backend_kind").as_string();
+        if (backend == "pvr2_display" || backend == "pvr2_ta") {
+            if (id != pvr || inst->at("role").as_string() != "gpu" || ta != (backend == "pvr2_ta")) {
+                make_error(r, "invalid_pvr2", "PVR2 backend does not match its socket or ABI", {id});
                 return false;
             }
             pvr_enabled = true;
@@ -208,18 +223,26 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 15 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 16 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
             make_error(r, "invalid_pvr2", "PVR2 scanout requires the v11 dual-ARM register and VRAM ABI", {pvr});
             return false;
         }
+        if (ta && (!number(abi, "pvr2_vram_base", vram32_base) || !number(abi, "pvr2_fifo_base", fifo_base) ||
+                   !number(*instances.at(pvr), "bus_width_bits", 64) ||
+                   instances.at(pvr)->at("endianness").as_string() != "little")) {
+            make_error(r, "invalid_pvr2_ta", "invalid TA or direct VRAM ABI", {pvr});
+            return false;
+        }
         const auto mem = instances.find(dc);
         if (mem == instances.end() || mem->second->at("disabled").as_bool() ||
             mem->second->at("backend_kind").as_string() != "memory_bank" ||
             mem->second->at("role").as_string() != "vram" ||
-            !number(*mem->second, "capacity_bytes", 8 << 20) || !number(*mem->second, "usable_bytes", 8 << 20)) {
+            !number(*mem->second, "capacity_bytes", 8 << 20) || !number(*mem->second, "usable_bytes", 8 << 20) ||
+            (ta && (!number(*mem->second, "bus_width_bits", 64) ||
+                    mem->second->at("endianness").as_string() != "little"))) {
             make_error(r, "invalid_pvr2_vram", "PVR2 requires 8 MiB Dreamcast VRAM", {pvr, dc});
             return false;
         }
@@ -238,25 +261,30 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
         return false;
     }
     std::set<std::string> ports{arm, worker}, pvr_ports{arm, worker}, shared_windows{arm, worker};
+    std::set<std::string> fifo_ports{arm, worker}, vram32_windows{arm, worker};
     bool publish = false;
     for (const auto &w : maps) {
         const auto &master = w.at("master_id").as_string();
         const auto &target = w.at("target_id").as_string();
-        const bool gp = target == gpu, mmio = target == pvr;
-        const bool memory = layered && target == dc && (master == arm || master == worker);
+        const bool fifo = ta && target == pvr && number(w, "base", fifo_base);
+        const bool direct = ta && target == dc && number(w, "base", vram32_base);
+        const bool gp = target == gpu, mmio = target == pvr && !fifo;
+        const bool memory = layered && target == dc && !direct && (master == arm || master == worker);
         const bool publication = target == latch && w.at("write").as_bool();
-        if (!gp && !mmio && !memory && !publication) continue;
+        if (!gp && !mmio && !memory && !publication && !direct && !fifo) continue;
         const auto &widths = w.at("allowed_widths").as_array();
-        const int start = gp ? base : mmio ? pvr_base : memory ? shared : 0x05000008;
-        const int size = gp ? 8 : mmio ? 0x2000 : memory ? (8 << 20) : 4;
+        const int start = gp ? base : mmio ? pvr_base : memory ? shared :
+                          fifo ? fifo_base : direct ? vram32_base : 0x05000008;
+        const int size = gp ? 8 : mmio ? 0x2000 : (memory || direct) ? (8 << 20) : fifo ? 32 : 4;
         const bool allowed = memory ? (widths.size() == 3 && widths[0].as_int() == 1 &&
                                        widths[1].as_int() == 2 && widths[2].as_int() == 4)
                                     : (widths.size() == 1 && widths[0].is_int() && widths[0].as_int() == 4);
         if ((gp && !ports.erase(master)) || (mmio && !pvr_ports.erase(master)) ||
             (memory && !shared_windows.erase(master)) || (publication && (master != arm || publish)) ||
+            (direct && !vram32_windows.erase(master)) || (fifo && !fifo_ports.erase(master)) ||
             !number(w, "base", start) || !number(w, "size", size) ||
             !number(w, "target_offset", publication ? 8 : 0) || !number(w, "wait_states", 0) || !allowed ||
-            !w.at("read").is_bool() || w.at("read").as_bool() == publication ||
+            !w.at("read").is_bool() || w.at("read").as_bool() == (publication || fifo) ||
             !w.at("write").as_bool() || w.at("exec").as_bool(true) || w.has("via_id") ||
             w.has("byte_lane") || w.has("alias_mask") || w.has("bank_count") ||
             w.has("bank_register") || w.has("bank_size")) {
@@ -265,11 +293,11 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
         }
         if (publication) publish = true;
     }
-    if (!ports.empty() || !publish || (layered && (!pvr_ports.empty() || !shared_windows.empty()))) {
+    if (!ports.empty() || !publish || (layered && (!pvr_ports.empty() || !shared_windows.empty())) ||
+        (ta && (!fifo_ports.empty() || !vram32_windows.empty()))) {
         make_error(r, "invalid_address_map", "missing video or display latch aperture", {arm, worker, gpu, latch});
         return false;
     }
-    const auto &routes = lock.at("routes").as_array();
     auto wired = [&](const char *from, const char *to, const char *kind, const char *protocol, int bits) {
         return std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
             return rt.at("from_id").as_string() == from && rt.at("to_id").as_string() == to &&
@@ -298,6 +326,25 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
                     !wired(pvr, latch, "video_scanout", "rgb565_640x480", 16))) {
         make_error(r, "invalid_route", "invalid PVR2 ports, shared VRAM, overlay or latch wiring", {gpu, pvr, dc, latch});
         return false;
+    }
+    if (ta) {
+        if (ta_routes != 6 || !wired(arm, pvr, "register_bus", "pvr2_ta_fifo", 32) ||
+            !wired(worker, pvr, "register_bus", "pvr2_ta_fifo", 32) ||
+            !wired(arm, dc, "memory_bus", "pvr2_vram32", 32) ||
+            !wired(worker, dc, "memory_bus", "pvr2_vram32", 32) ||
+            !wired(pvr, dc, "memory_bus", "pvr2_ta_render", 64) ||
+            !wired(dc, pvr, "memory_bus", "pvr2_ta_list_dma", 64)) {
+            make_error(r, "invalid_route", "invalid PVR2 TA FIFO, DMA or render path", {arm, worker, pvr, dc});
+            return false;
+        }
+        const auto &layer = display.at("pvr2_ta_overlay");
+        if (layer.at("device_id").as_string() != pvr || layer.at("memory_id").as_string() != dc ||
+            layer.at("format").as_string() != "RGB565" || layer.at("mode").as_string() != "color_key" ||
+            layer.at("after").as_string() != gpu || layer.at("before").as_string() != "saturn.vdp1" ||
+            layer.at("list_source").as_string() != "mmio_vram_dma") {
+            make_error(r, "invalid_display_mode", "invalid keyed PVR2 TA layer or list source", {pvr, dc});
+            return false;
+        }
     }
     const auto &modes = lock.at("display_modes").as_array();
     auto screen = [&](const JsonValue &contract, const char *device, const char *memory,
@@ -344,7 +391,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             return false;
         }
         const auto &kind = inst->at("backend_kind").as_string();
-        if (kind == "saturn_vdp1" && (id != vdp1 || version != 15)) {
+        if (kind == "saturn_vdp1" && (id != vdp1 || version < 15)) {
             make_error(r, "invalid_saturn_vdp1", "Saturn sprite scanout requires its v15 socket", {id});
             return false;
         }
@@ -378,7 +425,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     const auto saturn_routes = std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
         return saturn_part(rt.at("from_id").as_string()) || saturn_part(rt.at("to_id").as_string());
     });
-    if (version != 15 && (saturn_windows || saturn_routes || screen.has("saturn_vdp1_overlay") ||
+    if (version < 15 && (saturn_windows || saturn_routes || screen.has("saturn_vdp1_overlay") ||
         abi.has("saturn_vdp1_base") || abi.has("saturn_vdp1_vram_base") || abi.has("saturn_low_base"))) {
         make_error(r, "invalid_saturn_vdp1", "Saturn sprite and low RAM wiring requires v15", {vdp1, low});
         return false;
@@ -454,7 +501,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 15) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 16) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||

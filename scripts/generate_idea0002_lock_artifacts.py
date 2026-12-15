@@ -140,14 +140,14 @@ def generate(lock_path: Path, out_prefix: Path):
         "atari2600_riot", "atari2600_tia_audio", "atari2600_tia_video", "atari_pokey",
         "ay3_8914", "wavetable_psg", "lynx_mikey_audio", "odyssey2_audio", "console_dsp_audio",
         "genesis_vdp", "genesis_psg_sn76489", "genesis_fm_ym2612",
-        "gb_apu", "sega32x_pwm", "sega32x_vdp_direct", "saturn_vdp1", "ps1_spu", "ps1_gpu", "pvr2_display", "ps1_gte",
+        "gb_apu", "sega32x_pwm", "sega32x_vdp_direct", "saturn_vdp1", "ps1_spu", "ps1_gpu", "pvr2_display", "pvr2_ta", "ps1_gte",
         "nes_apu", "snes_spc700", "snes_sdsp", "memory_bank", "memory_rom",
         "helper_decoder", "helper_bridge", "helper_latch", "helper_mailbox",
         "helper_reset_ctrl", "helper_bank_selector", "helper_arbiter",
         "helper_compositor", "helper_mixer",
     }
     rows = []
-    generic = lock["board_id"] in ("idea0002-full-v11", "idea0002-full-v12", "idea0002-full-v13", "idea0002-full-v14", "idea0002-full-v15")
+    generic = lock["board_id"] in {f"idea0002-full-v{v}" for v in range(11, 17)}
     for inst in lock["instances"]:
         if inst.get("disabled"):
             continue

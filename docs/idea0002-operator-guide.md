@@ -281,6 +281,59 @@ Registration alone does not prove useful output. For an active sprite
 layer, inspect `saturn.vdp1` command and texture reads, completed swaps
 and visible pixels in the run manifest.
 
+## PowerVR2 rendering on v16
+
+The `idea0002-full-v16` lock keeps all 254 v15 IDs and assigns
+`pvr2_ta` to `dreamcast.pvr2_clx2`. Both ARM processors can still
+reach the same 8 MiB of little-endian VRAM at `0x04000000` with
+8-, 16- or 32-bit transfers. The 32-bit window below aliases that storage.
+Guest code cannot execute in these video windows.
+
+| Guest ABI field | Address range | 32-bit access | Destination |
+| --- | --- | --- | --- |
+| `pvr2_base` | `0x08000000`-`0x08001fff` | Register dependent | Existing PVR2 display, TA and board DMA registers |
+| `pvr2_vram_base` | `0x0d000000`-`0x0d7fffff` | Read and write | `dreamcast.vram_8m` |
+| `pvr2_fifo_base` | `0x10000000`-`0x1000001f` | Write only | TA input FIFO |
+
+A render pass uses the following offsets from `pvr2_base`.
+
+1. Set `0x48` to `1` for RGB565 and `0x4c` to `160` for the 1,280-byte
+   stride. Set `0x60` to an 8-byte-aligned VRAM offset with space for
+   640x480 pixels (614,400 bytes). Keep it clear of live textures, lists
+   and the background framebuffer.
+2. Write `0x80000000` to `0x144` to open a new list. Submit 32-byte
+   records in order, either as eight word writes to the FIFO or through
+   the board's list DMA adapter. For DMA, write the 32-byte-aligned VRAM
+   byte offset to `0x1000`, then a positive byte count divisible by 32
+   to `0x1004`. Both paths feed the same parser.
+3. Terminate a complete list with a zero record. Write `1` to `0x14`
+   to render. At frame publication, nonzero RGB565 pixels replace the
+   PS1 scene before the Saturn and 32X layers are applied. Zero keeps
+   the underlying pixel. DMA and keyed composition are board extensions.
+
+The board adapter exposes a read-only status word at `0x1008`. Bit 0
+means a list is open, bit 1 marks a completed list ready to render, and
+bit 2 stays set after the first successful render. Offset `0x100c` reads
+the low 32 bits of the render count. These offsets belong to the custom
+board, alongside the DMA controls.
+
+See the [tile renderer guide](idea0002-pvr-tiles.md) for the raster
+subset. Inspect `ta_fifo_words` and `ta_dma_words` separately, then
+check `ta_triangles`, `ta_writes` and `ta_visible_pixels`. A DMA-only
+list can render while the FIFO write counter stays at zero. For multiple
+images in one bank, verify `guest_image_segments` by target and offset.
+
+The v16 lock SHA-256 is
+`e4c331b90c729fe0df6d220ce5d0ec81ac5168347cf38ec1e691a9796d531601`.
+Verify the artifacts with
+`python -B scripts/generate_idea0002_v16.py --boothush EXE --check`.
+To check guest submission, set `BOOTHUSH_EXE` to the absolute path of
+a guest-enabled build and run
+`python -B -m unittest discover -s tests -p test_pvr_submission.py`.
+The test splits a FIFO list between the ARM60 and ST018 and compares
+each output pixel against the expected colors. It repeats the scene
+with DMA and checks malformed transfers separately.
+
 ## Worker timing and reads on v11 and later
 
 The board clocks come from the lock. Two guest image fields control the

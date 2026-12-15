@@ -22,6 +22,7 @@
 #include "board_model.h"
 #include "board_ps1_gpu.h"
 #include "board_pvr2.h"
+#include "board_pvr_ta.h"
 #include "board_32x_vdp.h"
 #include "board_vdp1.h"
 #include "board_retro_cpus.h"
@@ -570,6 +571,9 @@ public:
     bool ps1_gpu_present = false;
     bool pvr_present = false;
     Pvr2Display pvr;
+    PvrTa ta;
+    bool ta_present = false;
+    MemoryBank *ta_vram = nullptr;
     Vdp1 vdp1;
     MemoryBank *saturn_vram = nullptr;
     bool has_saturn_video = false;
@@ -618,6 +622,25 @@ public:
         device["visible_pixels"] = pvr.visible_pixels;
         device["register_writes"] = pvr.register_writes;
         device["fb_r_sof1"] = uint64_t(pvr.start);
+        if (ta_present) {
+            device["ta_renders"] = ta.renders;
+            device["ta_vertices"] = ta.vertices;
+            device["ta_triangles"] = ta.triangles;
+            device["ta_lists"] = ta.lists;
+            device["ta_headers"] = ta.headers;
+            device["ta_dma_words"] = ta.dma_words;
+            device["ta_fifo_words"] = ta.fifo_words;
+            device["ta_visible_pixels"] = ta.visible_pixels;
+            device["ta_display_reads"] = ta.display_reads;
+            device["ta_register_writes"] = ta.writes;
+            device["ta_tiles"] = ta.raster.tiles;
+            device["ta_references"] = ta.raster.references;
+            device["ta_tested"] = ta.raster.tested;
+            device["ta_pixels"] = ta.raster.pixels;
+            device["ta_texture_reads"] = ta.raster.texture_reads;
+            device["ta_writes"] = ta.raster.writes;
+            device["ta_target"] = uint64_t(ta.displayed);
+        }
         return device;
     }
     Ps1Gpu ps1_gpu;
@@ -752,6 +775,11 @@ public:
                      ps1_gpu.rectangles, ps1_gpu.pixels_written, ps1_gpu.texture_words * 2};
             f.gpu.dreamcast = pvr_present;
             f.gpu.pvr_pixels = pvr.pixels_read;
+            f.gpu.ta = ta_present;
+            f.gpu.ta_tiles = ta.raster.tiles;
+            f.gpu.ta_triangles = ta.triangles;
+            f.gpu.ta_pixels = ta.raster.pixels;
+            f.gpu.ta_texture_reads = ta.raster.texture_reads;
             f.gpu.pvr_commands = pvr.register_writes;
             f.gpu.saturn = has_saturn_video;
             f.gpu.vdp1_sprites = vdp1.sprites;
@@ -1149,7 +1177,8 @@ public:
                 vdp_present = true;
             } else if (bk == "ps1_gpu" && id == "ps1.gpu") {
                 ps1_gpu_present = true;
-            } else if (bk == "pvr2_display" && id == "dreamcast.pvr2_clx2") {
+            } else if ((bk == "pvr2_display" || bk == "pvr2_ta") && id == "dreamcast.pvr2_clx2") {
+                ta_present = bk == "pvr2_ta";
                 pvr_present = true;
             } else if (bk == "saturn_vdp1" && id == "saturn.vdp1") {
                 has_saturn_video = true;
@@ -1247,6 +1276,7 @@ public:
             err = "PVR2 keyed display requires 8 MiB of Dreamcast VRAM and the PS1 GPU";
             return false;
         }
+        if (ta_present) ta_vram = &banks.at("dreamcast.vram_8m");
         if (track_activity && banks.count("snes.aram_64k")) spc700.dsp.activity = &banks.at("snes.aram_64k").activity;
         riot.reset();
         tia.reset();
@@ -1440,7 +1470,8 @@ public:
         }
         if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
             uint32_t value = 0;
-            if (width != 4 || !pvr.read(uint32_t(addr - w->base), value))
+            const auto reg = uint32_t(addr - w->base);
+            if (width != 4 || (!pvr.read(reg, value) && !(ta_present && ta.read(reg, value))))
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                               "invalid PVR2 display register", pc, addr, width, now_ns);
             return value;
@@ -1744,10 +1775,15 @@ public:
             return;
         }
         if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
-            if (width != 4 || !pvr.write(uint32_t(addr - w->base), val))
+            const auto reg = uint32_t(addr - w->base);
+            const bool fifo = ta_present && w->base == 0x10000000;
+            const bool display = reg == 0x44 || reg == 0x50 || reg == 0x5c;
+            if (width != 4 || !(fifo ? ta.push(val) : display ? pvr.write(reg, val) :
+                               ta_present && ta.write(reg, val, *ta_vram)))
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
-                              "invalid PVR2 display configuration", pc, addr, width, now_ns);
-            else record_trace(now_ns, master, w->target_id, "pvr2_write", pc, addr, val, width, waits_out);
+                              ta.error ? ta.error : "invalid PVR2 configuration", pc, addr, width, now_ns);
+            else if (!fifo)
+                record_trace(now_ns, master, w->target_id, "pvr2_write", pc, addr, val, width, waits_out);
             return;
         }
         if (w->target_id == "ps1.gpu" && ps1_gpu_present) {
@@ -1789,6 +1825,11 @@ public:
                         return;
                     }
                     bank->second.read_count += 640*480;
+                    if (ta_present && !ta.publish(bank->second, play_rgb)) {
+                        trigger_fault("invalid_display_route", master, "dreamcast.pvr2_clx2", w->via_id,
+                                      "read", "invalid TA overlay", pc, addr, width, now_ns);
+                        return;
+                    }
                     if (has_saturn_video && !vdp1.publish(play_rgb)) {
                         trigger_fault("invalid_display_route", master, "saturn.vdp1", w->via_id,
                                       "read", "invalid VDP1 overlay", pc, addr, width, now_ns);
