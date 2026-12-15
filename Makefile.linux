@@ -19,7 +19,7 @@ BOARD := src/board_resolver.cpp src/board_machine.cpp src/custom_board.cpp
 CORE_CXX := $(MOIRA) $(I286) $(DEVICES) $(X64) src/mac128k.cpp src/nes.cpp src/pc286.cpp $(BOARD)
 C_SRC := src/main.c src/video_capture.c platform/linux/live_stub.c platform/linux/media_convert_linux.c platform/linux/shim/shim.c platform/linux/shim/shim_main.c
 OBJ := $(patsubst %,$(OUT)/obj/%.o,$(CORE_CXX) $(C_SRC))
--include $(OBJ:.o=.d)
+-include $(OBJ:.o=.d) $(OUT)/obj/tests/board_api.c.d
 
 # ---- check: portable C++ unit tests plus the Python suite ----
 # Libraries mirror the CMake targets they are named after.
@@ -32,6 +32,7 @@ obj = $(patsubst %,$(OUT)/obj/%.o,$(1))
 # headers even though they are third-party system includes for warnings.
 $(call obj,$(BOARD)): private CXXFLAGS := -std=gnu++20 $(OPT) -Wall -Wextra -Wpedantic -MD -MP -I$(SHIM) -Isrc -Iinclude -isystem third_party/moira
 BOARD_API_OBJECTS := $(call obj,$(BOARD) $(MOIRA) platform/linux/shim/shim.c)
+$(BOARD_API_OBJECTS): Makefile.linux
 $(BOARD_API_OBJECTS): private CXXFLAGS += -fPIC
 $(BOARD_API_OBJECTS): private CFLAGS += -fPIC
 $(LIB_DEVICES): $(call obj,$(DEVICES))

@@ -1,7 +1,11 @@
 """Add redistributable custom-board examples and notices to a fresh SDK staging area."""
 import argparse
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,6 +20,27 @@ FILES = (
     "third_party/moira/LICENSE", "third_party/moira/UPSTREAM.md",
     "third_party/mame-i286/LICENSE", "third_party/mame-i286/README.md",
 )
+
+
+def verify(stage, cli):
+    # Run the shipped scripts from outside the repository. Missing imports
+    # and references back to the source tree must fail before upload.
+    with tempfile.TemporaryDirectory(prefix="BootHush package ") as work:
+        def example(script, *args):
+            return subprocess.run(
+                [sys.executable, "-B", "-E", stage / "examples" / script, stage / cli, *args],
+                cwd=work, check=True, stdout=subprocess.PIPE, timeout=45, encoding="utf-8",
+            ).stdout
+
+        for board in ("atari-dreamcast", "nes-genesis", "mips-16bit"):
+            report = json.loads(example("machine_guests.py", board, board, "--run"))["run"]
+            if report["status"] != "tick_limit":
+                raise RuntimeError(f"{board} stopped at {report['status']}")
+            print(f"Verified {board} in package")
+        output = example("player.py", "ship")
+        if not (Path(work) / "ship" / "run" / "frame.ppm").is_file():
+            raise RuntimeError("Player guest did not publish a frame")
+        print(output.strip())
 
 
 def main():
@@ -40,6 +65,7 @@ def main():
                 "See [machine definitions](docs/machines.md), [the SDK](docs/machine-sdk.md), "
                 "[the C interface](docs/board-api.md) and [player input](docs/machine-player.md). "
                 "For full source and build instructions see [BootHush](https://github.com/segaboy/boothush).\n")
+    verify(stage, cli)
 
 
 if __name__ == "__main__":

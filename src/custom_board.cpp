@@ -2499,7 +2499,7 @@ public:
                 err = "image manifest targets unknown or disabled bank: " + target;
                 return false;
             }
-            fs::path img_path = base_dir / board_path_utf8(rel_path);
+            fs::path img_path = (base_dir / board_path_utf8(rel_path)).lexically_normal();
             std::ifstream in(img_path, std::ios::binary | std::ios::ate);
             if (!in) {
                 err = "cannot open guest image: " + board_path_text(img_path);

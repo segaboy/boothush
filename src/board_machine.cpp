@@ -31,9 +31,9 @@ void fields(const J &obj, const Ids &allowed, const std::string &where) {
         if (!allowed.count(key)) reject("Unknown field " + where + "." + key);
 }
 
-const std::string &required(const J &doc, const std::string &key) {
+const std::string &required(const J &doc, const char *key) {
     const auto &s = doc.at(key).as_string();
-    if (s.empty() || s.find('\0') != std::string::npos) reject("Expected a nonempty string for " + key);
+    if (s.empty() || s.find('\0') != std::string::npos) reject(std::string("Expected a nonempty string for ") + key);
     return s;
 }
 
@@ -44,18 +44,18 @@ uint64_t number(const J &doc, const std::string &key, uint64_t min = 0, uint64_t
     return v.as_u64();
 }
 
-const J::Array &items(const J &doc, const std::string &key) {
+const J::Array &items(const J &doc, const char *key) {
     const auto &list = doc.at(key);
     if (doc.has(key) && (!list.is_array() || list.as_array().size() > 1024))
-        reject(key + " must be an array of at most 1024 entries");
+        reject(std::string(key) + " must be an array of at most 1024 entries");
     return list.as_array();
 }
 
-Ids unique_ids(const J &doc, const std::string &key) {
+Ids unique_ids(const J &doc, const char *key) {
     Ids result;
     for (const auto &id : items(doc, key)) {
         if (id.as_string().empty() || !result.insert(id.as_string()).second)
-            reject("Invalid or duplicate ID in " + key, id.as_string());
+            reject(std::string("Invalid or duplicate ID in ") + key, id.as_string());
     }
     return result;
 }
@@ -440,7 +440,10 @@ ResolveReport resolve_machine_document(const JsonValue &doc, const std::string &
         fields(doc, {"schema_version","base","base_sha256","board_id","boot_cpu","hardware",
                      "donors","memory","windows","wiring","player"}, "machine");
         const auto &relative = required(doc, "base");
-        const auto base_path = board_path_utf8(path).parent_path() / board_path_utf8(relative);
+        // Resolve relative paths before opening them. On Windows a deeply
+        // nested temp folder plus ../ segments can exceed the path limit
+        // even when both the machine and the inventory have short paths.
+        const auto base_path = (board_path_utf8(path).parent_path() / board_path_utf8(relative)).lexically_normal();
         auto inventory = validate_board_lock_file(board_path_text(base_path));
         if (!inventory.ok) return inventory;
         if (doc.has("base_sha256") && required(doc, "base_sha256") != inventory.lock_sha256)

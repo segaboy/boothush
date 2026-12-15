@@ -32,6 +32,21 @@ Use a fresh build directory, GNU Make, a C++20 compiler and Python 3.10+.
 The ARM guest fixture needs Clang and ld.lld. The automated Linux job uses
 Ubuntu 24.04 and packages the emulator, shared library and examples.
 
+## Native board verification
+
+The [first package run](https://github.com/segaboy/boothush/actions/runs/49642746703)
+built the CLI and shared board library on Ubuntu 24.04. The C host test
+matched two schedules at 300 ms with 13,230 PCM samples and 230,400 RGB
+bytes. The job ran the machine, catalog and original board checks and
+uploaded `boothush-linux-x86_64`. The outer ZIP contains a tar.gz archive
+to preserve the executable bit. Extract both layers and run
+`python3 -B examples/machine_guests.py bin/boothush mips-16bit relay --run`
+from the resulting directory. Choose a new directory instead of `relay`
+on the next run.
+
+This job checks the board interfaces on Linux. For the larger suite,
+run the guest-only check at the top of this page.
+
 ## Earlier fixed-profile verification
 
 Before custom-board integration, on Ubuntu 22.04 with GCC 11.4 and Python 3.10, `make check` passed: 15 C++ unit tests (device, x64
