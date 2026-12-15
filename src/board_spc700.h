@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board_memory.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -11,6 +13,18 @@ namespace boothush::board {
 // Standalone Sony S-DSP (8-voice 32 kHz BRR/PCM synthesizer with FIR echo) backed by board ARAM.
 class SnesDsp {
 public:
+    // Keep DSP traffic separate from the SPC700's existing CPU counters.
+    ByteFootprint *activity = nullptr;
+    uint64_t aram_reads = 0, aram_writes = 0;
+
+    void observe_read(uint16_t address, unsigned length) {
+        if (!activity) return;
+        ++aram_reads;
+        const auto first = std::min(length, 65536u - address);
+        activity->read(address, first);
+        if (length > first) activity->read(0, length - first);
+    }
+
     static constexpr uint32_t kNativeRate = 32000;
 
     std::array<uint8_t, 128> regs{};
@@ -56,6 +70,7 @@ public:
     }
 
     void decode_brr_block(Voice &v, const uint8_t *aram) {
+        observe_read(v.brr_addr, 9);
         uint8_t hdr = aram[v.brr_addr & 0xFFFF];
         uint8_t shift = static_cast<uint8_t>(hdr >> 4);
         uint8_t filter = static_cast<uint8_t>((hdr >> 2) & 3);
@@ -94,6 +109,7 @@ public:
                 Voice &v = voices[static_cast<size_t>(i)];
                 uint8_t srcn = regs[static_cast<size_t>(i * 16 + 4)];
                 uint16_t entry = static_cast<uint16_t>(dir_base + static_cast<uint16_t>(srcn) * 4);
+                observe_read(entry, 2);
                 v.brr_addr = static_cast<uint16_t>(aram[entry & 0xFFFF] | (static_cast<uint16_t>(aram[(entry + 1) & 0xFFFF]) << 8));
                 v.pitch_acc = 0;
                 v.prev1 = v.prev2 = 0;
@@ -142,6 +158,7 @@ public:
                         if (v.block_loop) {
                             uint8_t srcn = regs[static_cast<size_t>(i * 16 + 4)];
                             uint16_t entry = static_cast<uint16_t>(dir_base + static_cast<uint16_t>(srcn) * 4 + 2);
+                            observe_read(entry, 2);
                             v.brr_addr = static_cast<uint16_t>(aram[entry & 0xFFFF] |
                                                                (static_cast<uint16_t>(aram[(entry + 1) & 0xFFFF]) << 8));
                             decode_brr_block(v, aram);
@@ -172,10 +189,15 @@ public:
             uint32_t echo_bytes = static_cast<uint32_t>(edl) * 2048;
             uint16_t esa = static_cast<uint16_t>(regs[0x6D]) << 8;
             uint16_t addr = static_cast<uint16_t>(esa + (echo_pos % echo_bytes));
+            observe_read(addr, 2);
             int16_t delayed = static_cast<int16_t>(aram[addr] | (static_cast<uint16_t>(aram[(addr + 1) & 0xFFFF]) << 8));
             int8_t efb = static_cast<int8_t>(regs[0x0D]);
             int16_t fb_val = clamp16(echo_in + ((static_cast<int32_t>(delayed) * efb) >> 7));
             if (!(regs[0x6C] & 0x20)) { // FLG echo write disable
+                if (activity) {
+                    ++aram_writes;
+                    activity->mark(addr, 2);
+                }
                 aram[addr] = static_cast<uint8_t>(fb_val & 0xFF);
                 aram[(addr + 1) & 0xFFFF] = static_cast<uint8_t>((fb_val >> 8) & 0xFF);
             }
@@ -233,6 +255,7 @@ public:
     const char *fault_reason = nullptr;
     uint8_t fault_opcode = 0;
 
+    uint64_t store_count = 0;
     uint64_t aram_reads = 0;
     uint64_t aram_writes = 0;
     uint16_t aram_max_written = 0;
@@ -248,7 +271,7 @@ public:
         host_to_spc.fill(0);
         spc_to_host.fill(0);
         host_port_writes = host_port_reads = spc_port_reads = spc_port_writes = 0;
-        aram_reads = aram_writes = 0;
+        store_count = aram_reads = aram_writes = 0;
         aram_max_written = 0;
         instructions = cycles = 0;
         sleeping = false;
@@ -257,6 +280,7 @@ public:
         fault_opcode = 0;
         dsp.reset();
         if (aram) {
+            if (dsp.activity) dsp.activity->read(0xfffe, 2);
             uint16_t vec = static_cast<uint16_t>(aram[0xFFFE] | (static_cast<uint16_t>(aram[0xFFFF]) << 8));
             pc = vec != 0 ? vec : entry_pc;
         } else {
@@ -281,11 +305,15 @@ public:
             ++spc_port_reads;
             return host_to_spc[addr - 0x00F4];
         }
-        if (aram) ++aram_reads;
+        if (aram) {
+            ++aram_reads;
+            if (dsp.activity) dsp.activity->read(addr, 1);
+        }
         return aram ? aram[addr] : 0;
     }
 
     void wr(uint16_t addr, uint8_t val) {
+        ++store_count;
         if (addr == 0x00F2) {
             dsp_addr = val;
             return;
@@ -302,6 +330,7 @@ public:
         if (aram) {
             aram[addr] = val;
             ++aram_writes;
+            if (dsp.activity) dsp.activity->mark(addr, 1);
             if (addr > aram_max_written) aram_max_written = addr;
         }
     }

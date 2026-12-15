@@ -1,6 +1,12 @@
 # IDEA-0002 Operator Guide
 
-For the two-stage campaign and earlier builds, see [Tideworks](idea0002-tideworks.md).
+For live CPU and memory activity and headless capture, see
+[board activity](board-activity.md). Add `--extended-audio` with evidence
+to retain up to 60 seconds of stems and 1,800 video samples. The independent
+[Tideworks](https://github.com/segaboy/Tideworks) guest is a three-stage
+example using the unchanged v10 contract and a guest-specific labels file.
+
+For the historical two-stage campaign and earlier builds, see [Tideworks](idea0002-tideworks.md).
 The v10, v9 and v8 launchers opt into a window and audio. The same images support
 headless replay, inspection, frame capture and stream verification.
 The v10 [PS1 GPU reference](idea0002-ps1-gpu.md) covers the shared

@@ -89,7 +89,7 @@ def check_mix(images, evidence, summary=None):
     require(len(stems) == 36 and BASE <= stems.keys(), "expected all 36 ensemble stems")
     n = mix["samples"]
     limit = audio.get("stem_limit_samples", RATE * 15)
-    require(type(limit) is int and limit in (RATE * 15, RATE * 30), "invalid stem limit")
+    require(type(limit) is int and limit in (RATE * 15, RATE * 30, RATE * 60), "invalid stem limit")
     require(audio["sample_rate_hz"] == RATE and not audio["truncated"] and type(n) is int and 0 < n <= limit,
             "invalid or truncated capture")
     gains = image.get("mix_q8", {})

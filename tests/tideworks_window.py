@@ -32,7 +32,7 @@ def main():
             ticks = 100000000 if board == BOARD else 200000000
             timeout = 80 if campaign else 30
             proc = subprocess.run([
-                exe, *(["--test-campaign"] if campaign else []),
+                exe, *(["--test-campaign", "--dashboard"] if campaign else []),
                 "--machine", "custom", "--board", board, "--images", images,
                 "--play-window", "--ticks", str(ticks), "--timeout-ms", str(timeout * 1000),
                 "--until-us", str(us), "--inspect-bank", f"3do.dram_2m:0x10000:{words * 4}",
@@ -65,8 +65,8 @@ def main():
             raise AssertionError(won)
 
         def check_jump_route(board, images):
-            # Inspect halfway between polls. Up remains down when J is released.
-            # Focus loss clears held and pending inputs. A fresh J posted
+            # Inspect halfway between polls. Up remains down when Space is released.
+            # Focus loss clears held and pending inputs. A fresh Space posted
             # without focus must be ignored, even while airborne.
             for poll, x, keys, z, vz in ((1, 688, 513, 41, 41),
                                          (2, 736, 1, 75, 34),
@@ -77,7 +77,7 @@ def main():
                         state[19:] != (keys, z, vz, 0, 1, 0, 0, z)):
                     raise AssertionError((board, poll, state))
 
-            # Restart clears the probe jump. A single J press on the stairs
+            # Restart clears the probe jump. A single Space press on the stairs
             # must clear the high rise and permit the same 109-tick victory.
             climbed = run(board, images, 9000000, "window_closed")
             if (climbed[:8] != won[:8] or climbed[11] != 109 or climbed[19] or
@@ -91,7 +91,7 @@ def main():
         if (both[:8] != (2944, 3440, 64, 100, 1, 1, 1, 1) or both[11] != 156 or
                 both[27:29] != (1, 3) or both[37] != 109 or both[19]):
             raise AssertionError(both)
-        print("Hidden Win32 messages verified focus loss, J release and both campaign exits.")
+        print("Hidden Win32 messages verified focus loss, Space release and both campaign exits.")
     return 0
 
 

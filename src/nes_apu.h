@@ -10,7 +10,7 @@
 class NesApu {
 public:
     void set_pal(bool value) { pal=value; }
-    bool capture() {try {pcm.reserve(44100u*30);} catch(...) {return false;}capture_enabled=true;return true;}
+    bool capture(bool extended=false) {capture_limit=44100u*(extended?60:30);try {pcm.reserve(capture_limit);} catch(...) {return false;}capture_enabled=true;return true;}
     void write(uint16_t addr,uint8_t value) {
         ++writes;
         if(addr>=0x4000 && addr<=0x4007) {
@@ -122,7 +122,7 @@ private:
         return (p.control&0x10)?p.control&15:p.env.decay;
     }
     void sample() {
-        if(pcm.size()>=44100u*30){was_truncated=true;return;}
+        if(pcm.size()>=capture_limit){was_truncated=true;return;}
         const unsigned p=pulse_output(0)+pulse_output(1);
         const unsigned t=(tri_length&&tri_linear)?(tri_seq<16?15-tri_seq:tri_seq-16):0;
         const unsigned n=(noise_length && !(noise_shift&1))?((noise_control&0x10)?noise_control&15:noise_env.decay):0;
@@ -133,6 +133,7 @@ private:
         pcm.push_back(int16_t(std::clamp(out,-1.0,1.0)*30000));
     }
     Pulse pulse[2]{};Envelope noise_env{};
+    uint32_t capture_limit=44100u*30;
     uint64_t clock=0,writes=0;uint32_t frame_clock=0,sample_phase=0;
     uint16_t tri_period=0,tri_timer=0,noise_timer=0,noise_shift=1,dmc_address=0,dmc_remaining=0,dmc_timer=0;
     uint8_t enabled=0,tri_control=0,tri_length=0,tri_linear=0,tri_seq=0,noise_control=0,noise_mode=0,noise_length=0,dmc_level=0;

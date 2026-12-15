@@ -14,7 +14,8 @@ namespace boothush::board {
 // A miss has no side effects. The normal bus must handle it, including faults.
 struct FlatMemory {
     template<class Windows, class Banks>
-    void init(const Windows &windows, Banks &banks) {
+    void init(const Windows &windows, Banks &banks, uint64_t *writes = nullptr) {
+        writes_ = writes;
         ranges_.clear();
         if constexpr (std::endian::native != std::endian::little) return;
 
@@ -25,21 +26,27 @@ struct FlatMemory {
             if (w.base >= space || !w.size || w.size > space - w.base) return;
         }
         for (const auto &w : windows) {
-            if (!w.allow_read || !w.allow_write || w.wait_states ||
-                !w.via_id.empty() || !w.byte_lane.empty() || w.alias_mask || w.target_offset ||
+            if (!w.allow_read || w.wait_states ||
+                !w.via_id.empty() || !w.byte_lane.empty() || w.target_offset ||
                 w.bank_register || w.bank_size || w.bank_count || w.master_endian_registers ||
                 w.cartridge != decltype(w.cartridge)::None) continue;
             auto it = banks.find(w.target_id);
             if (it == banks.end()) continue;
             MemoryBank &bank = it->second;
-            if (bank.read_only || w.size > bank.usable_bytes || w.size > bank.data.size()) continue;
+            // Byte-only mirrors can wrap in one masked lookup. A wider bus
+            // may straddle the mirror and still needs per-lane decoding.
+            if (w.alias_mask && (w.width_mask != 1 || w.alias_mask >= space)) continue;
+            const uint64_t span = w.alias_mask ? w.alias_mask + 1 : w.size;
+            if (span > bank.usable_bytes || span > bank.data.size()) continue;
             for (const auto &other : windows) {
                 if (&other != &w && w.base < other.base + other.size && other.base < w.base + w.size) {
                     ranges_.clear();
                     return;
                 }
             }
-            ranges_.push_back({static_cast<uint32_t>(w.base), w.base + w.size, &bank, w.width_mask});
+            ranges_.push_back({static_cast<uint32_t>(w.base), w.base + w.size, &bank,
+                               w.alias_mask ? static_cast<uint32_t>(w.alias_mask) : UINT32_MAX,
+                               w.width_mask, w.allow_write && !bank.read_only});
         }
     }
 
@@ -47,7 +54,8 @@ struct FlatMemory {
         const auto *range = find(addr, width);
         if (!range) return false;
         auto &bank = *range->bank;
-        const auto *src = bank.data.data() + (addr - range->base);
+        const auto offset = (addr - range->base) & range->mask;
+        const auto *src = bank.data.data() + offset;
         // Fixed-size copies also implement the bus's unaligned byte ordering.
         if (width == 4) std::memcpy(&val, src, 4);
         else if (width == 1) val = *src;
@@ -56,19 +64,20 @@ struct FlatMemory {
             std::memcpy(&half, src, 2);
             val = half;
         }
-        mark_bank_read(bank);
+        mark_bank_read(bank, offset, width);
         return true;
     }
 
     bool write(uint32_t addr, uint8_t width, uint32_t val) const {
         const auto *range = find(addr, width);
-        if (!range) return false;
+        if (!range || !range->writable) return false;
         auto &bank = *range->bank;
-        const auto offset = addr - range->base;
+        const auto offset = (addr - range->base) & range->mask;
         auto *dst = bank.data.data() + offset;
         if (width == 4) std::memcpy(dst, &val, 4);
         else if (width == 1) *dst = static_cast<uint8_t>(val);
         else std::memcpy(dst, &val, 2);
+        if (writes_) ++*writes_;
         mark_bank_write(bank, offset, width);
         return true;
     }
@@ -78,9 +87,12 @@ private:
         uint32_t base;
         uint64_t end;
         MemoryBank *bank;
+        uint32_t mask;
         uint8_t widths;
+        bool writable;
     };
     std::vector<Range> ranges_;
+    uint64_t *writes_ = nullptr;
 
     const Range *find(uint32_t addr, uint8_t width) const {
         if (width != 4 && width != 1 && width != 2) return nullptr;

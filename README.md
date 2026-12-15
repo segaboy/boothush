@@ -1,19 +1,13 @@
 # BootHush
 
-**Play [Tideworks](docs/idea0002-tideworks.md)** on the v10 custom board.
-Start the two-stage campaign with `out\Tideworks-Campaign\Play-Tideworks.cmd`
-or jump straight to the new power station with `Play-Relay.cmd` in that folder.
-Hold **F** to stop the sentry, step on both gold pads and cross the electric
-floor. Jump the striped ledge with **J** and use **Space** at the exit.
-
-The campaign uses 12 processors. The Master System, Atari 5200 and Game Boy
-now run the circuit latches, electric floor timer and sentry charge.
-The 3DO ARM60 and SNES ST018 draw 320×240 views through the
-[PS1 GPU](docs/idea0002-ps1-gpu.md) at 30 modeled views per second.
-The Genesis 68000 directs [Grieg and Beethoven](docs/idea0002-music.md)
-across 36 modeled sound sources. Build with `--campaign` and capture up to
-30 seconds of the full ensemble with `--evidence DIR --long-audio`.
-The single-stage `--gpu`, `--3d` and v8 builds remain available.
+**[Tideworks](https://github.com/segaboy/Tideworks)** is the independent
+three-stage game for the locked v10 board. Build it in a sibling checkout.
+Its Windows package uses **Space** to jump and **E** to interact. The
+[board monitor](docs/board-activity.md) shows live CPU and bank activity
+beside the 4:3 game. F2 toggles the display. Replay masks are unchanged.
+The [original two-stage guest](docs/idea0002-tideworks.md) stays in this
+repository as a frozen compatibility fixture for the v8-v10 tests.
+Develop new levels, guest features, art and music in Tideworks.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board_memory.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -26,10 +28,11 @@ public:
 
     // The board owns the live VRAM bank and optional one-bit-per-16-byte
     // write bitmap. Neither is erased by a GPU reset.
-    void reset(uint8_t *vram, uint8_t *written_bitmap = nullptr) {
+    void reset(uint8_t *vram, uint8_t *written_bitmap = nullptr, ByteFootprint *activity = nullptr) {
         *this = Ps1Gpu{};
         vram_ = vram;
         bitmap_ = written_bitmap;
+        activity_ = activity;
     }
 
     bool pending() const { return used_ != 0 || remaining_ != 0; }
@@ -84,6 +87,7 @@ public:
 private:
     uint8_t *vram_ = nullptr;
     uint8_t *bitmap_ = nullptr;
+    ByteFootprint *activity_ = nullptr;
     std::array<uint32_t, 9> packet_{};
     unsigned used_ = 0, needed_ = 0;
     unsigned upload_x_ = 0, upload_y_ = 0, width_ = 0, column_ = 0, remaining_ = 0;
@@ -190,6 +194,7 @@ private:
 
     uint16_t read(unsigned x, unsigned y) const {
         unsigned a = address(x, y);
+        if (activity_) activity_->read(a, 2);
         ++vram_reads;
         return static_cast<uint16_t>(vram_[a] | (vram_[a + 1] << 8));
     }
@@ -200,6 +205,7 @@ private:
         vram_[a + 1] = static_cast<uint8_t>(color >> 8);
         if (bitmap_) bitmap_[a >> 7] |= static_cast<uint8_t>(1u << ((a >> 4) & 7));
         if (a + 2 > high_water_written_offset) high_water_written_offset = a + 2;
+        if (activity_) activity_->mark(a, 2);
         ++pixels_written;
     }
 

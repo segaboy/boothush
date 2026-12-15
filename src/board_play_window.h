@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0a00
+#endif
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,6 +36,8 @@
 #pragma pop_macro("WIN32_LEAN_AND_MEAN")
 #endif
 
+#include "board_dashboard.h"
+
 namespace boothush::board {
 
 #if defined(_WIN32) && defined(BOOTHUSH_BOARD_WINDOW_TEST)
@@ -47,12 +53,43 @@ public:
     BoardPlayWindow &operator=(const BoardPlayWindow &) = delete;
 
 #ifdef _WIN32
-    ~BoardPlayWindow() { if (hwnd_) DestroyWindow(hwnd_); }
+    ~BoardPlayWindow() {
+        if (hwnd_) DestroyWindow(hwnd_);
+        if (old_context_) SetThreadDpiAwarenessContext(old_context_);
+    }
 
-    bool open(std::string &error, uint32_t play_mask = 511, [[maybe_unused]] bool double_rate = false)
+    bool configure_dashboard(const std::string &labels, std::string &err) {
+        return dashboard_.configure(labels, err);
+    }
+    void activity(const ActivityFrame &frame) { dashboard_.update(frame); }
+
+    bool save_dashboard(const std::string &path, const std::vector<uint8_t> &rgb, std::string &err) {
+        if (rgb.size() != 320 * 240 * 3 || !canvas_.resize(1920, 960)) {
+            err = "dashboard needs a 320x240 publication and an offscreen canvas";
+            return false;
+        }
+        latch(rgb, 320, 240);
+        draw(canvas_.dc, 1920, 960, 640);
+        return canvas_.save(path, err);
+    }
+
+    bool save_panel(const std::string &path, std::string &err) {
+        if (!canvas_.resize(640, 960)) {
+            err = "cannot allocate dashboard panel";
+            return false;
+        }
+        dashboard_.draw(canvas_.dc, 0, 640, 960);
+        return canvas_.save(path, err);
+    }
+
+    bool open(std::string &error, uint32_t play_mask = 511, [[maybe_unused]] bool double_rate = false,
+              bool dashboard = false, const std::string &labels = {})
     {
         if (hwnd_) return true;
+        configured_ = show_panel_ = dashboard;
+        if (dashboard && !configure_dashboard(labels, error)) return false;
         play_mask_ = play_mask;
+        old_context_ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WNDCLASSW wc{};
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpszClassName = L"BootHushBoardPlayWindow";
@@ -63,30 +100,18 @@ public:
             return false;
         }
 
-        constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        std::wstring title = L"BootHush  |  Click to focus  |  WASD move  |  Arrows or drag turn  |  ";
+        if (play_mask_ & 512u) title += L"Space jump  |  E use  |  ";
+        else title += L"E / Space use  |  ";
+        title += L"F / LCtrl fire  |  R restart  |  Esc quit";
+        if (configured_) title += L"  |  F2 panel  |  F11 size";
         RECT area{};
-        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0)) {
+        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
             area = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-        }
-        int w = 0, h = 0;
-        for (int scale = 4; scale > 0; --scale) {
-            RECT rect{0, 0, 320 * scale, 240 * scale};
-            if (!AdjustWindowRectEx(&rect, style, FALSE, 0)) {
-                error = "Could not size the board window, Win32 error " + std::to_string(GetLastError());
-                return false;
-            }
-            w = rect.right - rect.left;
-            h = rect.bottom - rect.top;
-            if (w <= area.right - area.left && h <= area.bottom - area.top) break;
-        }
-        std::wstring title = L"BootHush | Click to focus | W/S or Up/Down move | A/D strafe | "
-                             L"Left/Right or drag turn | Space use | F/LCtrl fire | ";
-        if (play_mask_ & 512u) title += L"J jump | ";
-        title += L"R restart | Esc quit";
+        const auto r = bounds(area, GetDpiForSystem());
         if (!CreateWindowExW(0, wc.lpszClassName, title.c_str(), style,
-                             area.left + (area.right - area.left - w) / 2,
-                             area.top + (area.bottom - area.top - h) / 2,
-                             w, h, nullptr, nullptr, wc.hInstance, this)) {
+                             r.left, r.top, r.right-r.left, r.bottom-r.top,
+                             nullptr, nullptr, wc.hInstance, this)) {
             error = "Could not create the board window, Win32 error " + std::to_string(GetLastError());
             return false;
         }
@@ -129,12 +154,7 @@ public:
     {
         if (!hwnd_ || width <= 0 || height <= 0 ||
             static_cast<uint64_t>(width) * height * 3 != rgb.size()) return;
-        pixels_.resize(rgb.size() / 3);
-        for (size_t i = 0; i < pixels_.size(); ++i) {
-            pixels_[i] = (uint32_t(rgb[3*i]) << 16) | (uint32_t(rgb[3*i+1]) << 8) | rgb[3*i+2];
-        }
-        width_ = width;
-        height_ = height;
+        latch(rgb, width, height);
         InvalidateRect(hwnd_, nullptr, FALSE);
         UpdateWindow(hwnd_);
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
@@ -150,6 +170,41 @@ public:
 
 private:
     HWND hwnd_ = nullptr;
+    DPI_AWARENESS_CONTEXT old_context_ = nullptr;
+    BoardDashboard dashboard_;
+    BoardCanvas canvas_;
+    bool show_panel_ = false, configured_ = false, compact_ = false;
+    static constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+    // Pick whole 4:3 units after reserving the monitor, including on a
+    // scaled desktop. F11 resizes without entering a modal drag loop.
+    RECT bounds(RECT work, UINT dpi) const {
+        RECT trim{};
+        AdjustWindowRectExForDpi(&trim, style, FALSE, 0, dpi);
+        const int tw = trim.right-trim.left, th = trim.bottom-trim.top;
+        const int avail_w = std::max(4, int(work.right-work.left) - tw);
+        const int avail_h = std::max(3, int(work.bottom-work.top) - th);
+        int units = std::min({avail_h / 3, avail_w / (show_panel_ ? 6 : 4),
+                              MulDiv(320, dpi, 96)});
+        if (compact_) units = std::min(units, std::max(220, units*3/4));
+        if (!configured_ && units >= 80) units = std::min(4, units/80)*80;
+        const int w = units * (show_panel_ ? 6 : 4) + tw, h = units*3 + th;
+        const auto x = (work.left + work.right - w)/2;
+        const auto y = (work.top + work.bottom - h)/2;
+        return {x, y, x+w, y+h};
+    }
+    void refit(UINT dpi, RECT *suggestion = nullptr) {
+        const auto monitor = suggestion ? MonitorFromRect(suggestion, MONITOR_DEFAULTTONEAREST) :
+                                          MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor, &info)) return;
+        const auto r = bounds(info.rcWork, dpi);
+        SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
     unsigned presented_ = 0;
     bool double_rate_ = false;
@@ -165,7 +220,7 @@ private:
     int drag_x_ = 0;
     bool dragging_ = false;
 
-    static uint32_t binding(WPARAM key, LPARAM flags)
+    uint32_t binding(WPARAM key, LPARAM flags) const
     {
         switch (key) {
         case 'W': return 1;
@@ -174,10 +229,10 @@ private:
         case 'D': return 8;
         case VK_LEFT: return 16;
         case VK_RIGHT: return 32;
-        case VK_SPACE: return 64;
+        case 'E': return 64;
+        case VK_SPACE: return (play_mask_ & 512u) ? 512 : 64;
         case 'F': return 128;
         case 'R': return 256;
-        case 'J': return 512;
         case VK_UP: return 1024;
         case VK_DOWN: return 2048;
         case VK_LCONTROL: return 4096;
@@ -192,18 +247,21 @@ private:
         dragging_ = false;
     }
 
-    void paint()
-    {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd_, &ps);
-        RECT client{};
-        GetClientRect(hwnd_, &client);
-        int scale = 4;
-        while (scale > 1 && (width_ > client.right / scale || height_ > client.bottom / scale)) --scale;
-        const int w = width_ * scale, h = height_ * scale;
-        if (w != client.right || h != client.bottom) {
-            PatBlt(dc, 0, 0, client.right, client.bottom, BLACKNESS);
+    void latch(const std::vector<uint8_t> &rgb, int width, int height) {
+        pixels_.resize(rgb.size() / 3);
+        for (size_t i = 0; i < pixels_.size(); ++i) {
+            pixels_[i] = (uint32_t(rgb[3*i]) << 16) | (uint32_t(rgb[3*i+1]) << 8) | rgb[3*i+2];
         }
+        width_ = width;
+        height_ = height;
+    }
+
+    void draw(HDC dc, int width, int height, int panel) {
+        const int left = width-panel;
+        const int unit = std::min(left/4, height/3);
+        const int w = unit*4, h = unit*3;
+        if (left != w || height != h || pixels_.empty())
+            PatBlt(dc, 0, 0, left, height, BLACKNESS);
         if (!pixels_.empty()) {
             BITMAPINFO dib{};
             dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -213,9 +271,22 @@ private:
             dib.bmiHeader.biBitCount = 32;
             dib.bmiHeader.biCompression = BI_RGB;
             SetStretchBltMode(dc, COLORONCOLOR);
-            StretchDIBits(dc, (client.right - w) / 2, (client.bottom - h) / 2, w, h,
+            StretchDIBits(dc, (left - w) / 2, (height - h) / 2, w, h,
                           0, 0, width_, height_, pixels_.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
         }
+        if (panel) dashboard_.draw(dc, left, panel, height);
+    }
+
+    void paint() {
+        PAINTSTRUCT ps{};
+        HDC target = BeginPaint(hwnd_, &ps);
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        int w = client.right, h = client.bottom;
+        if (show_panel_ && canvas_.resize(w,h)) {
+            draw(canvas_.dc,w,h,std::min(w/3,h*2/3));
+            BitBlt(target, 0, 0, w, h, canvas_.dc, 0, 0, SRCCOPY);
+        } else draw(target,w,h,0);
         EndPaint(hwnd_, &ps);
     }
 
@@ -238,7 +309,18 @@ private:
                     DestroyWindow(hwnd);
                     return 0;
                 }
-                const uint32_t bit = binding(key, data);
+                if (self->configured_ && (key == VK_F2 || key == VK_F11)) {
+                    if (key == VK_F2) self->show_panel_ = !self->show_panel_;
+                    else self->compact_ = !self->compact_;
+                    self->refit(GetDpiForWindow(hwnd));
+                    return 0;
+                }
+                if (self->show_panel_ && (key == VK_PRIOR || key == VK_NEXT)) {
+                    self->dashboard_.flip(key == VK_NEXT ? 1 : -1);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                const uint32_t bit = self->binding(key, data);
                 self->held_ |= bit;
                 self->taps_ |= bit;
                 self->m68k_taps_ |= bit;
@@ -246,10 +328,14 @@ private:
             return 0;
         case WM_SYSKEYUP:
         case WM_KEYUP:
-            self->held_ &= ~binding(key, data);
+            self->held_ &= ~self->binding(key, data);
             break;
         case WM_LBUTTONDOWN:
             if (self->focused()) {
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                if (self->show_panel_ && static_cast<short>(LOWORD(data)) >=
+                        client.right - std::min(client.right/3, client.bottom*2/3)) return 0;
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
                 self->dragging_ = TrackMouseEvent(&tracking) != FALSE;
                 self->drag_x_ = static_cast<short>(LOWORD(data));
@@ -285,6 +371,9 @@ private:
         case WM_ACTIVATE:
             if (LOWORD(key) == WA_INACTIVE) self->clear_input();
             break;
+        case WM_DPICHANGED:
+            self->refit(HIWORD(key), reinterpret_cast<RECT *>(data));
+            return 0;
         case WM_SIZE:
             if (key == SIZE_MINIMIZED) self->clear_input();
             break;
@@ -309,7 +398,16 @@ private:
         return DefWindowProcW(hwnd, message, key, data);
     }
 #else
-    bool open(std::string &error, uint32_t = 511, bool = false)
+    bool configure_dashboard(const std::string &, std::string &error) {
+        error = "Board dashboard rendering requires Windows";
+        return false;
+    }
+    void activity(const ActivityFrame &) {}
+    bool save_dashboard(const std::string &, const std::vector<uint8_t> &, std::string &error) {
+        return configure_dashboard({}, error);
+    }
+    bool save_panel(const std::string &, std::string &error) { return configure_dashboard({}, error); }
+    bool open(std::string &error, uint32_t = 511, bool = false, bool = false, const std::string & = {})
     {
         error = "The custom board play window requires Windows";
         return false;

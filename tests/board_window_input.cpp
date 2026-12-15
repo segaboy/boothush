@@ -21,34 +21,34 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
     // Start with overlapping movement bindings, lose focus, then verify that
     // an ignored key and a between-poll restart tap cannot stick.
     if (jump_enabled) {
-        // V9 inserts a poll before focus loss. J is up while Up remains
+        // V9 inserts a poll before focus loss. Space is up while Up remains
         // held. The original sequence resumes one presentation later.
         if (frame == 2) {
-            post(WM_KEYUP, 'J');
+            post(WM_KEYUP, VK_SPACE);
             return;
         }
         if (frame > 2) --frame;
     }
-    // Only the test CLI can opt into this extension. Keep Space held
+    // Only the test CLI can opt into this extension. Keep E held
     // across the first exit, release, then tap it to leave the score card.
     // Loading does not publish frames, so the next event targets spawn.
     if (campaign && frame >= 112) {
         switch (frame) {
-        case 112: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_SPACE); break;
-        case 114: post(WM_KEYUP, VK_SPACE); break;
-        case 115: post(WM_KEYDOWN, VK_SPACE); post(WM_KEYUP, VK_SPACE); break;
+        case 112: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, 'E'); break;
+        case 114: post(WM_KEYUP, 'E'); break;
+        case 115: post(WM_KEYDOWN, 'E'); post(WM_KEYUP, 'E'); break;
         case 116: post(WM_KEYDOWN, 'W'); break;
-        case 132: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_SPACE); post(WM_KEYUP, VK_SPACE); break;
-        case 133: post(WM_KEYDOWN, 'F'); break;
-        case 150: post(WM_KEYUP, 'F'); post(WM_KEYDOWN, 'W'); break;
+        case 132: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, 'E'); post(WM_KEYUP, 'E'); break;
+        case 133: post(WM_KEYDOWN, VK_CONTROL); break;
+        case 150: post(WM_KEYUP, VK_CONTROL); post(WM_KEYDOWN, 'W'); break;
         case 171: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_RIGHT); break;
         case 187: post(WM_KEYUP, VK_RIGHT); post(WM_KEYDOWN, 'W'); break;
         case 209: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, 'A'); break;
         case 230: post(WM_KEYUP, 'A'); post(WM_KEYDOWN, 'D'); break;
         case 240: post(WM_KEYUP, 'D'); post(WM_KEYDOWN, 'W'); break;
-        case 253: post(WM_KEYDOWN, 'J'); break;
-        case 254: post(WM_KEYUP, 'J'); break;
-        case 271: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_SPACE); post(WM_KEYUP, VK_SPACE); break;
+        case 253: post(WM_KEYDOWN, VK_SPACE); break;
+        case 254: post(WM_KEYUP, VK_SPACE); break;
+        case 271: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, 'E'); post(WM_KEYUP, 'E'); break;
         case 273: post(WM_KEYDOWN, VK_ESCAPE); break;
         }
         return;
@@ -56,16 +56,23 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
     switch (frame) {
     case 0:
         post(WM_SETFOCUS);
+        post(WM_KEYDOWN, VK_F2);
+        post(WM_KEYDOWN, VK_F2, 1L << 30); // auto-repeat cannot toggle twice
+        post(WM_KEYDOWN, VK_F2);
+        post(WM_KEYDOWN, VK_F11);
+        post(WM_KEYDOWN, VK_F11);
+        post(WM_KEYDOWN, VK_NEXT);
+        post(WM_KEYDOWN, VK_PRIOR);
         post(WM_KEYDOWN, 'W');
         post(WM_KEYDOWN, VK_UP);
         post(WM_KEYUP, 'W');
-        if (jump_enabled) post(WM_KEYDOWN, 'J');
+        if (jump_enabled) post(WM_KEYDOWN, VK_SPACE);
         break;
     case 2:
-        if (jump_enabled) post(WM_KEYDOWN, 'J'); // clear held and pending J on focus loss
+        if (jump_enabled) post(WM_KEYDOWN, VK_SPACE); // clear held and pending Space on focus loss
         post(WM_KILLFOCUS);
         post(WM_KEYDOWN, VK_RIGHT);
-        if (jump_enabled) post(WM_KEYDOWN, 'J'); // ignored when unfocused
+        if (jump_enabled) post(WM_KEYDOWN, VK_SPACE); // ignored when unfocused
         break;
     case 3:
         post(WM_SETFOCUS);
@@ -77,12 +84,14 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
         break;
     case 20:
         post(WM_KEYUP, 'W');
-        post(WM_KEYDOWN, VK_SPACE);
-        post(WM_KEYUP, VK_SPACE);
+        post(WM_KEYDOWN, 'E');
+        post(WM_KEYUP, 'E');
         break;
     case 21:
         post(WM_KEYDOWN, VK_UP);
         post(WM_KEYDOWN, 'F');
+        post(WM_KEYDOWN, VK_CONTROL);
+        post(WM_KEYUP, VK_CONTROL); // releasing the alias must keep F down
         break;
     case 64:
         post(WM_KEYUP, VK_UP);
@@ -96,15 +105,19 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
     case 94:
         // Fourteen forward polls on the stairs, one forward jump,
         // then seventeen more forward polls before using the exit.
-        if (jump_enabled) post(WM_KEYDOWN, 'J');
+        if (jump_enabled) post(WM_KEYDOWN, VK_SPACE);
         break;
     case 95:
-        if (jump_enabled) post(WM_KEYUP, 'J');
+        if (jump_enabled) post(WM_KEYDOWN, VK_SPACE, 1L << 30);
+        break;
+    case 111:
+        // Hold through landing. A fresh jump would change the final state.
+        if (jump_enabled) post(WM_KEYUP, VK_SPACE);
         break;
     case 112:
         post(WM_KEYUP, 'W');
-        post(WM_KEYDOWN, VK_SPACE);
-        post(WM_KEYUP, VK_SPACE);
+        post(WM_KEYDOWN, 'E');
+        post(WM_KEYUP, 'E');
         break;
     case 114:
         post(WM_KEYDOWN, VK_ESCAPE);

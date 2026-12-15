@@ -1,5 +1,12 @@
 # Tideworks | The Sluice and Relay
 
+> Historical v8-v10 qualification fixture from commit 25c16a4. New game
+> development and packaging live at [Tideworks](https://github.com/segaboy/Tideworks).
+> Rebuilds with current BootHush use Space to jump and E to interact on
+> jump-enabled boards. The old guest artwork and launch text still refer to
+> the original controls. This guide describes the original packaged binaries.
+> See [board activity](board-activity.md) for offscreen monitoring.
+
 Open **`out\Tideworks-Campaign\Play-Tideworks.cmd`** on Windows to start
 The Sluice. **`Play-Relay.cmd`** in the same folder goes straight to level
 two. Keep the package together. To launch from another folder, make a
