@@ -2,6 +2,7 @@
 // A .bhm selects from a verified inventory. It cannot inject a backend, a
 // host library or a guest image. The ordinary board validator is authoritative.
 #include "board_model.h"
+#include "board_raster_catalog.h"
 #include "board_path.h"
 #include "custom_board.h"
 
@@ -238,16 +239,17 @@ struct Assembly {
         }
     }
 
-    // The v10-v17 display and local processors share one fixed ABI. Select
+    // The v10-v18 display and local processors share one fixed ABI. Select
     // their complete socket group when requested, keeping ordinary memory
     // and CPU boards independent of the game's display stack.
     bool display_group() {
         const int version = static_cast<int>(base.at("guest_abi").at("version").as_int());
-        if (!automatic || version < 10 || version > 17) return false;
+        if (!automatic || version < 10 || version > 18) return false;
         static const Ids sockets{"ps1_gpu", "pvr2_display", "pvr2_ta", "ps1_gte", "n64_rsp_scalar",
                                  "jaguar_gpu", "sega32x_vdp_direct", "saturn_vdp1", "saturn_vdp2"};
         const bool needed = std::any_of(selected.begin(), selected.end(), [&](const auto &id) {
-            return sockets.count(chips.at(id).at("backend_kind").as_string()) || id == "board.play_controls";
+            const auto &kind = chips.at(id).at("backend_kind").as_string();
+            return sockets.count(kind) || raster_slot(kind) != raster_count || id == "board.play_controls";
         });
         if (!needed) return false;
         for (const auto &[id, device] : chips)

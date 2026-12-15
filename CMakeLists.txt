@@ -121,6 +121,9 @@ if(BUILD_TESTING)
     add_test(NAME board_public_api COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/board_api_fixture.py" "$<TARGET_FILE:boothush_board_api_test>")
     set_tests_properties(board_public_api PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    add_test(NAME machine_raster COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raster_board.py")
+    set_tests_properties(machine_raster PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     foreach(suite IN ITEMS examples player sdk validation)
         add_test(NAME machine_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_${suite}.py" "$<TARGET_FILE:boothush>")
@@ -222,6 +225,13 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_rsp_test PRIVATE -static)
     endif()
     add_test(NAME board_rsp COMMAND boothush_rsp_test)
+    add_executable(boothush_board_raster_test tests/board_raster_test.cpp)
+    target_compile_features(boothush_board_raster_test PRIVATE cxx_std_20)
+    target_include_directories(boothush_board_raster_test PRIVATE src)
+    if(MINGW)
+        target_link_options(boothush_board_raster_test PRIVATE -static)
+    endif()
+    add_test(NAME board_raster COMMAND boothush_board_raster_test)
     add_executable(boothush_board_activity_test tests/test_board_activity.cpp)
     target_compile_features(boothush_board_activity_test PRIVATE cxx_std_20)
     target_include_directories(boothush_board_activity_test PRIVATE src)

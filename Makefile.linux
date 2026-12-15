@@ -88,7 +88,10 @@ HOST_QUAKE_TESTS := quake_pvs_reference_test quake_wad_loader_test
 else ifneq ($(BOOTHUSH_GUEST_ONLY),ON)
 $(error BOOTHUSH_GUEST_ONLY must be ON or OFF)
 endif
-CXX_TESTS := $(addprefix $(TESTBIN)/,$(addsuffix _test,$(DEVICE_TESTS)) x64_boot_services_test x64_efi_memory_test x64_efi_guest_test x64_pe_loader_test x64_soft_probe_test nes_cpu_test nes_public_api_test $(HOST_QUAKE_TESTS))
+$(TESTBIN)/board_raster_test: tests/board_raster_test.cpp $(wildcard tests/raster_*.h src/board_raster*.h) src/board_memory.h
+	@mkdir -p $(TESTBIN)
+	$(CXX) $(CXXFLAGS) $< -o $@
+CXX_TESTS := $(addprefix $(TESTBIN)/,board_raster_test $(addsuffix _test,$(DEVICE_TESTS)) x64_boot_services_test x64_efi_memory_test x64_efi_guest_test x64_pe_loader_test x64_soft_probe_test nes_cpu_test nes_public_api_test $(HOST_QUAKE_TESTS))
 PYTHON ?= python3
 PYTHON_TEST_TIMEOUT ?= 300
 .PHONY: check

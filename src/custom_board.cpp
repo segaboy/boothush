@@ -26,6 +26,7 @@
 #include "board_pvr_ta.h"
 #include "board_32x_vdp.h"
 #include "board_vdp1.h"
+#include "board_raster.h"
 #include "board_retro_cpus.h"
 #include "board_scheduler.h"
 #include "board_sh4.h"
@@ -577,6 +578,19 @@ public:
     PvrTa ta;
     bool ta_present = false;
     MemoryBank *ta_vram = nullptr;
+    std::map<std::string, RasterPort> raster_ports;
+    void report_raster(JsonValue &devices) const {
+        for (const auto &[id, port] : raster_ports) {
+            auto &item = devices[id];
+            item["commands"] = port.commands;
+            item["register_writes"] = port.writes;
+            item["result_reads"] = port.result_reads;
+            item["uploaded_bytes"] = port.uploads;
+            item["downloaded_bytes"] = port.downloads;
+            item[port.slot == 19 ? "dma_bytes" : "output_samples"] =
+                uint64_t(port.commands * (port.slot == 19 ? 32 : 8));
+        }
+    }
     Vdp2 vdp2;
     bool has_saturn_background = false;
     JsonValue vdp2_report() const {
@@ -867,6 +881,7 @@ public:
                 row["registered"] = chip.implemented;
                 row["clock_hz"] = chip.hz;
             }
+            if (!raster_ports.empty()) report_raster(doc["raster"]);
             if (pvr_present) doc["gpus"]["dreamcast.pvr2_clx2"] = pvr_report();
             if (has_saturn_background) doc["gpus"]["saturn.vdp2"] = vdp2_report();
             if (has_saturn_video) doc["gpus"]["saturn.vdp1"] = vdp1_report();
@@ -1228,6 +1243,8 @@ public:
             } else if ((bk == "pvr2_display" || bk == "pvr2_ta") && id == "dreamcast.pvr2_clx2") {
                 ta_present = bk == "pvr2_ta";
                 pvr_present = true;
+            } else if (auto slot = raster_slot(bk); slot != raster_count) {
+                raster_ports[id].slot = slot;
             } else if (bk == "saturn_vdp2" && id == "saturn.vdp2") {
                 has_saturn_background = true;
             } else if (bk == "saturn_vdp1" && id == "saturn.vdp1") {
@@ -1239,6 +1256,20 @@ public:
             }
         }
 
+        for (auto &[id, port] : raster_ports) {
+            const auto &binding = raster_sockets[port.slot];
+            auto attach = [&](const char *name, MemoryBank *&dst) {
+                auto found = banks.find(name);
+                if (found == banks.end() || found->second.read_only) {
+                    err = id + " requires writable local memory " + name;
+                    return false;
+                }
+                dst = &found->second;
+                return true;
+            };
+            if (!attach(binding.bank, port.io.bank) ||
+                (binding.second && !attach(binding.second, port.io.second))) return false;
+        }
         if (!cartridges.init(lock, banks, err)) return false;
         if (abi.has("player_io")) {
             const auto &port = abi.at("player_io");
@@ -1523,6 +1554,16 @@ public:
             trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                           "unavailable processor or invalid control register", pc, addr, width, now_ns);
             return 0;
+        }
+        if (!raster_ports.empty() && addr >= raster_base && addr < raster_base + raster_count*raster_stride) {
+            auto it = raster_ports.find(w->target_id);
+            if (it != raster_ports.end()) {
+                uint32_t value = 0;
+                if (width != 4 || !it->second.read(uint32_t(addr - w->base), value))
+                    trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                                  "invalid raster data or register", pc, addr, width, now_ns);
+                return value;
+            }
         }
         if (has_saturn_background && w->target_id == "saturn.vdp2") {
             uint32_t value = 0;
@@ -1869,6 +1910,21 @@ public:
             trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
                           "unavailable processor or invalid control command", pc, addr, width, now_ns);
             return;
+        }
+        if (!raster_ports.empty() && addr >= raster_base && addr < raster_base + raster_count*raster_stride) {
+            auto it = raster_ports.find(w->target_id);
+            if (it != raster_ports.end()) {
+                const auto off = uint32_t(addr - w->base);
+                if (width != 4 || !it->second.write(off, val))
+                    trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                                  "invalid raster command or memory extent", pc, addr, width, now_ns);
+                else if (off == 0x20) {
+                    // Fixed board cost per result lane, not a donor clock simulation.
+                    waits_out += 8;
+                    record_trace(now_ns, master, w->target_id, "raster_command", pc, addr, val, width, waits_out);
+                }
+                return;
+            }
         }
         if (has_saturn_background && w->target_id == "saturn.vdp2") {
             if (width != 2 || !vdp2.write(uint32_t(addr - w->base), val))
@@ -4240,6 +4296,8 @@ static int run_custom_board(int argc, const char *const *argv) {
         manifest["video"]["native_width"] = int(machine.screen_width());
         manifest["video"]["native_height"] = int(machine.screen_height());
     }
+
+    if (!machine.raster_ports.empty()) machine.report_raster(manifest["devices"]);
 
     // Sync SPC700 ARAM read/write counts into the physical snes.aram_64k bank record
     if (machine.spc700_active && machine.banks.count("snes.aram_64k")) {

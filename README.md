@@ -25,7 +25,8 @@ firmware download, external emulator or graphics window is required.
 | [Atari 7800 + Dreamcast](boards/atari-dreamcast.bhm) | A 6502C selects pages of Dreamcast SDRAM through a 16-bit register. | The final byte of the 16 MiB bank is `5a`. The same CPU address on another page holds `27`. |
 | [NES + Genesis](boards/nes-genesis.bhm) | A 2A03 program drives the SN76489 and YM2612 through byte ports. | Inspect the two WAV stems and their mix. |
 | [N64 + five 16-bit systems](boards/mips-16bit.bhm) | A VR4300 sends a byte to the SNES, Genesis, Sega CD, Neo Geo and 32X processors in sequence. | Five replies turn `A` into `F`. Change the input and the result changes too. |
-| [All chips](boards/all-chips.bhm) | Select the entire v17 reference board, preserving its wiring and exact lock hash. | See which parts have implementations and which still need work. |
+| [All chips v18](boards/all-chips-v18.bhm) | Keep the v17 display stack and add 25 [raster and DMA ports](docs/raster.md). | Check both ARM masters with `--strict-full`. |
+| [All chips v17](boards/all-chips.bhm) | Select the entire v17 reference board, preserving its wiring and exact lock hash. | See which parts have implementations and which still need work. |
 
 From the checkout, after building, run any of these PowerShell commands.
 Use a fresh output directory on each run.
@@ -129,12 +130,14 @@ build, optional shared library and host limitations.
 
 ## What the numbers mean
 
-The v17 inventory has **254 entries from 26 donor systems and board helpers**.
-BootHush recognizes implementations for **229**. The count includes memory,
+The v18 reference provides **254 registered models** across the same 26
+donor systems and board helpers. Its [new devices](docs/raster.md) implement
+specific operations, including tile fetches, blits, color math, scanout
+samples and a DMA transfer. The frozen v17 reference still has **229**. The count includes memory,
 bridges and subfunctions. It measures available models. It says nothing
 about how much work a particular game assigns to each chip.
 
-- **25 entries lack a backend.** Use `--strict-full` to reject boards with
+- **25 v17 entries lack a backend.** Use `--strict-full` to reject boards with
   unsupported entries. Check runtime evidence for actual processor, memory,
   video and sound activity.
 - Some devices require a specific group of processors, banks and registers.

@@ -305,3 +305,10 @@ again, and executes the recovered sector in that same boot.
 Mac floppy images start write-protected. See the [Mac floppy notes](mac-floppy.md) for the private snapshot write path. Mac mouse edge spacing and the VBL guard are configurable delivery controls. The model and its timing have not been established against a physical Macintosh. An emulator run alone does not establish physical-hardware behavior or historical System 1 compatibility.
 
 The checked Mac and PC fixtures live in local ClasSICK directories and are optional inputs to BootHush tests. Existing ClasSICK scripts retain their current interface. Update them when they should consume multiple ranges, readiness-relative schedules, or the 286 witness. Run `ctest` with `BOOTHUSH_CLASSICK_LIVE_ROM` set to the intended pinned fixture and inspect its explicit fixture result when verifying the Mac integration.
+
+## Custom board v18
+
+The optional [raster and DMA bridge](raster.md) extends the custom machine.
+The existing v17 fixture, fixed Macintosh and 286 interfaces are unchanged.
+Tools can use the v18 catalog and strict validation to distinguish installed
+models from the command and result counters in run evidence.

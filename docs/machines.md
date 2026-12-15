@@ -146,6 +146,16 @@ reference selection. Selecting `"all"` without overrides returns the exact
 base lock. Existing `boothush.selection.v1` catalog builds remain supported
 by `--board-resolve`.
 
+## Selecting v18
+
+[All chips v18](../boards/all-chips-v18.bhm) adds 50 register apertures and
+76 routes. Start with `idea0002-full-v18.lock.json` for these functions.
+The existing `all-chips.bhm` remains pinned to v17. Use the
+[raster register guide](raster.md) for the per-device formats. Automatic
+selection adds the local RAM and the shared display group. An instance
+can be registered without executing commands in a particular program.
+Existing guests continue to require their original lock hashes.
+
 ## Growing the inventory
 
 The file format has no enumeration of donors, chips or CPU generations.

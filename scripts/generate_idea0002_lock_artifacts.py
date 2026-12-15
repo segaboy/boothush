@@ -146,13 +146,20 @@ def generate(lock_path: Path, out_prefix: Path):
         "helper_reset_ctrl", "helper_bank_selector", "helper_arbiter",
         "helper_compositor", "helper_mixer",
     }
+    raster_backends = {}
+    if abi.get("version") == 18:
+        if __package__:
+            from .generate_idea0002_v18 import BACKENDS as raster_backends
+        else:
+            from generate_idea0002_v18 import BACKENDS as raster_backends
     rows = []
-    generic = lock["board_id"] in {f"idea0002-full-v{v}" for v in range(11, 18)}
+    generic = lock["board_id"] in {f"idea0002-full-v{v}" for v in range(11, 19)}
     for inst in lock["instances"]:
         if inst.get("disabled"):
             continue
         job, consumer = default_job_for(inst)
-        impl = inst.get("backend_kind", "unimplemented") in implemented_kinds
+        kind = inst.get("backend_kind", "unimplemented")
+        impl = kind in implemented_kinds or (kind is not None and kind == raster_backends.get(inst["instance_id"]))
         status = "implemented" if impl else "unimplemented"
         if generic:
             status = "registered" if impl else "unimplemented"
