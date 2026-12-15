@@ -396,6 +396,43 @@ class GpuTests(unittest.TestCase):
             if track:
                 self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
 
+    def test_opaque_cached_page_boundaries_and_flat_edges(self):
+        # Draw a skewed 8bpp quad ending at the last byte in row 255,
+        # followed by a page that wraps into column zero. Match a scalar
+        # 4bpp draw, including CLUT transparency and nonzero masked black.
+        def draw(wide, tracking):
+            arm = Guest()
+            arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+            arm.write(0, 0xe3000000 | X | (Y << 10),
+                      0xe4000000 | (X + 195) | ((Y + 143) << 10), 0xe1000200,
+                      0x02ff0000, point(0, 0), pair(320, 150),
+                      0xa0000000, pair(512, 256), pair(4, 1), 0x03e08001, 0xffdf0000,
+                      0xa0000000, pair(640 + 63, 254), pair(1, 2), 0x01233210,
+                      0xa0000000, pair(1022, 254), pair(2, 2), 0x03020100, 0x00010203,
+                      0xa0000000, pair(62, 254), pair(2, 2), 0x03020100, 0x00010203)
+            for i, page in enumerate((0x8e, 0x8f)):
+                x = 90*i
+                arm.write(0, 0x2c9a5510, point(x-8, 15), 0x4020ffff,
+                          point(x+104, 1), ((page if wide else 0x0a) << 16) | 0xfefc,
+                          point(x+18, 152), 0xfeff, point(x+108, 136), 0xfffc)
+            # Force the mask on a flat, clipped quad and overwrite only
+            # unprotected pixels with a second flat triangle.
+            arm.write(0, 0xe6000001, 0x280000ff,
+                      point(-4, 0), point(25, 0), point(0, 8), point(36, 13),
+                      0xe6000002, 0x2000ff00, point(-8, 0), point(0, 26), point(52, 0))
+            arm.code.extend((0xe3a03405, 0xe5831008))
+            return self.boot((arm.image(), Guest(worker=True).image()), activity=tracking)
+
+        reference, expected = draw(False, True)
+        self.assertEqual(expected[:3], bytes(RED))
+        self.assertEqual(expected[90:93], bytes(GREEN))
+        for tracking in (False, True):
+            result, rgb = draw(True, tracking)
+            self.assertEqual(rgb, expected)
+            self.assertEqual(result["devices"]["ps1.gpu"], reference["devices"]["ps1.gpu"])
+            if tracking:
+                self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
+
     def test_indexed_palette_feedback_in_draw_order(self):
         # The CLUT is on the first row of the target. Modulating the first
         # pixel changes the color sampled by every later pixel.

@@ -1,5 +1,6 @@
 #pragma once
 #include "board_ps1_gpu.h"
+#include "board_vdp2.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -39,10 +40,11 @@ struct Pvr2Display {
         }
     }
     bool present(const std::vector<uint8_t> &vram, ByteFootprint *stats, const Ps1Gpu &gpu,
-                 std::vector<uint8_t> &rgb) {
+                 std::vector<uint8_t> &rgb, Vdp2 *background = nullptr) {
         if (!(ctrl & 1) || !size) return false;
         const unsigned pitch = ((size & 1023u) + (size >> 20)) * 4;
         if (uint64_t(start) + 479* pitch + 1280 > vram.size()) return false;
+        if (background && (!background->vram || background->vram->data.size() != 524288)) return false;
         rgb.resize(640*480*3);
         std::array<uint16_t,640> row;
         auto *p = rgb.data();
@@ -52,6 +54,10 @@ struct Pvr2Display {
             if (stats) stats->read(offset, 1280);
             const auto *src = vram.data() + offset;
             bool layer = gpu.wide_row(y, row.data());
+            if (background && background->enabled && y < 256) {
+                background->compose(y, layer, row);
+                layer = true;
+            }
             for (unsigned x=0; x<640; ++x) {
                 unsigned r, g, b;
                 if (layer && row[x]) {

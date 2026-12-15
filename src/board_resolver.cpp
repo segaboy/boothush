@@ -60,7 +60,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "pvr2_display",
         "pvr2_ta",
         "sega32x_vdp_direct",
-        "saturn_vdp1",
+        "saturn_vdp1", "saturn_vdp2",
         "ps1_spu",
         "nes_apu",
         "snes_spc700",
@@ -178,7 +178,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     const auto &maps = lock.at("address_maps").as_array();
     const auto &display = lock.at("output_contracts").at("play_display");
     constexpr int vram32_base = 0x0d000000, fifo_base = 0x10000000;
-    const bool ta = abi.at("version").as_int() == 16;
+    const bool ta = abi.at("version").as_int() >= 16;
     const auto &routes = lock.at("routes").as_array();
     const auto ta_routes = std::count_if(routes.begin(), routes.end(), [](const JsonValue &rt) {
         const auto &proto = rt.at("protocol").as_string();
@@ -223,7 +223,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 16 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 17 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -383,6 +383,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     constexpr auto rsp = "n64.rsp", vr = "n64.cpu_vr4300", imem = "n64.rsp_imem_4k", dmem = "n64.rsp_dmem_4k";
     constexpr auto gpu = "jaguar.tom_gpu", host = "jaguar.cpu_m68000", local = "jaguar.tom_local_ram_4k";
     constexpr auto vdp = "sega32x.vdp_315_5781", fb0 = "sega32x.fb_dram_0_128k", fb1 = "sega32x.fb_dram_1_128k";
+    constexpr auto vdp2 = "saturn.vdp2", bitmap = "saturn.vdp2_vram_512k";
     constexpr auto vdp1 = "saturn.vdp1", sprites = "saturn.vdp1_vram_512k", low = "saturn.work_ram_low_1m";
     const auto &screen = lock.at("output_contracts").at("play_display");
     for (const auto &[id, inst] : instances) {
@@ -391,6 +392,10 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             return false;
         }
         const auto &kind = inst->at("backend_kind").as_string();
+        if (kind == "saturn_vdp2" && (id != vdp2 || version < 17)) {
+            make_error(r, "invalid_saturn_vdp2", "Saturn background requires its v17 socket", {id});
+            return false;
+        }
         if (kind == "saturn_vdp1" && (id != vdp1 || version < 15)) {
             make_error(r, "invalid_saturn_vdp1", "Saturn sprite scanout requires its v15 socket", {id});
             return false;
@@ -428,6 +433,18 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     if (version < 15 && (saturn_windows || saturn_routes || screen.has("saturn_vdp1_overlay") ||
         abi.has("saturn_vdp1_base") || abi.has("saturn_vdp1_vram_base") || abi.has("saturn_low_base"))) {
         make_error(r, "invalid_saturn_vdp1", "Saturn sprite and low RAM wiring requires v15", {vdp1, low});
+        return false;
+    }
+    const auto bg_part = [&](const std::string &id) { return id == vdp2 || id == bitmap; };
+    const auto bg_windows = std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
+        return bg_part(w.at("master_id").as_string()) || bg_part(w.at("target_id").as_string());
+    });
+    const auto bg_routes = std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
+        return bg_part(rt.at("from_id").as_string()) || bg_part(rt.at("to_id").as_string());
+    });
+    if (version < 17 && (bg_windows || bg_routes || screen.has("saturn_vdp2_background") ||
+        abi.has("saturn_vdp2_base") || abi.has("saturn_vdp2_vram_base"))) {
+        make_error(r, "invalid_saturn_vdp2", "Saturn background wiring requires v17", {vdp2, bitmap});
         return false;
     }
     if (version < 12 && !abi.has("sh2_secondary_base")) return true;
@@ -501,7 +518,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 16) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 17) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -666,8 +683,50 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         make_error(r, "invalid_display_mode", "invalid VDP1 internal layer for PVR2", {vdp1});
         return false;
     }
-    return wire(vdp1, sprites, "memory_bus", "saturn_vdp1_words", 16) &&
-           wire(vdp1, "dreamcast.pvr2_clx2", "video_scanout", "saturn_vdp1_bgr555_overlay", 16);
+    if (!wire(vdp1, sprites, "memory_bus", "saturn_vdp1_words", 16) ||
+        !wire(vdp1, "dreamcast.pvr2_clx2", "video_scanout", "saturn_vdp1_bgr555_overlay", 16)) return false;
+    if (version < 17) return true;
+
+    constexpr int bg_base = 0x11000000, bg_regs = 0x11080000;
+    if (!active(vdp2, "saturn_vdp2") || instances.at(vdp2)->at("role").as_string() != "video" ||
+        instances.at(vdp2)->at("endianness").as_string() != "big" ||
+        !field(*instances.at(vdp2), "bus_width_bits", 16) ||
+        !field(abi, "saturn_vdp2_vram_base", bg_base) || !field(abi, "saturn_vdp2_base", bg_regs)) {
+        make_error(r, "invalid_saturn_vdp2", "invalid VDP2 device or background apertures", {vdp2, bitmap});
+        return false;
+    }
+    if (!active(bitmap, "memory_bank") || instances.at(bitmap)->at("role").as_string() != "vram" ||
+        instances.at(bitmap)->at("endianness").as_string() != "big" ||
+        !field(*instances.at(bitmap), "bus_width_bits", 16) ||
+        !field(*instances.at(bitmap), "capacity_bytes", 512 << 10) ||
+        !field(*instances.at(bitmap), "usable_bytes", 512 << 10)) {
+        make_error(r, "invalid_saturn_memory", "invalid VDP2 bitmap VRAM", {bitmap});
+        return false;
+    }
+    if (bg_windows != 4 || bg_routes != 6) {
+        make_error(r, bg_windows != 4 ? "invalid_address_map" : "invalid_route",
+                   "unexpected VDP2 wiring", {vdp2, bitmap});
+        return false;
+    }
+    for (auto cpu : {"3do.cpu_arm60", "snes.addon_st018"}) {
+        if (!window(cpu, bitmap, bg_base, 0, 512 << 10, false, true, {2, 4}) ||
+            !window(cpu, vdp2, bg_regs, 0, 8, false, true, {2}) ||
+            !wire(cpu, bitmap, "memory_bus", "saturn_vdp2_le_words", 32) ||
+            !wire(cpu, vdp2, "register_bus", "saturn_vdp2_mmio", 16)) return false;
+    }
+    const auto &bg = screen.at("saturn_vdp2_background");
+    if (bg.at("device_id").as_string() != vdp2 || bg.at("memory_id").as_string() != bitmap ||
+        bg.at("format").as_string() != "BGR555" || bg.at("mode").as_string() != "bit15_opaque" ||
+        bg.at("origin").as_string() != "board_scroll" || bg.at("before").as_string() != "ps1.gpu" ||
+        !field(bg, "width", 1024) || !field(bg, "height", 256) || !field(bg, "visible_width", 640) ||
+        std::any_of(modes.begin(), modes.end(), [&](const JsonValue &mode) {
+            return bg_part(mode.at("device_id").as_string()) || bg_part(mode.at("memory_id").as_string());
+        })) {
+        make_error(r, "invalid_display_mode", "invalid VDP2 background for PVR2", {vdp2});
+        return false;
+    }
+    return wire(vdp2, bitmap, "memory_bus", "saturn_vdp2_words", 16) &&
+           wire(vdp2, "dreamcast.pvr2_clx2", "video_scanout", "saturn_vdp2_bgr555_background", 16);
 }
 
 } // namespace

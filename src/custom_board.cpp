@@ -577,6 +577,19 @@ public:
     PvrTa ta;
     bool ta_present = false;
     MemoryBank *ta_vram = nullptr;
+    Vdp2 vdp2;
+    bool has_saturn_background = false;
+    JsonValue vdp2_report() const {
+        JsonValue v;
+        v["enabled"] = uint64_t(vdp2.enabled);
+        v["x"] = uint64_t(vdp2.x);
+        v["y"] = uint64_t(vdp2.y);
+        v["register_writes"] = vdp2.register_writes;
+        v["frames"] = vdp2.frames;
+        v["pixels_read"] = vdp2.pixels_read;
+        v["visible_pixels"] = vdp2.visible_pixels;
+        return v;
+    }
     Vdp1 vdp1;
     MemoryBank *saturn_vram = nullptr;
     bool has_saturn_video = false;
@@ -850,6 +863,7 @@ public:
                 row["clock_hz"] = chip.hz;
             }
             if (pvr_present) doc["gpus"]["dreamcast.pvr2_clx2"] = pvr_report();
+            if (has_saturn_background) doc["gpus"]["saturn.vdp2"] = vdp2_report();
             if (has_saturn_video) doc["gpus"]["saturn.vdp1"] = vdp1_report();
             if (has_32x_video) doc["gpus"]["sega32x.vdp_315_5781"] = vdp32x_report();
             if (f.gpu.present) {
@@ -1183,6 +1197,8 @@ public:
             } else if ((bk == "pvr2_display" || bk == "pvr2_ta") && id == "dreamcast.pvr2_clx2") {
                 ta_present = bk == "pvr2_ta";
                 pvr_present = true;
+            } else if (bk == "saturn_vdp2" && id == "saturn.vdp2") {
+                has_saturn_background = true;
             } else if (bk == "saturn_vdp1" && id == "saturn.vdp1") {
                 has_saturn_video = true;
             } else if (bk == "sega32x_vdp_direct" && id == "sega32x.vdp_315_5781") {
@@ -1255,6 +1271,14 @@ public:
             ps1_gpu.reset(bank->second.data.data(), bank->second.live_written_bitmap.data(),
                           track_activity ? &bank->second.activity : nullptr);
             ps1_gpu.wide_allowed = pvr_present;
+        }
+        if (has_saturn_background) {
+            auto it = banks.find("saturn.vdp2_vram_512k");
+            if (!pvr_present || it == banks.end() || it->second.usable_bytes != 524288) {
+                err = "VDP2 overlay requires PVR2 and 512 KiB of Saturn VRAM";
+                return false;
+            }
+            vdp2.vram = &it->second;
         }
         if (has_saturn_video) {
             auto it = banks.find("saturn.vdp1_vram_512k");
@@ -1456,6 +1480,13 @@ public:
             trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                           "unavailable processor or invalid control register", pc, addr, width, now_ns);
             return 0;
+        }
+        if (has_saturn_background && w->target_id == "saturn.vdp2") {
+            uint32_t value = 0;
+            if (width != 2 || !vdp2.read(uint32_t(addr - w->base), value))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "invalid VDP2 register", pc, addr, width, now_ns);
+            return value;
         }
         if (has_saturn_video && w->target_id == "saturn.vdp1") {
             uint32_t value = 0;
@@ -1764,6 +1795,13 @@ public:
                           "unavailable processor or invalid control command", pc, addr, width, now_ns);
             return;
         }
+        if (has_saturn_background && w->target_id == "saturn.vdp2") {
+            if (width != 2 || !vdp2.write(uint32_t(addr - w->base), val))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "invalid VDP2 register", pc, addr, width, now_ns);
+            else record_trace(now_ns, master, w->target_id, "vdp2_write", pc, addr, val, width, waits_out);
+            return;
+        }
         if (has_saturn_video && w->target_id == "saturn.vdp1") {
             if (width != 2 || !vdp1.write(uint32_t(addr - w->base), val, *saturn_vram))
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
@@ -1823,7 +1861,7 @@ public:
                 // texture words would exhaust the bounded trace in seconds.
                 if (pvr_present) {
                     if (!pvr.present(bank->second.data, track_activity ? &bank->second.activity : nullptr,
-                                     ps1_gpu, play_rgb)) {
+                                     ps1_gpu, play_rgb, has_saturn_background ? &vdp2 : nullptr)) {
                         trigger_fault("invalid_display_route", master, "dreamcast.pvr2_clx2", w->via_id, "read",
                                       "PVR2 scanout off or beyond VRAM", pc, addr, width, now_ns);
                         return;
@@ -2328,12 +2366,13 @@ public:
             }
             if (img.has("data_only") && (!img.at("data_only").is_bool() ||
                                          (target != "snes.aram_64k" &&
+                                          !(has_saturn_background && target == "saturn.vdp2_vram_512k") &&
                                           !(has_saturn_video && (target == "saturn.vdp1_vram_512k" ||
                                                                  target == "saturn.work_ram_low_1m")) &&
                                           !(pvr_present &&
                                           (target == "dreamcast.vram_8m" || target == "ps1.vram_1m"))) ||
                                          img.has("cpu_id") || img.has("entry_pc"))) {
-                err = "data_only requires SNES ARAM, v11 video memory or v15 Saturn RAM without a processor entry";
+                err = "data_only requires SNES ARAM, v11 video memory, v15 Saturn RAM or v17 bitmap RAM without a processor entry";
                 return false;
             }
             if (img.has("extra_audio_ids") && target == "genesis.boot_rom_128k" && !m68k_id.empty()) {
@@ -4085,6 +4124,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         bank.write_count += gpu.pixels_written;
         bank.max_offset_written = std::max<uint64_t>(bank.max_offset_written, gpu.high_water_written_offset);
         if (machine.pvr_present) manifest["devices"]["dreamcast.pvr2_clx2"] = machine.pvr_report();
+        if (machine.has_saturn_background) manifest["devices"]["saturn.vdp2"] = machine.vdp2_report();
         if (machine.has_saturn_video) manifest["devices"]["saturn.vdp1"] = machine.vdp1_report();
         if (machine.has_32x_video) manifest["devices"]["sega32x.vdp_315_5781"] = machine.vdp32x_report();
         manifest["video"]["source"] = machine.pvr_present ? "dreamcast.pvr2_clx2" : "ps1.gpu";

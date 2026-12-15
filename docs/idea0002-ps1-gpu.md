@@ -162,6 +162,18 @@ Transparent gaps split the run. The read count includes two halfwords
 per covered sample and one extra per blended destination. A guest probe
 compares this path with the scalar four-bit path using identical texels.
 
+Opaque 8-bit polygons can use a linear texture address when a shaded
+palette is available, both texture windows are inactive and the 256-byte
+row fits before column wrap. The renderer uses the maximum sampled byte
+and maximum palette index to recover the highest halfword read. It reads
+texture indices from live VRAM in draw order. Blending, raw textures,
+wrapped pages and palette feedback retain their general paths.
+Untextured polygons without destination protection use the same top-left
+edge equations to fill one span per scanline. The probe
+`test_opaque_cached_page_boundaries_and_flat_edges` compares a clipped
+quad at the last byte of a page, a wrapped draw and protected flat
+edges against scalar indexed rendering.
+
 Run the [headless guest probes](../tests/tideworks_gpu.py) from a checkout
 with `BOOTHUSH_EXE` pointing to the v10-capable executable.
 

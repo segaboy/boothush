@@ -334,6 +334,49 @@ The test splits a FIFO list between the ARM60 and ST018 and compares
 each output pixel against the expected colors. It repeats the scene
 with DMA and checks malformed transfers separately.
 
+## Saturn bitmap background on v17
+
+Board idea0002-full-v17 connects the physical 512 KiB VDP2 VRAM and VDP2
+device to both ARM processors. The 254 instance IDs are unchanged. Version
+17 registers 229 models including 40 processor interfaces and eight display
+functions. A registered socket alone cannot demonstrate use in a guest.
+
+| ARM byte address | Transfer size | Use |
+| --- | --- | --- |
+| 0x11000000 through 0x1107ffff | 16 or 32 bits | Shared bitmap in little-endian word order |
+| 0x11080000 | 16 bits | Write 1 to enable, 0 to disable. Disabled after reset. |
+| 0x11080002 | 16 bits | Horizontal source offset, masked to 10 bits |
+| 0x11080004 | 16 bits | Vertical source offset, masked to 8 bits |
+| 0x11080006 | Reserved | Reads or writes fault |
+
+The board adapter accepts register readback. Guests can also initialize
+the bitmap through a data_only segment targeting saturn.vdp2_vram_512k.
+The full surface holds 1024 by 256 BGR555 words with red in the low five
+bits. Bit 15 makes a pixel opaque, including black (0x8000). At each
+publication, the adapter adds the two scroll offsets to the destination
+coordinates, wraps both source axes and shows the top 640 by 256 window
+above the PVR2 RGB565 image and behind nonzero PS1 pixels. The lower 224
+rows keep their existing composition. TA rendering, VDP1 sprites and 32X
+overlay retain their relative priorities.
+
+The device report and detailed activity output include enabled, x, y,
+register_writes, frames, pixels_read and visible_pixels. The final count
+measures opacity after PS1 masking, before the later overlays. An enabled
+publication charges 163,840 16-bit reads to VDP2 VRAM, with byte telemetry
+split at row wrap. Disabled frames consume no bitmap traffic. The fixed
+priority, registers and synchronous publication are custom board features.
+Tile maps, rotation, palettes, per-line effects and cycle-level scanout
+remain outside this subset.
+
+From the worktree root, with a guest-only build available, run the
+reproducibility and original dual-ARM fixture tests as follows.
+
+~~~powershell
+$env:BOOTHUSH_EXE = (Resolve-Path out/arm/boothush.exe).Path
+python -B scripts/generate_idea0002_v17.py --boothush $env:BOOTHUSH_EXE --check
+python -B -m unittest discover -s tests -p test_idea0002_v17_contract.py -v
+~~~
+
 ## Checking scheduling and video optimizations
 
 The fast paths require no flag or new lock. The scheduler caches integer

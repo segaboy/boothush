@@ -502,6 +502,10 @@ private:
         // two rows with their halves exchanged.
         const auto *lookup = shaded_clut(command,palette,base,dither,left,right,top,bottom,area);
         unsigned samples = 0, blends = 0, last = 0;
+        const bool linear = lookup && !semi && uw.keep == 255 && vw.keep == 255 && page_x <= 1792;
+        const unsigned origin = (page_y << 11) | page_x;
+        const unsigned phase_mask = dither ? 3u : 0u;
+        unsigned max_byte = 0, max_index = 0;
         auto *ram = vram_;
         for (int y = top; y < bottom; ++y, wa += ea.step_y, wb += eb.step_y, wc += ec.step_y) {
             int lo = 0, hi = right - left;
@@ -513,6 +517,32 @@ private:
             uint64_t u = (wa * a.u + wb * b.u + wc * c.u + area / 2) * reciprocal + lo * du;
             uint64_t v = (wa * a.v + wb * b.v + wc * c.v + area / 2) * reciprocal + lo * dv;
             unsigned dst = address(left + lo, y), start = dst;
+            if (linear) {
+                // Unwindowed, non-wrapping 8-bit pages can add both UV
+                // coordinates directly. The cache guarantees a contiguous
+                // palette, so track the two address maxima independently.
+                // Texture feedback is still resolved in raster order.
+                const auto *row = lookup + ((y & 1) && dither ? 1024 : 0);
+                for (int x = left + lo; x < left + hi; ++x, dst += 2, u += du, v += dv) {
+                    const unsigned offset = unsigned(v >> 48) * 2048 + unsigned(u >> 48);
+                    const unsigned index = ram[origin + offset];
+                    const unsigned phase = (x ^ (y & 2)) & phase_mask;
+                    const int tex = row[phase * 256 + index];
+                    if constexpr (Track) {
+                        max_byte = (std::max)(max_byte, offset);
+                        max_index = (std::max)(max_index, index);
+                    }
+                    if (tex < 0) {
+                        if (start < dst) mark_span(start, (dst - start) / 2);
+                        start = dst + 2;
+                        continue;
+                    }
+                    ram[dst] = uint8_t(tex);
+                    ram[dst + 1] = uint8_t(tex >> 8);
+                }
+                if (start < dst) mark_span(start, (dst - start) / 2);
+                continue;
+            }
             for (int x = left + lo; x < left + hi; ++x, dst += 2, u += du, v += dv) {
                 // Select the byte lane directly. Texture and palette reads
                 // stay live in raster order even when the target overlaps.
@@ -546,6 +576,7 @@ private:
             // ByteFootprint stores a total and a high-water mark for reads.
             // Both index and CLUT accesses are physical halfword transfers.
             if (samples) {
+                if (linear) last = (std::max)(origin + (max_byte & ~1u), palette + base + 2*max_index);
                 activity_->read_bytes += 2 * (2 * samples + blends);
                 activity_->read_end = (std::max)(activity_->read_end, uint64_t(last + 2));
             }
@@ -573,6 +604,22 @@ private:
         int row_a = ea.at(b, left, top), row_b = eb.at(c, left, top);
         int row_c = ec.at(a, left, top);
         uint16_t color = solid(packet_[0]);
+        if (!textured && !(mask_ & 2)) {
+            // Flat polygons without a destination mask have no per-pixel
+            // inputs. Clip once per scanline using the same top-left rule.
+            if (mask_ & 1) color |= 0x8000;
+            for (int y = top; y < bottom; ++y) {
+                int lo = 0, hi = right - left;
+                ea.clip(row_a, lo, hi);
+                eb.clip(row_b, lo, hi);
+                ec.clip(row_c, lo, hi);
+                if (lo < hi) solid_span(address(left + lo, y), hi - lo, color);
+                row_a += ea.step_y;
+                row_b += eb.step_y;
+                row_c += ec.step_y;
+            }
+            return;
+        }
         bool dither = (mode_ & 0x200) != 0;
         // Exact division by a constant area for every covered texel. Area
         // is below 2^19 and each rounded UV numerator is below 2^27. Rounding
