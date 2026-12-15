@@ -91,14 +91,22 @@ struct PvrTa {
         mark_bank_read(bank,displayed,frame_bytes);
         bank.read_count+=frame_bytes/2-1;
         display_reads+=frame_bytes/2;
-        for(unsigned i=0;i<640*480;++i) {
-            unsigned c=in[2*i]|(unsigned(in[2*i+1])<<8);
-            if(!c) continue;
-            unsigned r=c>>11,g=(c>>5)&63,b=c&31;
-            rgb[i*3]=uint8_t((r<<3)|(r>>2));
-            rgb[i*3+1]=uint8_t((g<<2)|(g>>4));
-            rgb[i*3+2]=uint8_t((b<<3)|(b>>2));
-            ++count;
+        // Fully transparent runs still count as display reads. Inspect live
+        // memory, since the CPUs can update the target after STARTRENDER.
+        for(unsigned first=0;first<640*480;first+=8) {
+            uint64_t lo,hi;
+            std::memcpy(&lo,in+first*2,8);
+            std::memcpy(&hi,in+first*2+8,8);
+            if(!(lo|hi)) continue;
+            for(unsigned i=first;i<first+8;++i) {
+                unsigned c=in[2*i]|(unsigned(in[2*i+1])<<8);
+                if(!c) continue;
+                unsigned r=c>>11,g=(c>>5)&63,b=c&31;
+                rgb[i*3]=uint8_t((r<<3)|(r>>2));
+                rgb[i*3+1]=uint8_t((g<<2)|(g>>4));
+                rgb[i*3+2]=uint8_t((b<<3)|(b>>2));
+                ++count;
+            }
         }
         visible_pixels+=count;
         return true;

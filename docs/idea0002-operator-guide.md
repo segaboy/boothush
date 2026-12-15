@@ -334,6 +334,28 @@ The test splits a FIFO list between the ARM60 and ST018 and compares
 each output pixel against the expected colors. It repeats the scene
 with DMA and checks malformed transfers separately.
 
+## Checking scheduling and video optimizations
+
+The fast paths require no flag or new lock. The scheduler caches integer
+time keys and retains rational comparison for ties, with bus order deciding
+equal clocks. Page lookup and direct ARM video writes retain mapped bounds,
+clock ordering and activity accounting. The PS1 rasterizer reduces repeated
+palette and dither work. The PVR2 compositor skips transparent RGB565 runs
+while charging the guest for the same display reads.
+
+Run these checks from the worktree with a guest-only build in out/arm.
+
+~~~powershell
+ctest --test-dir out/arm --output-on-failure -R '^board_'
+~~~
+
+Use the same board, images, replay and guest time when comparing binaries.
+Compare state, sampled pictures, audio digest, tick count and activity.
+Measure elapsed time separately from the simulated clock. When validating
+the v16 build, the previous v16 test guest retained identical state and
+activity over 224 frames. The older Tideworks campaign produced 224 matching
+artifacts and all six Vault checks passed with the optimized binary.
+
 ## Worker timing and reads on v11 and later
 
 The board clocks come from the lock. Two guest image fields control the

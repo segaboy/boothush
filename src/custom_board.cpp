@@ -517,6 +517,9 @@ public:
     uint32_t sh4_entry_pc = 0x0C000000;
     uint32_t sh4_init_sp = 0x0CFFF000;
     uint64_t sh4_reset_releases = 0;
+    // Only a control write or a step on a gated processor may change
+    // the earliest externally controlled master.
+    bool gates_changed = true;
     uint64_t tmu0_reads = 0;
 
     CpuZ80 z80;
@@ -1744,6 +1747,7 @@ public:
                     ok = !ec.rsp->faulted;
                 } else if (ec.jag) ok = ec.jag->write_control(off, width, val);
                 if (ok) {
+                    gates_changed = true;
                     if (!running && ec.released()) {
                         // Round up at the exact producer clock. Sleeping processors retire
                         // no instructions, and may never rejoin before their release.
@@ -1999,11 +2003,13 @@ public:
             if ((val & 1u) != 0 && sh4_active && sh4.reset_held) {
                 __uint128_t target_cyc = (static_cast<__uint128_t>(now_ns) * sh4_clock.hz) / 1000000000ULL;
                 sh4_clock.cycles = static_cast<uint64_t>(target_cyc);
+                gates_changed = true;
                 sh4.release_reset(sh4_entry_pc, sh4_init_sp);
                 ++sh4_reset_releases;
                 record_trace(now_ns, master, w->target_id, "sh4_reset_release", pc, addr, val & 0xFF, width, waits_out,
                              "entry_pc=" + std::to_string(sh4_entry_pc));
             } else if ((val & 1u) == 0 && sh4_active) {
+                gates_changed = true;
                 sh4.reset_held = true;
                 record_trace(now_ns, master, w->target_id, "sh4_reset_hold", pc, addr, val & 0xFF, width, waits_out);
             }
@@ -2840,7 +2846,34 @@ public:
                         uint32_t w = 0; bus_write(ec->instance_id, a, 2, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
                     };
-                    ec->arm->write32 = [this, ec, be](uint32_t a, uint32_t v) {
+                    // A direct GP0 word does not record a trace or charge a wait.
+                    // Bind only if the full decoder selects this exact port.
+                    const AddrWindow *gp0 = nullptr;
+                    if (ps1_gpu_present && !be) {
+                        for (const auto &w : master_windows[cid]) {
+                            if (w.target_id == "ps1.gpu" && w.base <= UINT32_MAX && w.allow_write &&
+                                (w.width_mask & 4) && !w.wait_states && w.via_id.empty() &&
+                                w.byte_lane.empty() && !w.bank_count && w.cartridge == CartridgeBus::Kind::None &&
+                                find_window(cid, static_cast<uint32_t>(w.base), 4) == &w) {
+                                gp0 = &w;
+                                break;
+                            }
+                        }
+                    }
+                    auto *stores = write_counter(cid);
+                    auto *gp0_count = cid == "3do.cpu_arm60" ? &gp0_arm60 : &gp0_st018;
+                    ec->arm->write32 = [this, ec, be, gp0, gp0_count, stores](uint32_t a, uint32_t v) {
+                        if (gp0 && a == gp0->base) {
+                            if (stores) ++*stores;
+                            if (ps1_gpu.write(0, v)) {
+                                ++*gp0_count;
+                            } else {
+                                trigger_fault("ps1_gpu_command", ec->instance_id, gp0->target_id,
+                                    gp0->via_id, "write", ps1_gpu.error, ec->current_pc(), a, 4, ec->clock.to_ns());
+                            }
+                            if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
+                            return;
+                        }
                         if (ec->ram.write(a, 4, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 4, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
@@ -3120,10 +3153,12 @@ public:
             else scheduler.add(id, active[i]->clock);
         }
         scheduler.start();
+        gates_changed = true;
+        BoardScheduler::Master gated{-1, nullptr};
         const auto start = std::chrono::steady_clock::now();
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
         auto epoch = start;
-        uint64_t next_pump = 0, next_audio = 33333333;
+        uint64_t next_pump = 0, next_audio = 33333333, next_event_ns = 0;
         for (uint64_t step = 0; step < max_ticks; ++step) {
             if ((step & 0x3FF) == 0) {
                 auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3133,54 +3168,63 @@ public:
                 }
             }
 
-            auto master = scheduler.next(sh4_active && !sh4.reset_held ? &resettable : nullptr);
-            bool external = master.id == resettable.id;
-            for (const auto &candidate : controlled) {
-                if (!active[size_t(candidate.id - 6)]->released()) continue;
-                if (!master.clock || (candidate.id < master.id
-                    ? !RationalClock::less(*master.clock, *candidate.clock)
-                    : RationalClock::less(*candidate.clock, *master.clock))) {
-                    master = candidate;
-                    external = true;
+            if (gates_changed) {
+                gated = sh4_active && !sh4.reset_held ? resettable : BoardScheduler::Master{-1, nullptr};
+                for (const auto &candidate : controlled) {
+                    if (!active[size_t(candidate.id - 6)]->released()) continue;
+                    if (!gated.clock || RationalClock::less(*candidate.clock, *gated.clock))
+                        gated = candidate; // candidates are in increasing ID order
                 }
+                gates_changed = false;
             }
+            const auto master = scheduler.next(gated.clock ? &gated : nullptr);
+            const bool external = master.id == gated.id;
             const int chosen = master.id;
             if (chosen < 0) return "no_active_masters";
             const RationalClock best = *master.clock; // before instruction and bus waits
 
-            // The capture interval is [0, deadline). No dispatch, input or
-            // video sampling at the first boundary at or beyond the deadline.
-            if (until_us && best.to_ns() >= until_us * 1000) {
-                boundary_ns = best.to_ns();
-                return "guest_time_limit";
-            }
-            if (play_window && best.to_ns() >= next_pump) {
-                const auto ns = best.to_ns();
-                // A slow board clock can advance seconds in one instruction.
-                // Keep waiting responsive and honor the wall-clock budget.
-                using Clock = std::chrono::steady_clock;
-                const auto target = ns >= uint64_t{timeout_ms} * 1000000 ? deadline :
-                    std::min(deadline, epoch + std::chrono::duration_cast<Clock::duration>(
-                        std::chrono::nanoseconds(ns)));
-                auto now = Clock::now();
-                do {
+            const auto dispatch_ns = external ? best.to_ns() : scheduler.winner_ns();
+            if (dispatch_ns >= next_event_ns) {
+                // The capture interval is [0, deadline). No dispatch, input or
+                // video sampling at the first boundary at or beyond the deadline.
+                if (until_us && dispatch_ns >= until_us * 1000) {
+                    boundary_ns = dispatch_ns;
+                    return "guest_time_limit";
+                }
+                if (play_window && dispatch_ns >= next_pump) {
+                    const auto ns = dispatch_ns;
+                    // A slow board clock can advance seconds in one instruction.
+                    // Keep waiting responsive and honor the wall-clock budget.
+                    using Clock = std::chrono::steady_clock;
+                    const auto target = ns >= uint64_t{timeout_ms} * 1000000 ? deadline :
+                        std::min(deadline, epoch + std::chrono::duration_cast<Clock::duration>(
+                            std::chrono::nanoseconds(ns)));
+                    auto now = Clock::now();
+                    do {
+                        if (now >= deadline) return "timeout";
+                        if (now < target)
+                            std::this_thread::sleep_until(std::min(target, now + std::chrono::milliseconds(8)));
+                        if (!play_window->pump()) return "window_closed";
+                        now = Clock::now();
+                    } while (now < target);
                     if (now >= deadline) return "timeout";
-                    if (now < target)
-                        std::this_thread::sleep_until(std::min(target, now + std::chrono::milliseconds(8)));
-                    if (!play_window->pump()) return "window_closed";
-                    now = Clock::now();
-                } while (now < target);
-                if (now >= deadline) return "timeout";
-                if (now - target > std::chrono::milliseconds(40)) epoch += now - target;
-                next_pump = ns + 8000000;
-            }
-            if (streaming && best.to_ns() >= next_audio) {
-                if (!stream_board_audio(*this, monitor, monitor.error)) return "stream_fault";
-                next_audio += 33333333;
-            }
-            if (next_input < inputs.size()) deliver_due_inputs(best.to_ns());
-            if (video_capture_fps > 0 && best.to_ns() >= next_video_capture_ns) {
-                maybe_capture_video_frame(best.to_ns());
+                    if (now - target > std::chrono::milliseconds(40)) epoch += now - target;
+                    next_pump = ns + 8000000;
+                }
+                if (streaming && dispatch_ns >= next_audio) {
+                    if (!stream_board_audio(*this, monitor, monitor.error)) return "stream_fault";
+                    next_audio += 33333333;
+                }
+                if (next_input < inputs.size()) deliver_due_inputs(dispatch_ns);
+                if (video_capture_fps > 0 && dispatch_ns >= next_video_capture_ns) {
+                    maybe_capture_video_frame(dispatch_ns);
+                }
+
+                next_event_ns = until_us ? until_us * 1000 : UINT64_MAX;
+                if (play_window) next_event_ns = std::min(next_event_ns, next_pump);
+                if (streaming) next_event_ns = std::min(next_event_ns, next_audio);
+                if (next_input < inputs.size()) next_event_ns = std::min(next_event_ns, inputs[next_input].time_ns);
+                if (video_capture_fps > 0) next_event_ns = std::min(next_event_ns, next_video_capture_ns);
             }
 
             if (chosen == 0) {
@@ -3231,7 +3275,8 @@ public:
             }
 
             ++steps_completed;
-            if (!external) scheduler.refresh();
+            if (external) gates_changed = true;
+            else scheduler.refresh();
             if (fault.active) return "bus_fault";
             if (cpu_6507_active && cpu_6507.faulted) {
                 trigger_fault(cpu_6507.fault_reason ? cpu_6507.fault_reason : "cpu_fault", cpu_6507_id, cpu_6507_id,

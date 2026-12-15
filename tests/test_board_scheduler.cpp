@@ -39,6 +39,10 @@ static int exercise(int count, bool high) {
             return 1;
         }
         if (expected < 0) continue;
+        if (expected != dynamic.id && scheduler.winner_ns() != clocks[expected].to_ns()) {
+            std::fprintf(stderr, "cached clock mismatch at size %d step %u\n", count, step);
+            return 1;
+        }
         auto &clock = clocks[expected];
         clock.cycles += step % 11; // variable bus waits, including zero
         clock.cycles += 1 + step % 19;
@@ -57,6 +61,17 @@ int main() {
     ++second.cycles;
     subnanosecond.refresh();
     if (subnanosecond.next().id != 0) return 1;
+    // Absolute times beyond 64-bit ns storage must compare at full precision.
+    // Both saturated entries share a key prefix but have unequal frequencies.
+    RationalClock a{UINT64_MAX - 1, 7}, b{UINT64_MAX, 8};
+    BoardScheduler late;
+    late.add(10, a);
+    late.add(17, b);
+    late.start();
+    if (late.next().id != 17 || late.winner_ns() != b.to_ns()) return 1;
+    b.hz = 7;
+    late.refresh();
+    if (late.next().id != 10 || late.winner_ns() != a.to_ns()) return 1;
     for (int n : {0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 40})
         if (exercise(n, false) || exercise(n, true)) return 1;
     return 0;

@@ -362,6 +362,61 @@ class GpuTests(unittest.TestCase):
             if track:
                 self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
 
+    def test_shaded_palette_reuse_matches_uncached_4bpp(self):
+        # Large indexed draws use a cached modulation table. Replace its
+        # source in place, toggle dither, and vary all four blend modes.
+        # The first texel is nonzero red but can modulate to black. The
+        # next is transparent and must leave the destination unchanged.
+        def draw(page, tracking):
+            arm = Guest()
+            arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+            arm.write(0, 0xe3000000, 0xe407ffff,
+                      0x02ff0000, point(0, 0), pair(320, 240),
+                      0xa0000000, pair(640, 0), pair(1, 1), 0x3210,
+                      0xa0000000, pair(704, 0), pair(2, 1), 0x03020100)
+            for y, entry in enumerate((0xffdf8001, 0xc7e00001)):
+                arm.write(0, 0xa0000000, pair(512, 256), pair(4, 1),
+                          entry & 0xffff, (entry & 0xffff0000) | 0x3a57)
+                for i in range(5):
+                    for j in range(2):
+                        x, top = i*64, y*96 + j*48
+                        mode = page | ((i & 3) << 5)
+                        arm.write(0, 0xe1000000 | (j << 9),
+                                  0x2eae5510 if i < 4 else 0x2cae5510,
+                                  point(x, top), 0x40200000, point(x+64, top), (mode << 16) | 3,
+                                  point(x, top+48), 0, point(x+64, top+48), 3)
+            arm.code.extend((0xe3a03405, 0xe5831008))
+            return self.boot((arm.image(), Guest(worker=True).image()), activity=tracking)
+
+        reference, expected = draw(0x0a, True)
+        for track in (False, True):
+            result, rgb = draw(0x8b, track)
+            self.assertEqual(rgb, expected)
+            self.assertEqual(result["devices"]["ps1.gpu"], reference["devices"]["ps1.gpu"])
+            if track:
+                self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
+
+    def test_indexed_palette_feedback_in_draw_order(self):
+        # The CLUT is on the first row of the target. Modulating the first
+        # pixel changes the color sampled by every later pixel.
+        def draw(page):
+            arm = Guest()
+            arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+            clut = ((Y << 6) | (X >> 4)) << 16
+            arm.write(0, 0xe3000000, 0xe407ffff,
+                      0xa0000000, point(0, 0), pair(1, 1), 0x7fff,
+                      0x2c404040, point(0, 0), clut, point(64, 0), page << 16,
+                      point(0, 64), 0, point(64, 64), 0)
+            arm.code.extend((0xe3a03405, 0xe5831008))
+            return self.boot((arm.image(), Guest(worker=True).image()), activity=True)
+
+        reference, expected = draw(0x0a)
+        result, rgb = draw(0x8b)
+        self.assertEqual(rgb, expected)
+        self.assertEqual(rgb[:6], bytes((123,123,123,57,57,57)))
+        self.assertEqual(result["devices"]["ps1.gpu"], reference["devices"]["ps1.gpu"])
+        self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
+
     def test_flat_blend_modes_and_protected_destination(self):
         arm = Guest()
         arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)

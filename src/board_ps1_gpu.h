@@ -3,8 +3,10 @@
 #include "board_memory.h"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -80,8 +82,13 @@ public:
         unsigned first = (std::min)(640u, 1024 - display_x);
         auto copy = [this, &out](unsigned offset, unsigned count) {
             if (activity_) activity_->read(offset, 2*count);
-            for (unsigned i = 0; i < count; ++i, offset += 2)
-                *out++ = uint16_t(vram_[offset] | (vram_[offset+1] << 8));
+            if constexpr (std::endian::native == std::endian::little) {
+                std::memcpy(out, vram_ + offset, count * 2);
+                out += count;
+            } else {
+                for (unsigned i = 0; i < count; ++i, offset += 2)
+                    *out++ = uint16_t(vram_[offset] | (vram_[offset+1] << 8));
+            }
         };
         copy(address(display_x, display_y+y), first);
         if (first < 640) copy(address(0, display_y+y), 640-first);
@@ -247,20 +254,22 @@ private:
     }
 
     uint16_t blend(uint16_t back, uint16_t front) const {
-        // Treat each five-bit channel separately. Keep the source mask bit
-        // out of the arithmetic and round down once per channel.
-        unsigned result = front & 0x8000;
-        for (unsigned shift = 0; shift < 15; shift += 5) {
-            int b = (back >> shift) & 31, f = (front >> shift) & 31;
-            switch ((mode_ >> 5) & 3) {
-            case 0: b = (b + f) / 2; break;
-            case 1: b += f; break;
-            case 2: b -= f; break;
-            case 3: b += f / 4; break;
-            }
-            result |= static_cast<unsigned>(std::clamp(b, 0, 31)) << shift;
+        // Three independent 5-bit lanes. Use their high bits as temporary
+        // carries, then expand overflow to 31 in just the affected lanes.
+        constexpr unsigned high=0x4210u, low=0x3defu;
+        const unsigned mask=front & 0x8000;
+        unsigned f=front, bias=0;
+        bool subtract=false;
+        switch ((mode_ >> 5) & 3) {
+        case 0: return uint16_t(mask | ((back & front & 0x7fff) + (((back ^ front) & 0x7bde) >> 1)));
+        case 2: f=~f; bias=0x421; subtract=true; break; // b + ~f + 1
+        case 3: f=(f >> 2) & 0x1ce7; break;
         }
-        return static_cast<uint16_t>(result);
+        const unsigned sum=(back & low)+(f & low)+bias;
+        const unsigned overflow=((sum & (back | f)) | (back & f)) & high;
+        const unsigned lanes=(overflow >> 4)*31;
+        const unsigned result=sum ^ ((back ^ f) & high);
+        return uint16_t(mask | (subtract ? result & lanes : result | lanes));
     }
 
     void store(unsigned x, unsigned y, uint16_t color, bool translucent = false) {
@@ -434,6 +443,45 @@ private:
         }
     };
 
+    // Cache the eight possible modulation results per palette entry.
+    // Both CPU and GPU can change a CLUT between commands, so validate
+    // the full source on reuse and bypass this path on self-overlap.
+    struct ShadedClut {
+        unsigned key;
+        std::array<uint8_t,512> source;
+        std::array<int,8*256> values;
+    };
+    std::vector<ShadedClut> cluts_;
+    unsigned next_clut_ = 0;
+
+    const int *shaded_clut(unsigned command, unsigned palette, unsigned base, bool dither,
+                           int left, int right, int top, int bottom, int area) {
+        const int row = int(palette >> 11);
+        if ((command & 0x01000000) || area < 128 || base > 1536 ||
+            (row >= top && row < bottom && int(base) < 2*right && int(base)+512 > 2*left))
+            return nullptr;
+        constexpr unsigned capacity = 32;
+        const unsigned key = (command & 0xffffff) | (unsigned(dither) << 24);
+        const auto *src = vram_ + palette + base;
+        for (const auto &old : cluts_)
+            if (old.key == key && std::memcmp(old.source.data(),src,512)==0)
+                return old.values.data();
+        if (area < 2048) return nullptr;
+        if (cluts_.empty()) cluts_.reserve(capacity);
+        if (cluts_.size() < capacity) cluts_.emplace_back();
+        auto &entry = cluts_[next_clut_++ & (capacity-1)];
+        entry.key = key;
+        std::memcpy(entry.source.data(),src,512);
+        for (int phase=0;phase<(dither?8:1);++phase) {
+            for (unsigned i=0;i<256;++i) {
+                uint16_t color = uint16_t(src[2*i] | (src[2*i+1] << 8));
+                // A nonzero texel can modulate to black and must still write.
+                entry.values[phase*256+i] = color ? modulate(color,command,phase,phase>>2,dither) : -1;
+            }
+        }
+        return entry.values.data();
+    }
+
     // The biased UV numerators are affine in X and Y. Multiplication by the
     // common reciprocal distributes across additions modulo 2^64. Values
     // outside coverage may wrap. Every covered sample fits exactly.
@@ -450,6 +498,9 @@ private:
         const bool raw = command & 0x01000000, semi = command & 0x02000000;
         const bool dither = mode_ & 0x200;
         const auto uw = u_window_, vw = v_window_;
+        // The last two rows of the 4x4 dither matrix are the first
+        // two rows with their halves exchanged.
+        const auto *lookup = shaded_clut(command,palette,base,dither,left,right,top,bottom,area);
         unsigned samples = 0, blends = 0, last = 0;
         auto *ram = vram_;
         for (int y = top; y < bottom; ++y, wa += ea.step_y, wb += eb.step_y, wc += ec.step_y) {
@@ -467,15 +518,18 @@ private:
                 // stay live in raster order even when the target overlaps.
                 const unsigned byte = ((page_y + vw.apply(unsigned(v >> 48))) << 11) |
                                       ((page_x + uw.apply(unsigned(u >> 48))) & 2047);
-                const unsigned p = palette | ((base + 2 * ram[byte]) & 2047);
-                uint16_t color = uint16_t(ram[p] | (ram[p + 1] << 8));
+                const unsigned index = ram[byte];
+                const unsigned p = palette | ((base + 2 * index) & 2047);
+                const unsigned phase = dither ? ((y & 1) << 2) | ((x ^ (y & 2)) & 3) : 0;
+                const int tex = lookup ? lookup[phase*256+index] : int(ram[p] | (ram[p + 1] << 8));
                 if constexpr (Track) last = (std::max)({last, byte & ~1u, p});
-                if (!color) {
+                if (lookup ? tex < 0 : tex == 0) {
                     if (start < dst) mark_span(start, (dst - start) / 2);
                     start = dst + 2;
                     continue;
                 }
-                if (!raw) color = modulate(color, command, x, y, dither);
+                uint16_t color = uint16_t(tex);
+                if (!lookup && !raw) color = modulate(color, command, x, y, dither);
                 if (semi && (color & 0x8000)) {
                     color = blend(uint16_t(ram[dst] | (ram[dst + 1] << 8)), color);
                     ++blends;

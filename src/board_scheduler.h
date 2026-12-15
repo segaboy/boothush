@@ -37,39 +37,75 @@ public:
 
     void start() {
         leaves_ = std::bit_ceil(masters_.size());
-        winners_.assign(2 * leaves_, nullptr);
-        for (size_t i = 0; i < masters_.size(); ++i) winners_[leaves_ + i] = &masters_[i];
-        for (size_t i = leaves_ - 1; i; --i) update(i);
+        winners_.assign(2 * leaves_, empty);
+        bits_ = std::bit_width(leaves_ - 1);
+        mask_ = leaves_ - 1;
+        for (size_t i = 0; i < masters_.size(); ++i) winners_[leaves_ + i] = key(i);
+        for (size_t i = leaves_ - 1; i; --i)
+            winners_[i] = earlier(winners_[i*2], winners_[i*2+1]);
     }
 
     Master next(const Master *dynamic = nullptr) const {
-        const auto *winner = winners_[1];
-        if (!winner) return dynamic ? *dynamic : Master{-1, nullptr};
+        if (winners_[1] == empty) return dynamic ? *dynamic : Master{-1, nullptr};
+        const auto &winner = masters_[winners_[1] & mask_];
         if (dynamic) {
-            const bool precedes = dynamic->id < winner->id
-                ? !RationalClock::less(*winner->clock, *dynamic->clock)
-                : RationalClock::less(*dynamic->clock, *winner->clock);
+            const bool precedes = dynamic->id < winner.id
+                ? !RationalClock::less(*winner.clock, *dynamic->clock)
+                : RationalClock::less(*dynamic->clock, *winner.clock);
             if (precedes) return *dynamic;
         }
-        return *winner;
+        return winner;
+    }
+
+    // The root is an exact nanosecond value except for saturated keys.
+    uint64_t winner_ns() const {
+        const auto ns = winners_[1] >> bits_;
+        if (ns < (empty >> bits_) - 1 || winners_[1] == empty) return ns;
+        return masters_[winners_[1] & mask_].clock->to_ns();
     }
 
     void refresh() {
-        // Recompute only the path from the last winning leaf to the root.
-        size_t leaf = leaves_ + (winners_[1] - masters_.data());
-        for (size_t i = leaf / 2; i; i /= 2) update(i);
+        const auto index = winners_[1] & mask_;
+        uint64_t value = key(index);
+        size_t i = leaves_ + index;
+        while (i > 1) {
+            winners_[i] = value;
+            value = earlier(value, winners_[i ^ 1]);
+            i >>= 1;
+        }
+        winners_[1] = value;
     }
 
 private:
+    // The high bits sort by floor(time in ns), the low bits index the leaf.
+    // Caching the time once avoids chasing two clock pointers and multiplying
+    // two 128-bit products at every level of the tournament. A tie inside
+    // one ns (including any saturated key) still uses exact rational order.
+    static constexpr uint64_t empty = UINT64_MAX;
     std::vector<Master> masters_;
-    std::vector<const Master *> winners_;
-    size_t leaves_ = 0;
+    std::vector<uint64_t> winners_;
+    size_t leaves_ = 0, mask_ = 0;
+    unsigned bits_ = 0;
 
-    void update(size_t i) {
-        const auto *left = winners_[2 * i];
-        const auto *right = winners_[2 * i + 1];
-        // Occupied leaves are a prefix, so a right child always has a left.
-        winners_[i] = right && RationalClock::less(*right->clock, *left->clock) ? right : left;
+    uint64_t key(size_t index) const {
+        const auto &clock = *masters_[index].clock;
+        const auto limit = (empty >> bits_) - 1;
+        uint64_t ns;
+        if (clock.cycles <= UINT64_MAX / 1000000000ULL) {
+            ns = (clock.cycles * 1000000000ULL) / clock.hz;
+            if (ns > limit) ns = limit;
+        } else {
+            const auto wide = static_cast<__uint128_t>(clock.cycles) * 1000000000ULL / clock.hz;
+            ns = wide < limit ? static_cast<uint64_t>(wide) : limit;
+        }
+        return (ns << bits_) | index;
+    }
+
+    uint64_t earlier(uint64_t a, uint64_t b) const {
+        if ((a ^ b) > mask_ || a == empty) return a < b ? a : b;
+        const auto left = a < b ? a : b, right = a < b ? b : a;
+        return RationalClock::less(*masters_[right & mask_].clock, *masters_[left & mask_].clock)
+            ? right : left;
     }
 };
 

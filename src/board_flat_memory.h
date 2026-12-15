@@ -17,6 +17,7 @@ struct FlatMemory {
     void init(const Windows &windows, Banks &banks, uint64_t *writes = nullptr) {
         writes_ = writes;
         ranges_.clear();
+        first_in_page_.clear();
         if constexpr (std::endian::native != std::endian::little) return;
 
         // Check the entire decoder, including devices that are never cached.
@@ -47,6 +48,17 @@ struct FlatMemory {
             ranges_.push_back({static_cast<uint32_t>(w.base), w.base + w.size, &bank,
                                w.alias_mask ? static_cast<uint32_t>(w.alias_mask) : UINT32_MAX,
                                w.width_mask, w.allow_write && !bank.read_only});
+        }
+        // On wide maps use the high address byte to skip unrelated banks.
+        // Several windows may share a page and input order is unrestricted.
+        // Start at the first range touching the page and preserve all bounds checks.
+        if (ranges_.size() > 3) {
+            first_in_page_.assign(256, ranges_.size());
+            for (size_t i = 0; i < ranges_.size(); ++i) {
+                const auto &range = ranges_[i];
+                for (size_t page = range.base >> 24; page <= ((range.end - 1) >> 24); ++page)
+                    if (first_in_page_[page] == ranges_.size()) first_in_page_[page] = i;
+            }
         }
     }
 
@@ -96,11 +108,14 @@ private:
         bool writable;
     };
     std::vector<Range> ranges_;
+    std::vector<size_t> first_in_page_;
     uint64_t *writes_ = nullptr;
 
     const Range *find(uint32_t addr, uint8_t width) const {
         if (width != 4 && width != 1 && width != 2) return nullptr;
-        for (const auto &range : ranges_) {
+        const auto first = first_in_page_.empty() ? 0 : first_in_page_[addr >> 24];
+        for (size_t i = first; i < ranges_.size(); ++i) {
+            const auto &range = ranges_[i];
             if (addr >= range.base && uint64_t{addr} + width <= range.end &&
                 (range.widths & width)) return &range;
         }

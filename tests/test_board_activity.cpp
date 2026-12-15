@@ -84,6 +84,24 @@ int main() {
     CHECK(!memory.read(0x06000001, 2, value, true));
     CHECK(ram.activity.read_bytes - before_bytes == 11);
 
+    // Sparse word maps can be unsorted, share pages or straddle a page.
+    // Invalid widths and waits always fall through to the full decoder.
+    ram.read_only = false;
+    windows = {{"ram", 0xffffffff, 1, 0}, {"ram", 0x12001000, 2048, 0, true, true, 4},
+               {"ram", 0x11fffc00, 2048, 0, true, true, 4}, {"ram", 0x12002000, 512, 0, true, true, 4, 1},
+               {"ram", 0, 512, 0, false, true, 4}};
+    memory.init(windows, banks, &writes);
+    CHECK(memory.write(0x11fffffe, 4, 0xabcdef01));
+    CHECK(memory.read(0x120013fe, 4, value) && value == 0xabcdef01);
+    CHECK(memory.write(0x12000020, 4, 0x34561234));
+    CHECK(memory.read(0x12001420, 4, value) && value == 0x34561234);
+    CHECK(memory.read(0xffffffff, 1, value));
+    CHECK(!memory.read(0x12001420, 2, value) && !memory.write(0, 4, 0));
+    CHECK(!memory.read(0x12002000, 4, value) && !memory.read(0x88000000, 4, value));
+    windows.resize(1);
+    memory.init(windows, banks, &writes);
+    CHECK(memory.read(0xffffffff, 1, value) && !memory.read(0x12001000, 4, value));
+
     MemoryBank bank;
     auto &a = bank.activity;
     // Counters can be disabled without allocating any bitmaps.
