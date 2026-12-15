@@ -89,8 +89,11 @@ the automatically ranked rows. Higher priorities lead. IDs break ties
 within a pin level. PS1 and Dreamcast VRAM default to priority 1. Explicit
 zero allows any instance to move with activity. The thin left stripe marks
 a pin. PIN counts pinned processors across the overview, ACTIVE includes
-all scheduled processors with at least one qualifying event, and MORE counts
-processors on other overview pages, including quiet ones.
+all scheduled processors with at least one qualifying event, and LIVE OFF
+PAGE counts the subset of ACTIVE on other overview pages. Quiet off-page
+processors contribute zero. The off-page count follows the displayed page.
+The activity file reports the first overview page's row and hidden-active
+counts as `first_page_cpu_rows` and `first_page_active_hidden`.
 
 **Activity** covers the current and seven previous 125 ms guest-time buckets.
 The overview first ranks changed result publications (gold CHG), then changed

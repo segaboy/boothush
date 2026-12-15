@@ -43,10 +43,8 @@ inline void BoardDashboard::draw_wide() {
     const auto &gpu = f.gpu;
     const auto &names = panel.at("phase_names").as_array();
     const int nc = int(f.cpus.size()), nb = int(f.banks.size()), nr = int(f.roster.size());
-    const int n = std::max(1, nc + nb);
-    constexpr int total = 30, per_page = 15, per_roster = 27;
-    const int cpu_rows = std::clamp((total * nc + n/2) / n, 1, total - 1);
-    const int mem_rows = total - cpu_rows;
+    constexpr int per_page = 15, per_roster = 27;
+    const int cpu_rows = cpu_slots(), mem_rows = summary_rows - cpu_rows;
     auto pages = [](int count, int rows) { return std::max(1, (count+rows-1)/rows); };
     const int cp = pages(nc, cpu_rows), mp = pages(nb, mem_rows);
     const int summary = std::max(cp, mp);
@@ -128,10 +126,10 @@ inline void BoardDashboard::draw_wide() {
     auto tint = [&](int i, int h) { if (!(i % 2)) box(1, y, 479, h, alt); };
     if (page < summary) {
         int c0 = (page % cp) * cpu_rows, b0 = (page % mp) * mem_rows;
-        const int other = nc - std::min(cpu_rows, nc - c0);
-        band(y, "CPU   /   " + std::to_string(nc) + " OF " + std::to_string(nr),
-             std::to_string(pinned_)+" PIN    "+std::to_string(active_)+" ACTIVE    "+
-             std::to_string(other)+" MORE", cyan);
+        band(y, "CPU   "+std::to_string(nc)+" / "+std::to_string(nr), "", cyan);
+        text(Label, 132, 203, y, 33, std::to_string(pinned_)+" PIN", cyan, DT_RIGHT);
+        text(Label, 206, 306, y, 33, std::to_string(active_)+" ACTIVE", white, DT_RIGHT);
+        text(Label, 311, 468, y, 33, std::to_string(hidden_active(c0))+" LIVE OFF PAGE", green, DT_RIGHT);
         y += 33;
         key(29, 205, y, "CHIP");
         key(209, 345, y, "GUEST JOB");

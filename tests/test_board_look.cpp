@@ -122,7 +122,9 @@ static void wide_panel_and_pad() {
     ranks.cpus[5].writes = 999999;
     ranks.banks = {{"a.quiet"}, {"b.busy"}, {"ps1.vram_1m"}};
     ranks.banks[1].read_bytes = 4096;
-    auto check_order = [&](int active, const std::string &third, const std::string &bank) {
+    // Leave only three CPU slots. Two inactive pins take the first two.
+    for (int i=0; i<51; ++i) ranks.banks.push_back({"more." + std::to_string(i)});
+    auto check_order = [&](int active, int hidden, const std::string &third, const std::string &bank) {
         JsonValue doc;
         dashboard.update(ranks);
         dashboard.add_profile(doc);
@@ -130,26 +132,27 @@ static void wide_panel_and_pad() {
         auto &c = s.at("cpu_order").as_array();
         auto &b = s.at("bank_order").as_array();
         if (s.at("active_cpus").as_int() != active || s.at("pinned_cpus").as_int() != 2 ||
+            s.at("first_page_cpu_rows").as_int() != 3 || s.at("first_page_active_hidden").as_int() != hidden ||
             c.size() != 6 || c[0].as_string() != "z.pin" || c[1].as_string() != "y.pin" ||
-            c[2].as_string() != third || b.size() != 3 || b[0].as_string() != "ps1.vram_1m" ||
+            c[2].as_string() != third || b.size() != 54 || b[0].as_string() != "ps1.vram_1m" ||
             b[1].as_string() != bank)
             throw std::runtime_error("unexpected ranking " + json_canonical(s));
         if (ranks.publications == 1 && (c[3].as_string() != "r.reply" || c[4].as_string() != "t.store" ||
                                        c[5].as_string() != "a.wait"))
             throw std::runtime_error("reply, raw store or waiting priority");
     };
-    check_order(3, "m.result", "b.busy");
+    check_order(3, 2, "m.result", "b.busy");
     ++ranks.publications;
     ranks.time_ns = 500000000;
     ranks.banks[0].written_bytes = 8192;
     ranks.cpus[4].job.changes = 7;
-    check_order(3, "m.result", "b.busy"); // hold ranking until a full second
+    check_order(3, 2, "m.result", "b.busy"); // hold ranking until a full second
     ++ranks.publications;
     ranks.time_ns = 1100000000;
-    check_order(1, "r.reply", "a.quiet"); // old probes expired, waiting stores still excluded
+    check_order(1, 0, "r.reply", "a.quiet"); // old probes expired, waiting stores still excluded
     ++ranks.publications;
     ranks.time_ns = 2200000000;
-    check_order(0, "a.wait", "a.quiet"); // ID order resolves idle ties
+    check_order(0, 0, "a.wait", "a.quiet"); // ID order resolves idle ties
     auto expect = [&](uint32_t bits) {
         auto a = window.keys(), b = window.keys(true);
         if (a != bits || b != bits)

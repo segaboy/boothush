@@ -130,6 +130,18 @@ class BoardDashboard {
         return stores_.at(c.id);
     }
     void rank_summary();
+    static constexpr int summary_rows = 30;
+    int cpu_slots() const {
+        const int n = std::max(1, int(frame_.cpus.size() + frame_.banks.size()));
+        return std::clamp((summary_rows * int(frame_.cpus.size()) + n/2) / n, 1, summary_rows-1);
+    }
+    int hidden_active(int first) const {
+        int count = active_;
+        const int stop = std::min(first+cpu_slots(), int(cpu_order_.size()));
+        for (int i = first; i < stop; ++i)
+            count -= recent_event(frame_.cpus[cpu_order_[i]]).recent() > 0;
+        return count;
+    }
     int page_ = 0, pages_ = 1;
     int width_ = 640;
     bool detailed_ = false, live_ = false;
@@ -375,6 +387,8 @@ public:
             summary["ranked_ns"] = ranked_ns_;
             summary["active_cpus"] = active_;
             summary["pinned_cpus"] = pinned_;
+            summary["first_page_cpu_rows"] = std::min(cpu_slots(), int(cpu_order_.size()));
+            summary["first_page_active_hidden"] = hidden_active(0);
             JsonValue::Array cpus, banks;
             for (size_t i : cpu_order_) cpus.emplace_back(frame_.cpus[i].id);
             for (size_t i : bank_order_) banks.emplace_back(frame_.banks[i].id);
