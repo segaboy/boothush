@@ -135,6 +135,10 @@ struct TraceEvent {
     uint8_t width = 1;
     uint32_t waits = 0;
     std::string note;
+    uint64_t first_event = 0;
+    uint64_t last_event = 0;
+    uint64_t last_time_ns = 0;
+    uint64_t repetitions = 0;
 };
 
 struct InputEvent {
@@ -521,6 +525,10 @@ public:
     std::vector<TraceEvent> trace;
     uint64_t trace_next_id = 1;
     uint64_t trace_dropped = 0;
+    bool coalesce_polls = false;
+    uint64_t trace_coalesced = 0;
+    // One previous retained row per poll stream. Indices survive vector growth.
+    std::array<size_t, 2> last_poll{kMaxTraceEvents, kMaxTraceEvents};
     BusFault fault;
 
     // Helper counters
@@ -815,11 +823,32 @@ public:
     void record_trace(uint64_t time_ns, const std::string &master, const std::string &device,
                       const std::string &op, uint32_t pc, uint32_t addr, uint32_t val,
                       uint8_t width, uint32_t waits, const std::string &note = "") {
+        size_t *previous = nullptr;
+        const auto sequence = trace_next_id + trace_dropped + trace_coalesced;
+        if (coalesce_polls) {
+            if (op == "read_io" && note == "RIOT_SWCHA") previous = &last_poll[0];
+            if (op == "spc_port_read") previous = &last_poll[1];
+            if (previous && *previous < trace.size()) {
+                auto &row = trace[*previous];
+                if (row.pc == pc && row.address == addr && row.value == val &&
+                    row.width == width && row.waits == waits && row.master == master &&
+                    row.device == device && row.note == note) {
+                    ++row.repetitions;
+                    ++trace_coalesced;
+                    row.last_time_ns = time_ns;
+                    row.last_event = sequence;
+                    return;
+                }
+            }
+            // A changed observation always ends a run, even after overflow.
+            if (previous) *previous = trace.size();
+        }
         if (trace.size() >= kMaxTraceEvents) {
             ++trace_dropped;
             return;
         }
         trace.push_back({trace_next_id++, time_ns, master, device, op, pc, addr, val, width, waits, note});
+        trace.back().first_event = sequence;
     }
 
     void trigger_fault(const std::string &code, const std::string &master, const std::string &device,
@@ -2507,6 +2536,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t timeout_ms = 10000;
     uint32_t video_fps = 0;
     bool strict_full = false;
+    bool coalesce_polls = false;
     std::set<std::string> mute_audio;
     std::vector<std::string> overlays;
     std::vector<std::string> inspect_specs; // BANK_ID:OFFSET:LENGTH
@@ -2544,6 +2574,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--overlay" && i + 1 < argc) overlays.push_back(argv[++i]);
         else if (arg == "--inspect-bank" && i + 1 < argc) inspect_specs.push_back(argv[++i]);
         else if (arg == "--strict-full") strict_full = true;
+        else if (arg == "--coalesce-polls") coalesce_polls = true;
         else {
             print_error_json("invalid_arguments", "unknown or incomplete option for --machine custom: " + arg);
             return 2;
@@ -2585,6 +2616,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     CustomBoardMachine machine;
+    machine.coalesce_polls = coalesce_polls;
     std::string err;
     if (!machine.init_from_lock(vr.lock_doc, err)) {
         print_error_json("board_init_error", err);
@@ -2910,6 +2942,12 @@ static int run_custom_board(int argc, const char *const *argv) {
 
     manifest["trace"]["retained"] = static_cast<int64_t>(machine.trace.size());
     manifest["trace"]["dropped"] = static_cast<int64_t>(machine.trace_dropped);
+    if (coalesce_polls) {
+        manifest["trace"]["mode"] = "coalesce_polls_v1";
+        manifest["trace"]["coalesced"] = static_cast<int64_t>(machine.trace_coalesced);
+        manifest["trace"]["observed"] = static_cast<int64_t>(
+            machine.trace.size() + machine.trace_dropped + machine.trace_coalesced);
+    }
 
     if (machine.fault.active) {
         JsonValue f;
@@ -2937,6 +2975,14 @@ static int run_custom_board(int argc, const char *const *argv) {
             for (const auto &ev : machine.trace) {
                 JsonValue row;
                 row["id"] = static_cast<int64_t>(ev.id);
+                if (coalesce_polls) {
+                    row["first_event"] = static_cast<int64_t>(ev.first_event);
+                    if (ev.repetitions) {
+                        row["repetitions"] = static_cast<int64_t>(ev.repetitions);
+                        row["last_event"] = static_cast<int64_t>(ev.last_event);
+                        row["last_time_ns"] = static_cast<int64_t>(ev.last_time_ns);
+                    }
+                }
                 row["time_ns"] = static_cast<int64_t>(ev.time_ns);
                 row["master"] = ev.master;
                 row["device"] = ev.device;

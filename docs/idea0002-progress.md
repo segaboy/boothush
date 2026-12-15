@@ -1,5 +1,50 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-14 v7 complete scene loop
+
+The [long run](idea0002-music.md#run-through-the-loop) reproduced two
+14.25-second Sluice boots using the local ClasSICK WAD. Manifest SHA-256
+`87980f5287f123b486dd1ec4b373c6350b28cb01fa48a81e370b1e048af797d0`
+matched across boots. Both runs delivered the one scheduled input. Each
+executed 899,602,374 instructions on 35 masters and captured 170 frames
+at 12 fps. Two distinct images show the scene before and after the gate.
+The trace accounted for 1,760,258 events in 6,836 rows with 1,753,422
+repeated polls summarized. No trace rows or frames dropped.
+
+The first long run exposed one missed attack. Two identical command
+bytes spanned the gate. Releasing the held note before the redraw
+restored a fresh attack. In the corrected runs, 89 SPC700 replies
+matched 89 commands. Key-ons totaled 46, including the gate. The
+bar-five command at 102,430,312 ns recurred at 14,165,018,915 ns,
+88,603 ns later than its ideal return. This measures guest bus writes,
+not analog output latency. All 36 stems had signal, no dropped or
+padded samples and zero clipping. The 628,425-sample mix peaked at
+14,249. Independent integer reconstruction also matched the earlier
+standalone preview and all 36 individual mute hashes.
+
+| Corrected run artifact | SHA-256 |
+|---|---|
+| Release BootHush | `f5f7109573c1434b2e673eec34fe5832828ae88b19ae39e315c044ebc668dea1` |
+| Guest images manifest | `78a2a87c556a49919a5af4126ecb7e89c1d77e4f3499fd64d7080edf94c1f622` |
+| Local WAD | `d0d8316cbb0de6d39bf51c2da13332a160f84b0f2928498aa095d512746a080e` |
+| 68000 guest | `1a5e424ab531e1331bffc6a186158e83e11f5dca811941a0dc6b3da878877874` |
+| Scene WAV | `a6daf3886b6fd6e26b658ab98307da01dd03e8698e097d86d47e465999e2cc7d` |
+| Compressed trace | `4452c157a75ef663334aa5dd1e651eabc59bd9e2b9f80870dd5707f186360cd4` |
+
+Windows Release passed all 24 guest-only CTest entries including the
+optional long test with generated WAD. Discovery ran 361 Python tests
+with 28 optional skips. The separate long test passed in 243.36 s.
+Both board translation units also passed the warning-enabled syntax check.
+
+```powershell
+clang++ -std=gnu++20 -Wall -Wextra -Wpedantic -Wno-unused-parameter -Isrc -isystem third_party/moira -fsyntax-only src/board_resolver.cpp src/custom_board.cpp
+```
+
+No ledger promotions. These are script-driven captures. Audio review of
+the game WAV revealed a prominent gate hit and a much quieter music bed.
+Balancing effects against the score, playback from a physical console,
+full game logic and real-time performance remain open.
+
 ## 2026-12-14 v7 score and interactive gate
 
 Lock `62768bfca2d17bb9a0e51f3a713b553d995a5b5369d8ad778796b0eeaf911ddf`

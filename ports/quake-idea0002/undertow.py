@@ -206,6 +206,10 @@ def sluice_music(a, abi, position):
     if position == "loop":
         a.bsr("music_poll")
     elif position == "gate":
+        if abi["version"] == 7:
+            # Both entrances begin on accented D. Release before the HUD redraw
+            # so the SPC700 sees an edge even if the opening D is still held.
+            a.move_b_imm_abs(0x80, score_ports(abi)["snes.dsp_sdsp"])
         # Rebase the alternate entrance on the next poll after the HUD and gate effects.
         a.move_l_imm_abs(0, STATE)
         a.move_l_imm_abs(1, STATE + 12)

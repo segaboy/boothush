@@ -8,6 +8,9 @@ The v7 Sluice guest uses a [compiled ARM visibility worker](ports/quake-idea0002
 to control a gate and a change in [Undertow](docs/idea0002-music.md), an
 original looping score. Six sound CPUs and a 68000 play 36 sources.
 BootHush captures separate stems and a gain-adjustable mono mix.
+The [long scene test](docs/idea0002-music.md#run-through-the-loop)
+checks the return to the gate theme. The optional `--coalesce-polls`
+trace mode counts repeated input and sound-port reads.
 
 The [EGA guide](docs/ega.md) includes an original diagnostic-font generator for
 readable 286 installer/error captures without a firmware font.

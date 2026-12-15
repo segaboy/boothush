@@ -141,6 +141,11 @@ class UndertowTests(unittest.TestCase):
             self.assertEqual(int.from_bytes(flag, "big"), gate)
         self.assertNotEqual(opened["video"]["sh4_3d_layer_ppm_sha256"], closed["video"]["sh4_3d_layer_ppm_sha256"])
         self.assertNotEqual(opened["audio"]["mix"]["wav_sha256"], closed["audio"]["mix"]["wav_sha256"])
+        # The first and fifth bars both enter on an accented D. The held
+        # mailbox must register the second attack even on a very early gate.
+        spc = opened["masters"]["snes.cpu_spc700"]
+        self.assertEqual(spc["sdsp_kon_events"], 3)  # opening D, gate impact, second D
+        self.assertEqual(spc["host_port_writes"], spc["spc_port_writes"])
         # The two additional v6 sources are sequenced exclusively by the 68000.
         for part in ("intellivision.addon_ecs_psg", "atari7800.addon_pokey"):
             self.assertNotEqual(opened["audio"]["stems"][part]["wav_sha256"],

@@ -93,6 +93,7 @@ endif()
 
 include(CTest)
 option(BOOTHUSH_GUEST_ONLY "Exclude the external NES core and host-side Quake reference programs from tests" OFF)
+option(BOOTHUSH_TEST_MUSIC_LOOP "Exercise a full Sluice loop in BootHush with a generated WAD" OFF)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     if(NOT BOOTHUSH_GUEST_ONLY)
@@ -133,6 +134,14 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
 ]=] "$<TARGET_FILE:boothush>")
         set_tests_properties(guest_only_preflight PROPERTIES TIMEOUT 15 FIXTURES_SETUP guest_only)
         set_tests_properties(boothush PROPERTIES FIXTURES_REQUIRED guest_only)
+    endif()
+    if(BOOTHUSH_TEST_MUSIC_LOOP)
+        add_test(NAME idea0002_music_loop COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/idea0002_music_loop.py" --boothush "$<TARGET_FILE:boothush>")
+        set_tests_properties(idea0002_music_loop PROPERTIES TIMEOUT 720 LABELS "idea0002;long")
+        if(BOOTHUSH_GUEST_ONLY)
+            set_tests_properties(idea0002_music_loop PROPERTIES FIXTURES_REQUIRED guest_only)
+        endif()
     endif()
 
     add_executable(boothush_x64_boot_services_test tests/test_x64_boot_services.cpp)

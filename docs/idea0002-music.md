@@ -31,6 +31,7 @@ whether all devices ran.
 
 ```powershell
 python -B scripts/verify_idea0002_score.py --boothush $bh --images out/undertow-ensemble/undertow.images.json --output out/undertow-ensemble-check --lock $board --ticks 120000000 --jobs 3
+python -B scripts/check_idea0002_mix.py --images out/undertow-ensemble/undertow.images.json --evidence out/undertow-ensemble-check/baseline --summary out/undertow-ensemble-check/summary.json
 ```
 
 The verifier checks replay, the declared lock and images, on-disk hashes,
@@ -39,6 +40,13 @@ must zero just that stem, change the mix and preserve the other stems,
 instruction counts and bus trace. These checks establish contribution to
 this recording. The [progress log](idea0002-progress.md) records the build
 and observed hashes.
+
+The second command independently rebuilds each sample from the recorded
+pre-trim stems, checking the gains against the guest images manifest and
+the master against the on-disk WAV. It subtracts each contribution before
+master gain and saturation, then compares all 36 predicted WAV hashes
+with the actual BootHush mute sweep. Omit `--summary` to check a single
+unmuted 36-source capture, including an interactive scene.
 
 ## Score and performers
 
@@ -95,6 +103,47 @@ sets the flag. On the next poll the conductor jumps to pulse 240 and rebases
 the clock. Packets 0 and 240 silence any sustained voices that should rest
 at that entrance. The remaining inspections show the gate, visibility
 reply, Genesis Z80 reply, two DSP-worker replies and SPC700 reply.
+
+The initial and gate entrances share the same accented D on the SPC700.
+The 68000 sends a release just before the HUD redraw. This gives the SPC
+time to observe a transition even if the prior note was still down.
+
+## Run through the loop
+
+The longer check takes several minutes. To include a generated fixture
+without local ClasSICK artwork in CTest, configure the guest-only build
+with the extra option below. Leave it off for the regular suite.
+
+```powershell
+cmake -S . -B out/idea0002-audit-v6 -DBOOTHUSH_GUEST_ONLY=ON -DBOOTHUSH_TEST_MUSIC_LOOP=ON
+cmake --build out/idea0002-audit-v6 -j 5
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 4
+```
+
+To check two independent boots with local artwork, reuse `$bh` and
+`$board` from above. Use new output directories. The input sends
+SWCHA 0xEF at 100 ms. The first video sample is due at 1/12 second.
+The stop is exclusive, so the requested sample at 14.25 s is excluded.
+
+```powershell
+python -B ports/quake-idea0002/build_sluice_v6.py --version 7 --out-dir out/undertow-ensemble-gate-v2
+$images = 'out/undertow-ensemble-gate-v2/sluice_v7.images.json'
+$long = @('--machine','custom','--board',$board,'--images',$images,
+  '--input','out/undertow-ensemble-gate-v2/input_area_b.json','--ticks','1500000000','--until-us','14250000','--timeout-ms','660000',
+  '--inspect-bank','genesis.work_ram_64k:0x500:20','--inspect-bank','genesis.work_ram_64k:0x18:4',
+  '--inspect-bank','genesis.work_ram_64k:0x488:4','--inspect-bank','genesis.work_ram_64k:0x30:4',
+  '--inspect-bank','genesis.work_ram_64k:0x428:8','--inspect-bank','genesis.work_ram_64k:0x1c:4','--video-fps','12','--coalesce-polls')
+& $bh @long --evidence out/undertow-ensemble-scene-game
+& $bh @long --evidence out/undertow-ensemble-scene-game-replay
+python -B tests/idea0002_music_loop.py --images $images --evidence out/undertow-ensemble-scene-game out/undertow-ensemble-scene-game-replay
+```
+
+The checker verifies both sets of PPMs, traces and WAVs against their
+manifests, rebuilds the mixes and compares the two manifests. It checks
+the loop from the second accented D to the next bar-five entrance within
+1 ms. The [trace mode](idea0002-operator-guide.md) summarizes repeated
+polls between observations. The complete ensemble fits in 15 seconds.
+Longer runs can truncate the non-NES sources even if the NES keeps playing.
 
 ## Mixer contract
 

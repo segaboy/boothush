@@ -30,6 +30,24 @@ Events and timed frames at the deadline remain pending. Check for
 instruction budget first returns `tick_limit` and exit 1 in this mode.
 Without a deadline, reaching the tick budget remains a successful stop.
 
+Use `--coalesce-polls` on long custom runs when you need every change
+but can discard intermediate poll times. The default trace remains
+unchanged. In `trace.mode = coalesce_polls_v1`, RIOT SWCHA and SPC host
+reads each track one preceding observation. A repeat must match the
+master, device, PC, address, width, value, wait count and note. Other
+events may occur between the two reads. All writes, input deliveries
+and changes remain separate. The trace still holds at most 65,536 rows.
+
+`id` orders retained rows and `first_event` numbers every original
+event from 1. A merged row has a count of additional reads in
+`repetitions`, plus `last_event` and `last_time_ns`. Those endpoints
+can span events in other rows. Do not infer individual times, bus
+ordering between endpoints or the absence of intervening writes.
+`trace.observed` equals retained rows plus `coalesced` plus `dropped`.
+Any nonzero drop count means evidence was lost beyond these summaries.
+This option affects trace retention only. Input delivery, guest reads,
+device counters and their effects still execute.
+
 Recreate the v6 inventory in a temporary directory and compare it with
 the checked-in lock and generated files using the following commands.
 
