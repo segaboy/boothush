@@ -1,5 +1,6 @@
 import struct
 import subprocess
+import sys
 import unittest
 import os
 import hashlib
@@ -86,7 +87,7 @@ class MacMouseCliTests(BootHushTestCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn(expected, result.stdout)
 
-    @unittest.skipUnless(os.name == "nt", "needs Windows named events or invisible window messages")
+    @unittest.skipUnless(os.name == "nt" or sys.platform.startswith("linux"), "needs the invisible test window of the Windows or Linux build")
     def test_invisible_window_drag_records_and_replays(self):
         self.rom.write_bytes(make_mouse_probe_rom())
         trace = self.scratch / "window.bhmouse"

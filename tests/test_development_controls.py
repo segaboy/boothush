@@ -1,4 +1,5 @@
 import os
+import sys
 import unittest
 from test_boot import BootHushTestCase
 import test_pc286
@@ -61,7 +62,7 @@ class DevelopmentControls(BootHushTestCase):
         self.assertEqual(result["status"], "cancelled")
         self.assertFalse(result["input_schedule"]["ready"])
 
-    @unittest.skipUnless(os.name == "nt", "needs Windows named events or invisible window messages")
+    @unittest.skipUnless(os.name == "nt" or sys.platform.startswith("linux"), "needs the invisible test window of the Windows or Linux build")
     def test_window_ready_and_unreached(self):
         trace = self.scratch / "window.bhmouse"
         result = self.boot("--input-after", "0xb00:4:0x1234abcd", "--window-mouse", "0:100:100:0",
