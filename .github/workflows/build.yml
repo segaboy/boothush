@@ -1,0 +1,76 @@
+name: Windows and Linux
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the CLI and shared C library
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld
+          make -f Makefile.linux -j2 BOOTHUSH_GUEST_ONLY=ON all board-api
+      - name: Check native library and headless boards
+        env:
+          BOOTHUSH_EXE: ${{ github.workspace }}/out/linux/boothush
+          BOOTHUSH_BOARD_LIBRARY: ${{ github.workspace }}/out/linux/libboothush_board.so
+        run: |
+          python3 -B tests/board_api_fixture.py out/linux/tests/board_api_test
+          python3 -B -m unittest discover -v -s tests -p 'test_machine_*.py'
+          python3 -B tests/test_machine_sdk.py "$BOOTHUSH_EXE"
+          python3 -B tests/test_idea0002_board.py
+      - name: Package Linux x86-64
+        run: |
+          mkdir -p out/package/bin out/package/lib out/package/include/boothush
+          cp out/linux/boothush out/package/bin/
+          cp out/linux/libboothush_board.so out/package/lib/
+          cp include/boothush/board.h out/package/include/boothush/
+          python3 -B scripts/package_board.py out/package
+          tar -czf boothush-linux-x86_64.tar.gz -C out/package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boothush-linux-x86_64
+          path: boothush-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-python
+      - name: Build and test Windows x64
+        shell: msys2 {0}
+        run: |
+          set -e
+          cmake -S . -B out/windows -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBOOTHUSH_GUEST_ONLY=ON
+          cmake --build out/windows -j2
+          ctest --test-dir out/windows -R '^(machine_|board_)' --output-on-failure
+          export BOOTHUSH_EXE="$(cygpath -m "$PWD/out/windows/boothush.exe")"
+          python -B -m unittest discover -v -s tests -p 'test_machine_audio.py'
+          python -B tests/test_idea0002_board.py
+          cmake --install out/windows --prefix out/package
+          python -B scripts/package_board.py out/package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boothush-windows-x64
+          path: out/package/
+          if-no-files-found: error
