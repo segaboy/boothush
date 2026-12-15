@@ -286,7 +286,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 18 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 19 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -457,7 +457,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         const auto &kind = inst->at("backend_kind").as_string();
         if (kind.starts_with("raster_")) {
             unsigned i = raster_slot(kind);
-            if (version != 18 || i == raster_count || id != raster_sockets[i].id ||
+            if (version < 18 || i == raster_count || id != raster_sockets[i].id ||
                 inst->at("role").as_string() != raster_sockets[i].role ||
                 inst->at("timing_model").as_string() != "bus_clocked") {
                 make_error(r, "invalid_raster_socket", "wrong v18 raster socket or ABI", {id});
@@ -559,7 +559,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         return found != instances.end() && !found->second->at("disabled").as_bool() &&
                found->second->at("backend_kind").as_string() == kind;
     };
-    if (version == 18) {
+    if (version >= 18) {
         if (!field(abi, "raster_base", raster_base) || !field(abi, "raster_stride", raster_stride)) {
             make_error(r, "invalid_raster_layout", "expected the v18 raster bus");
             return false;
@@ -628,7 +628,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 18) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 19) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -767,7 +767,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         make_error(r, "invalid_address_map", "VDP1 and low RAM require two sets of three windows", {vdp1, sprites, low});
         return false;
     }
-    if (saturn_routes != (version == 18 && instances.count("saturn.scu") ? 9 : 8)) {
+    if (saturn_routes != (version >= 18 && instances.count("saturn.scu") ? 9 : 8)) {
         make_error(r, "invalid_route", "unexpected VDP1 or low RAM wiring", {vdp1, sprites, low});
         return false;
     }

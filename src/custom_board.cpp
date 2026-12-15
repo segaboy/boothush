@@ -32,6 +32,7 @@
 #include "board_sh4.h"
 #include "board_spc700.h"
 #include "board_vdp.h"
+#include "board_inset.h"
 #include "board_z80.h"
 #include "nes_apu.h"
 #include "Moira.h"
@@ -286,6 +287,7 @@ static bool hex_to_bytes(const std::string &hex, std::vector<uint8_t> &out) {
 }
 
 class CustomBoardMachine;
+struct ExtraCpu;
 
 // Completely independent Moira 68000 adapter for custom boards (zero Mac overlay/VIA assumptions).
 class BoardM68k final : public moira::Moira {
@@ -297,6 +299,7 @@ public:
     uint64_t wait_cycles = 0;
     uint32_t last_pc = 0;
 
+    ExtraCpu *sampled = nullptr;
     void reset_cpu();
     unsigned step_one();
 
@@ -345,21 +348,27 @@ struct ExtraCpu {
     uint32_t poll_wait_cycles = 0;
     uint64_t repeated_polls = 0;
     uint32_t previous_poll = 256; // no sample yet
-    bool read_byte(uint32_t addr, uint32_t &value) {
-        if (ram.read(addr, 1, value)) return true;
+    bool read_latch(uint32_t addr, uint32_t &value, uint32_t &waits) {
         if (!poll_port || addr != poll_address) return false;
-        clock.cycles += poll_wait;
+        waits = poll_wait;
         ++poll_port->dev_reads;
         value = poll_port->host_to_dev;
         // A sampled latch can ask its reader to wait before the next
         // instruction. A new byte never incurs a repeat-read wait.
         if (poll_wait_cycles) {
             if (value == previous_poll) {
-                clock.cycles += poll_wait_cycles;
+                waits += poll_wait_cycles;
                 ++repeated_polls;
             }
             previous_poll = value;
         }
+        return true;
+    }
+    bool read_byte(uint32_t addr, uint32_t &value) {
+        if (ram.read(addr, 1, value)) return true;
+        uint32_t waits;
+        if (!read_latch(addr, value, waits)) return false;
+        clock.cycles += waits;
         return true;
     }
     std::unique_ptr<CpuZ80> z80;
@@ -572,6 +581,8 @@ public:
 
     GenesisVdp vdp;
     bool vdp_present = false;
+    bool aux_bus = false;
+    uint64_t composite_frames = 0;
     bool ps1_gpu_present = false;
     bool pvr_present = false;
     Pvr2Display pvr;
@@ -1022,6 +1033,7 @@ public:
         lock_sha256 = lock.at("lock_sha256").as_string();
         board_id = lock.at("board_id").as_string();
         const auto &abi = lock.at("guest_abi");
+        aux_bus = abi.at("version").as_int() == 19;
         if (abi.at("version").as_int() >= 9 && abi.at("play_jump_mask").as_int() == 512)
             play_mask |= 512;
 
@@ -1633,6 +1645,8 @@ public:
                 // Live relative deltas are for the 32-bit reader. The 68000
                 // samples buttons separately and must not consume its taps early.
                 if (play_window && (width == 4 || off == 2)) keys = play_window->keys(width == 2);
+                if (aux_bus && width == 4)
+                    riot.swcha_input = uint8_t((riot.swcha_input & 15) | ((~keys & 15) << 4));
                 if (width == 2) keys = (keys >> ((off == 0) ? 16 : 0)) & 0xffff;
                 if (keys != last_keys) {
                     record_trace(now_ns, master, w->target_id, "controls_read", pc, addr, keys, width, waits_out);
@@ -2040,6 +2054,11 @@ public:
                         a.read_count += vdp32x.bank_reads[0] - old0;
                         b.read_count += vdp32x.bank_reads[1] - old1;
                     }
+                    if (aux_bus && vdp_present && vdp.vram && vdp.cram) {
+                        composite_insets(play_rgb, vdp, tia, banks.at("genesis.vram_64k"),
+                                         banks.at("genesis.cram_128b"));
+                    }
+                    ++composite_frames;
                 } else play_rgb = ps1_gpu.render_rgb24();
                 record_trace(now_ns, master, "ps1.gpu", "gp0_words_since_present", pc, addr,
                              static_cast<uint32_t>(ps1_gpu.gp0_words - gp0_at_present), width, waits_out);
@@ -2493,7 +2512,7 @@ public:
                 if (lock_doc.at("guest_abi").at("version").as_int() < 11 ||
                     !value.is_int() || n < 1 || n > 4096 || !cpu || cpu->active ||
                     !(cpu->c6502 || cpu->z80 || cpu->lr35902 || cpu->v30mz || cpu->c8048 ||
-                      cpu->tlcs900h || cpu->superfx)) {
+                      cpu->tlcs900h || cpu->superfx || (aux_bus && cpu->backend_kind == "m68000_moira"))) {
                     err = "poll_wait_cycles requires a v11 byte-mailbox CPU and 1 to 4096 cycles";
                     return false;
                 }
@@ -2514,13 +2533,18 @@ public:
             }
             if (img.has("data_only") && (!img.at("data_only").is_bool() ||
                                          (target != "snes.aram_64k" &&
+                                          !(aux_bus && (target == "gameboy.mbc3_rom_128k" ||
+                                                        target == "gameboy.mbc7_rom_1m" ||
+                                                        target == "board.mbc7_tilt_input" ||
+                                                        target == "nes.mmc3_prg_rom_256k" ||
+                                                        target == "nes.mmc3_chr_rom_128k")) &&
                                           !(has_saturn_background && target == "saturn.vdp2_vram_512k") &&
                                           !(has_saturn_video && (target == "saturn.vdp1_vram_512k" ||
                                                                  target == "saturn.work_ram_low_1m")) &&
                                           !(pvr_present &&
                                           (target == "dreamcast.vram_8m" || target == "ps1.vram_1m"))) ||
                                          img.has("cpu_id") || img.has("entry_pc"))) {
-                err = "data_only requires SNES ARAM, v11 video memory, v15 Saturn RAM or v17 bitmap RAM without a processor entry";
+                err = "data_only requires SNES ARAM, v11 video memory, v15 Saturn RAM v17 bitmap RAM or v19 cartridge input without a processor entry";
                 return false;
             }
             const bool nes_boot = target == "nes.boot_rom_32k" && !cpu_nes_id.empty();
@@ -2831,7 +2855,7 @@ public:
                 ExtraCpu *ec = it->second.get();
                 // v11 also binds plain MIPS and SH-2 memory to the underlying
                 // banks. Preserve all clock boundaries, waits and bus faults.
-                if (ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian) ||
+                if (ec->poll_wait_cycles || ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian) ||
                     ((ec->mips || ec->sh || ec->v30mz || ec->superfx || ec->tlcs900h || ec->c8048 || ec->cp1610)
                      && lock_doc.at("guest_abi").at("version").as_int() >= 11)) {
                     const auto &windows = master_windows[cid];
@@ -3009,6 +3033,7 @@ public:
                     ec->active = true;
                 } else if (ec->backend_kind == "m68000_moira") {
                     ec->m68k = std::make_unique<BoardM68k>(*this, ec->instance_id);
+                    if (ec->poll_wait_cycles) ec->m68k->sampled = ec;
                     ec->m68k->reset_cpu();
                     ec->active = true;
                 } else if (ec->arm) {
@@ -3358,6 +3383,8 @@ public:
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
         auto epoch = start;
         uint64_t next_pump = 0, next_audio = 33333333, next_event_ns = 0;
+        const bool tick_nes_apu = cpu_nes_active && nes_apu_active &&
+                                  audio_clocks.at("nes.apu_2a03") == &cpu_nes_clock;
         for (uint64_t step = 0; step < max_ticks; ++step) {
             if ((step & 0x3FF) == 0) {
                 auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3448,7 +3475,7 @@ public:
                 const auto cpu_cycles = cpu_nes.step();
                 cpu_nes_clock.cycles += cpu_cycles;
                 const auto elapsed = static_cast<unsigned>(cpu_nes_clock.cycles - best.cycles);
-                if (nes_apu_active && audio_clocks.at("nes.apu_2a03") == &cpu_nes_clock) nes_apu.advance(elapsed);
+                if (tick_nes_apu) nes_apu.advance(elapsed);
                 for (auto &tick : nes_audio_ticks) tick(elapsed);
             } else if (chosen == 4) {
                 unsigned cyc = sh4.step();
@@ -3538,7 +3565,9 @@ moira::u8 BoardM68k::read8(moira::u32 addr) const {
     uint32_t fast;
     if (!board_.fault.active && ram_.read(addr & 0xffffffu, 1, fast)) return static_cast<moira::u8>(fast);
     uint32_t waits = 0;
-    uint32_t v = board_.bus_read(master_id_, addr & 0xFFFFFFu, 1, true, waits);
+    uint32_t v;
+    if (board_.fault.active || !sampled || !sampled->read_latch(addr & 0xffffffu, v, waits))
+        v = board_.bus_read(master_id_, addr & 0xFFFFFFu, 1, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
     const_cast<BoardM68k *>(this)->last_sync_cycles_ += static_cast<int>(waits);
     if (board_.fault.active) throw BoardAccessFaultException{};
@@ -4212,6 +4241,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["devices"]["atari2600.tia_audio"]["audio_writes"] = static_cast<int64_t>(machine.tia.audio_writes);
     manifest["devices"]["genesis.vdp_315_5313"]["ctrl_writes"] = static_cast<int64_t>(machine.vdp.ctrl_writes);
     manifest["devices"]["genesis.vdp_315_5313"]["data_writes"] = static_cast<int64_t>(machine.vdp.data_writes);
+    if (machine.aux_bus) {
+        manifest["devices"]["board.display_compositor"]["frames"] = int64_t(machine.composite_frames);
+        manifest["devices"]["board.bank_sel_m68k_xfer"]["writes"] = int64_t(machine.bank_selector_writes);
+    }
     manifest["devices"]["bank_selector_writes"] = static_cast<int64_t>(machine.bank_selector_writes);
     if (machine.sh4_active) {
         manifest["devices"]["board.sh4_reset_ctrl"]["releases"] = static_cast<int64_t>(machine.sh4_reset_releases);
@@ -4243,6 +4276,10 @@ static int run_custom_board(int argc, const char *const *argv) {
         if (mb.host_writes > 0 || mb.dev_writes > 0) {
             manifest["devices"][id]["host_writes"] = static_cast<int64_t>(mb.host_writes);
             manifest["devices"][id]["dev_writes"] = static_cast<int64_t>(mb.dev_writes);
+            if (machine.aux_bus) {
+                manifest["devices"][id]["dev_reads"] = int64_t(mb.dev_reads);
+                manifest["devices"][id]["host_reads"] = int64_t(mb.host_reads);
+            }
         }
     }
     for (const auto &[id, dev] : machine.extra_psgs) if (dev.writes > 0) manifest["devices"][id]["writes"] = static_cast<int64_t>(dev.writes);
@@ -4605,6 +4642,8 @@ static int run_custom_board(int argc, const char *const *argv) {
             }
             write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix);
             manifest["audio"]["mix"] = put_stats(st_mix);
+            if (machine.aux_bus)
+                manifest["devices"]["board.audio_mixer"]["nonzero_samples"] = int64_t(st_mix.nonzero);
             manifest["audio"]["mix"]["peak_before_clamp"] = static_cast<int64_t>(peak_before_clamp);
             manifest["audio"]["mix"]["overrange_samples"] = overflows;
             manifest["audio"]["mix"]["extra_stem_divisor"] = static_cast<int64_t>(extra_divisor);

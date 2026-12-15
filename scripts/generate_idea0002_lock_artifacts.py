@@ -147,13 +147,13 @@ def generate(lock_path: Path, out_prefix: Path):
         "helper_compositor", "helper_mixer",
     }
     raster_backends = {}
-    if abi.get("version") == 18:
+    if abi.get("version") in (18, 19):
         if __package__:
             from .generate_idea0002_v18 import BACKENDS as raster_backends
         else:
             from generate_idea0002_v18 import BACKENDS as raster_backends
     rows = []
-    generic = lock["board_id"] in {f"idea0002-full-v{v}" for v in range(11, 19)}
+    generic = lock["board_id"] in {f"idea0002-full-v{v}" for v in range(11, 20)}
     for inst in lock["instances"]:
         if inst.get("disabled"):
             continue
