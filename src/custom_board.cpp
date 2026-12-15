@@ -13,6 +13,7 @@
 #include "board_memory.h"
 #include "board_mips.h"
 #include "board_model.h"
+#include "board_ps1_gpu.h"
 #include "board_retro_cpus.h"
 #include "board_sh4.h"
 #include "board_spc700.h"
@@ -525,6 +526,9 @@ public:
 
     GenesisVdp vdp;
     bool vdp_present = false;
+    bool ps1_gpu_present = false;
+    Ps1Gpu ps1_gpu;
+    uint64_t gp0_arm60 = 0, gp0_st018 = 0, gp0_at_present = 0;
     HandshakeLatch latch_2600_to_m68k;
 
     // Input schedule & trace
@@ -801,6 +805,8 @@ public:
                 nes_apu_present = true;
             } else if (bk == "genesis_vdp") {
                 vdp_present = true;
+            } else if (bk == "ps1_gpu" && id == "ps1.gpu") {
+                ps1_gpu_present = true;
             } else if (bk == "helper_bank_selector") {
                 bank_selectors[id] = 0;
             }
@@ -859,6 +865,14 @@ public:
                 return false;
             }
             vdp.reset(banks["genesis.vram_64k"].data.data(), banks["genesis.cram_128b"].data.data());
+        }
+        if (ps1_gpu_present) {
+            auto bank = banks.find("ps1.vram_1m");
+            if (bank == banks.end() || bank->second.usable_bytes != 1048576) {
+                err = "PS1 GPU requires its 1 MiB physical VRAM bank";
+                return false;
+            }
+            ps1_gpu.reset(bank->second.data.data(), bank->second.live_written_bitmap.data());
         }
         riot.reset();
         tia.reset();
@@ -1014,6 +1028,16 @@ public:
             return value;
         }
 
+        if (w->target_id == "ps1.gpu" && ps1_gpu_present) {
+            if (width != 4 || addr - w->base != 4) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "GPUSTAT is readable at GP1 only", pc, addr, width, now_ns);
+                return 0;
+            }
+            auto value = ps1_gpu.status();
+            record_trace(now_ns, master, w->target_id, "gpustat", pc, addr, value, width, waits_out);
+            return value;
+        }
         if (w->target_id == "board.play_controls") {
             auto off = w->target_offset + addr - w->base;
             if (width == 4 && off == 4) return static_cast<uint32_t>(now_ns / 1000);
@@ -1256,26 +1280,52 @@ public:
             return;
         }
 
+        if (w->target_id == "ps1.gpu" && ps1_gpu_present) {
+            const auto port = static_cast<unsigned>(addr - w->base);
+            if (width != 4 || (port != 0 && port != 4)) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "expected a GP0 or GP1 word", pc, addr, width, now_ns);
+                return;
+            }
+            if (!ps1_gpu.write(port, val)) {
+                trigger_fault("ps1_gpu_command", master, w->target_id, w->via_id, "write",
+                              ps1_gpu.error, pc, addr, width, now_ns);
+                return;
+            }
+            if (port) record_trace(now_ns, master, w->target_id, "gp1_write", pc, addr, val, width, waits_out);
+            else if (master == "3do.cpu_arm60") ++gp0_arm60;
+            else ++gp0_st018;
+            return;
+        }
         if (w->target_id == "board.play_controls") {
             // A release strobe publishes the completed surface, including its HUD.
             // The guest may start overwriting VRAM immediately after this write.
             auto bank = banks.find("dreamcast.vram_8m");
             constexpr size_t pixels = 160 * 120;
             if (width != 4 || w->target_offset + addr - w->base != 8 || !play_bus ||
-                bank == banks.end() || bank->second.data.size() < pixels * 4) {
+                (!ps1_gpu_present && (bank == banks.end() || bank->second.data.size() < pixels * 4))) {
                 trigger_fault("invalid_display_route", master, w->target_id, w->via_id, "write",
-                              "expected a 160x120 RGBX surface", pc, addr, width, now_ns);
+                              "expected a routed frame publication", pc, addr, width, now_ns);
                 return;
             }
-            const auto &data = bank->second.data;
-            play_rgb.resize(pixels * 4 * 3);
-            for (size_t y = 0; y < 120; ++y) {
-                auto *dst = play_rgb.data() + 2 * y * 320 * 3;
-                for (size_t x = 0; x < 160; ++x) {
-                    const auto *rgb = data.data() + (y * 160 + x) * 4;
-                    for (size_t j = 0; j < 3; ++j) dst[6*x+j] = dst[6*x+3+j] = rgb[j];
+            if (ps1_gpu_present) {
+                // Summarize the command stream per publication. Individual
+                // texture words would exhaust the bounded trace in seconds.
+                play_rgb = ps1_gpu.render_rgb24();
+                record_trace(now_ns, master, "ps1.gpu", "gp0_words_since_present", pc, addr,
+                             static_cast<uint32_t>(ps1_gpu.gp0_words - gp0_at_present), width, waits_out);
+                gp0_at_present = ps1_gpu.gp0_words;
+            } else {
+                const auto &data = bank->second.data;
+                play_rgb.resize(pixels * 4 * 3);
+                for (size_t y = 0; y < 120; ++y) {
+                    auto *dst = play_rgb.data() + 2 * y * 320 * 3;
+                    for (size_t x = 0; x < 160; ++x) {
+                        const auto *rgb = data.data() + (y * 160 + x) * 4;
+                        for (size_t j = 0; j < 3; ++j) dst[6*x+j] = dst[6*x+3+j] = rgb[j];
+                    }
+                    std::memcpy(dst + 320 * 3, dst, 320 * 3);
                 }
-                std::memcpy(dst + 320 * 3, dst, 320 * 3);
             }
             ++play_frames;
             last_publish_ns = now_ns;
@@ -2299,6 +2349,7 @@ public:
 
     std::vector<uint8_t> render_composited_rgb() {
         if (!play_rgb.empty()) return play_rgb;
+        if (ps1_gpu_present) return std::vector<uint8_t>(320 * 240 * 3, 0);
         auto vdp_rgb = vdp.render_rgb24();
         bool has_sh4_vram = sh4_active && banks.count("dreamcast.vram_8m") &&
                             banks["dreamcast.vram_8m"].write_count > 0;
@@ -2332,6 +2383,7 @@ public:
             sample["file"] = name;
             sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
             sample["observed_ns"] = static_cast<int64_t>(now_ns);
+            if (ps1_gpu_present) sample["publication"] = play_frames;
             sample["sha256"] = dummy_sha;
             video_samples.push_back(std::move(sample));
             next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
@@ -2875,7 +2927,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             return 2;
         }
         if (window_requested) {
-            if (!window.open(err, machine.play_mask)) {
+            if (!window.open(err, machine.play_mask, machine.ps1_gpu_present)) {
                 print_error_json("play_window_error", err);
                 return 2;
             }
@@ -3108,6 +3160,32 @@ static int run_custom_board(int argc, const char *const *argv) {
     for (const auto &[id, dev] : machine.vrc6_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
     for (const auto &[id, dev] : machine.opll_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
     for (const auto &[id, dev] : machine.dpc_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+
+    if (machine.ps1_gpu_present) {
+        const auto &gpu = machine.ps1_gpu;
+        auto &device = manifest["devices"]["ps1.gpu"];
+        device["gp0_words"] = gpu.gp0_words;
+        device["gp1_words"] = gpu.gp1_words;
+        device["gp0_arm60"] = machine.gp0_arm60;
+        device["gp0_st018"] = machine.gp0_st018;
+        device["unpublished_gp0_words"] = gpu.gp0_words - machine.gp0_at_present;
+        device["pending"] = gpu.pending();
+        device["triangles"] = gpu.triangles;
+        device["rectangles"] = gpu.rectangles;
+        device["uploads"] = gpu.uploads;
+        device["fills"] = gpu.fills;
+        device["display_disabled"] = gpu.display_disabled;
+        device["display_reads"] = gpu.display_reads;
+        device["pixels_written"] = gpu.pixels_written;
+        device["vram_reads"] = gpu.vram_reads;
+        auto &bank = machine.banks.at("ps1.vram_1m");
+        bank.read_count += gpu.vram_reads;
+        bank.write_count += gpu.pixels_written;
+        bank.max_offset_written = std::max<uint64_t>(bank.max_offset_written, gpu.high_water_written_offset);
+        manifest["video"]["source"] = "ps1.gpu";
+        manifest["video"]["native_width"] = 320;
+        manifest["video"]["native_height"] = 240;
+    }
 
     // Sync SPC700 ARAM read/write counts into the physical snes.aram_64k bank record
     if (machine.spc700_active && machine.banks.count("snes.aram_64k")) {

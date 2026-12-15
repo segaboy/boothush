@@ -53,6 +53,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "genesis_fm_ym2612",
         "gb_apu",
         "sega32x_pwm",
+        "ps1_gpu",
         "ps1_spu",
         "nes_apu",
         "snes_spc700",
@@ -156,6 +157,104 @@ void make_error(ResolveReport &r, const std::string &code, const std::string &ms
     r.error_message = msg;
     r.dependency_chain = std::move(chain);
     r.remedies = std::move(remedies);
+}
+
+// The GP0/GP1 backend and play latch share one physical 1024x512 bank.
+// Validate the complete wiring before the runner binds a pointer into it.
+bool validate_ps1_gpu(ResolveReport &r, const JsonValue &lock,
+                      const std::map<std::string, const JsonValue *> &instances) {
+    constexpr auto gpu = "ps1.gpu", vram = "ps1.vram_1m", latch = "board.play_controls";
+    constexpr auto arm = "3do.cpu_arm60", worker = "snes.addon_st018";
+    constexpr int base = 0x07000000;
+    const auto &abi = lock.at("guest_abi");
+    const auto &maps = lock.at("address_maps").as_array();
+    const auto &display = lock.at("output_contracts").at("play_display");
+    bool enabled = false;
+    for (const auto &[id, inst] : instances) {
+        if (inst->at("disabled").as_bool() || inst->at("backend_kind").as_string() != "ps1_gpu") continue;
+        if (id != gpu || inst->at("role").as_string() != "gpu") {
+            make_error(r, "invalid_ps1_gpu", "ps1_gpu requires the PS1 GPU instance", {id});
+            return false;
+        }
+        enabled = true;
+    }
+    if (!enabled && !abi.has("ps1_gpu_base") && display.at("device_id").as_string() != gpu &&
+        std::none_of(maps.begin(), maps.end(), [](const JsonValue &w) {
+            return w.at("target_id").as_string() == "ps1.gpu";
+        })) return true; // Older catalogs list an unimplemented GPU without connecting its ports.
+
+    auto number = [](const JsonValue &obj, const char *key, int value) {
+        return obj.at(key).is_int() && obj.at(key).as_int() == value;
+    };
+    if (!enabled || !abi.at("version").is_int() || abi.at("version").as_int() < 10 ||
+        !number(abi, "ps1_gpu_base", base) || !number(abi, "arm60_frame_publish", 0x05000008)) {
+        make_error(r, "invalid_ps1_gpu", "GP0/GP1 require the enabled PS1 GPU and v10 port ABI", {gpu});
+        return false;
+    }
+    const auto bank = instances.find(vram);
+    if (bank == instances.end() || bank->second->at("disabled").as_bool() ||
+        bank->second->at("backend_kind").as_string() != "memory_bank" ||
+        bank->second->at("role").as_string() != "vram" ||
+        !number(*bank->second, "capacity_bytes", 1 << 20) || !number(*bank->second, "usable_bytes", 1 << 20)) {
+        make_error(r, "invalid_ps1_vram", "GPU requires the full 1 MiB PS1 VRAM bank", {gpu, vram});
+        return false;
+    }
+    std::set<std::string> ports{arm, worker};
+    bool publish = false;
+    for (const auto &w : maps) {
+        const auto &master = w.at("master_id").as_string();
+        const auto &target = w.at("target_id").as_string();
+        const bool gp = target == gpu;
+        if (!gp && !(target == latch && w.at("write").as_bool())) continue;
+        const auto &widths = w.at("allowed_widths").as_array();
+        if ((gp ? !ports.erase(master) : (master != arm || publish)) ||
+            !number(w, "base", gp ? base : 0x05000008) || !number(w, "size", gp ? 8 : 4) ||
+            !number(w, "target_offset", gp ? 0 : 8) || !number(w, "wait_states", 0) ||
+            widths.size() != 1 || !widths[0].is_int() || widths[0].as_int() != 4 ||
+            !w.at("read").is_bool() || w.at("read").as_bool() != gp ||
+            !w.at("write").as_bool() || w.at("exec").as_bool(true) || w.has("via_id") ||
+            w.has("byte_lane") || w.has("alias_mask") || w.has("bank_count") ||
+            w.has("bank_register") || w.has("bank_size")) {
+            make_error(r, "invalid_address_map", "invalid GP0/GP1 or display latch aperture", {master, target});
+            return false;
+        }
+        if (!gp) publish = true;
+    }
+    if (!ports.empty() || !publish) {
+        make_error(r, "invalid_address_map", "missing GP0/GP1 or display latch aperture", {arm, worker, gpu, latch});
+        return false;
+    }
+    const auto &routes = lock.at("routes").as_array();
+    auto wired = [&](const char *from, const char *to, const char *kind, const char *protocol, int bits) {
+        return std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
+            return rt.at("from_id").as_string() == from && rt.at("to_id").as_string() == to &&
+                   rt.at("kind").as_string() == kind && rt.at("protocol").as_string() == protocol &&
+                   !rt.has("via_id") && number(rt, "width_bits", bits) && number(rt, "wait_states", 0);
+        }) == 1;
+    };
+    if (!wired(arm, gpu, "register_bus", "ps1_gp0_gp1", 32) ||
+        !wired(worker, gpu, "register_bus", "ps1_gp0_gp1", 32) ||
+        !wired(gpu, vram, "memory_bus", "bgr555_1024x512", 16) ||
+        !wired(gpu, latch, "video_scanout", "bgr555_320x240", 16) ||
+        !wired(arm, latch, "register_bus", "arm60_publish", 32)) {
+        make_error(r, "invalid_route", "missing or invalid GP0/GP1, VRAM or scanout wiring", {gpu, vram, latch});
+        return false;
+    }
+    auto screen = [&](const JsonValue &d) {
+        return d.at("device_id").as_string() == gpu && d.at("memory_id").as_string() == vram &&
+               number(d, "width", 320) && number(d, "height", 240);
+    };
+    const auto &modes = lock.at("display_modes").as_array();
+    if (!screen(display) || display.at("format").as_string() != "BGR555" ||
+        display.at("origin").as_string() != "gp1_display_start" ||
+        display.at("latch_id").as_string() != latch || !number(display, "latch_offset", 8) ||
+        std::none_of(modes.begin(), modes.end(), [&](const JsonValue &d) {
+            return screen(d) && number(d, "bpp", 16);
+        })) {
+        make_error(r, "invalid_display_mode", "GPU requires 320x240 BGR555 display-start scanout", {gpu, latch});
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -286,6 +385,8 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
             }
         }
     }
+
+    if (!validate_ps1_gpu(r, lock_doc, instances)) return r;
 
     // A capped bank must never invalidate the backing pointers used by a cartridge.
     for (const auto &b : CartridgeBus::stores) {

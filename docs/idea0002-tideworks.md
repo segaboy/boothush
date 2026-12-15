@@ -1,10 +1,12 @@
 # Tideworks | The Sluice
 
-Launch **`out\Tideworks-3D\Play-Tideworks.cmd`** on Windows. Keep the folder
+Launch **`out\Tideworks-GPU\Play-Tideworks.cmd`** on Windows. Keep the folder
 together and click the game to focus. This one-level ClasSICK Quake port
-runs on the v9 board with live movement, jumps and a new chip arrangement
+runs on the v10 board with live movement, jumps and a chip arrangement
 of [In the Hall of the Mountain King](idea0002-music.md). The launcher
-has no scripted input. The previous v8 build stays in `out\Tideworks`.
+has no scripted input. For a shortcut elsewhere, point it to that script
+inside the folder. The v9 software renderer stays in `out\Tideworks-3D`
+and the v8 build stays in `out\Tideworks`.
 
 | Action | Keyboard or mouse | Replay mask |
 | --- | --- | --- |
@@ -14,57 +16,100 @@ has no scripted input. The previous v8 build stays in `out\Tideworks`.
 | Use gate or exit | Space | 64 |
 | Fire a pulse | F or left Ctrl, hold for repeat | 128 |
 | Restart | R, release before next restart | 256 |
-| Jump from the ground (v9) | J, release before next jump | 512 |
+| Jump from the ground (v9 and v10) | J, release before next jump | 512 |
 | Close | Escape | Window only |
 
 Walk through the gold key and stop by the gate. Press Space. Face the
-Skimmer and hold F until the HUD reads CLEAR. The Skimmer can chase you
+Skimmer and hold F until the kill counter reads 1. The Skimmer can chase you
 through the open gate. Repeated contact drains health. If hurt, look for
 the red medkit south of the pump hall. The exit is in the southeast.
 Walk east along the hall, turn right into the channel and climb the first
-two steps. In v9 press J while moving forward at the tall striped barrier.
+two steps. Press J while moving forward at the tall striped barrier.
 Use Space at the green EXIT panel. On the north-up chart, cyan marks you,
 white marks your heading and gold marks the key, gate or exit. R works during a round,
 after defeat and after completion.
 
-## Build and verify the v9 package
+## Build and verify the v10 package
 
 Use the tools in the build instructions below. From the checkout root,
-choose a fresh package folder. `--3d` opts into the v9 ABI. A silent
+choose a fresh package folder. `--gpu` opts into the v10 ABI. A silent
 build uses the two ARM processors, a direct music build adds the 68000,
 and `--ensemble` or `--package` adds another six sound CPUs.
 
 ```powershell
 $bh = (Resolve-Path out/idea0002-audit-v6/boothush.exe).Path
-python -B scripts/generate_idea0002_v9.py --boothush $bh --check
-python -B ports/quake-idea0002/build_tideworks.py --3d --out-dir out/Tideworks-3D --package $bh
-Push-Location out/Tideworks-3D
+python -B scripts/generate_idea0002_v10.py --boothush $bh --check
+python -B ports/quake-idea0002/build_tideworks.py --gpu --out-dir out/Tideworks-GPU --package $bh
+Push-Location out/Tideworks-GPU
 try {
-    $run = @('--machine','custom','--board','idea0002-full-v9.lock.json',
+    $run = @('--machine','custom','--board','idea0002-full-v10.lock.json',
              '--images','tideworks.images.json','--input','walkthrough.json',
-             '--video-fps','15','--ticks','330000000','--until-us','12000000',
+             '--video-fps','30','--ticks','330000000','--until-us','12000000',
              '--timeout-ms','145000','--inspect-bank','3do.dram_2m:0x10000:108',
-             '--inspect-bank','3do.dram_2m:0x10100:4','--inspect-bank','3do.dram_2m:0x10140:48',
+             '--inspect-bank','3do.dram_2m:0x10100:4','--inspect-bank','3do.dram_2m:0x10140:76',
              '--inspect-bank','genesis.work_ram_64k:0x500:20')
-    & ./boothush.exe @run --evidence ../Tideworks-3D-win
-    & ./boothush.exe @run --evidence ../Tideworks-3D-repeat
+    & ./boothush.exe @run --evidence ../Tideworks-GPU-win
+    & ./boothush.exe @run --evidence ../Tideworks-GPU-repeat
 } finally {
     Pop-Location
 }
-Get-FileHash out/Tideworks-3D-*/run_manifest.json
-python -B scripts/check_idea0002_mix.py --images out/Tideworks-3D/tideworks.images.json --evidence out/Tideworks-3D-win
-python -B scripts/verify_tideworks_mix.py out/Tideworks-3D out/Tideworks-3D-win --jobs 4
+Get-FileHash out/Tideworks-GPU-*/run_manifest.json
+python -B scripts/check_idea0002_mix.py --images out/Tideworks-GPU/tideworks.images.json --evidence out/Tideworks-GPU-win
+python -B scripts/verify_tideworks_mix.py out/Tideworks-GPU out/Tideworks-GPU-win --jobs 3
 ctest --test-dir out/idea0002-audit-v6 --output-on-failure -R tideworks
 ```
 
 The faster test uses `route.json` and 8,145,000 microseconds. Use
-`schedule(steps, START_3D)` to build v9 input. Frame zero is due at
+`schedule(steps, START_3D)` to build v9 or v10 input. Frame zero is due at
 150,000 µs, with the first control read 66,667 µs later. Button masks
-are held until replaced. The v9 maximum is 1023. Earlier boards retain
+are held until replaced. The maximum for both is 1023. Earlier boards retain
 the 511 limit. A jump needs a fresh press on the ground. Holding the
 key through a landing never starts another jump.
 
-### Geometry, ownership and inspection
+### Native video and evidence in v10
+
+The ARM60 validates the same BSP29 data as v9 and marks visible leaves.
+It initializes the [GPU](idea0002-ps1-gpu.md) with ten indexed texture
+sheets, two palettes, hazard stripes and an original font. The ST018
+uses 7,168 bytes of Dreamcast main RAM to index the 154 axial faces by
+tile. It visits visible tiles from back to front, transforms the surfaces,
+clips the near and screen edges, splits close surfaces into smaller pieces
+and submits textured triangles and quads through GP0. The ARM60 waits
+for the reply, adds the instrument panel and publishes the display.
+The world covers 320×208 and the panel occupies the bottom 32 rows.
+Both are drawn in the same 320×240 BGR555 area in PS1 VRAM.
+
+The two views per tick have alternating budgets of 33,333 and 33,334 µs.
+Publications 1 and 2 show the spawn. The first control poll advances the
+simulation once. Publication 3 shows the midpoint between the previous
+and current camera and drone positions, and publication 4 shows the full
+move. The yaw follows the shorter arc. Restarts snap to spawn. Rules, HUD,
+leaf selection and audio events follow the current 15 Hz simulation.
+The camera can therefore trail the HUD by half a movement step.
+
+Each `video.samples[].publication` identifies the last frame latched
+at that sample. Zero means black before the first latch. Sampling begins
+at 1/30 second and excludes the stop boundary. In a 12-second run the
+359 samples can include repeats and omit a final publication. Inspect
+`frame.ppm` for the final latched image. Memory inspections refer to the
+stop boundary, and VRAM may already be receiving the next frame.
+
+The v10 mailbox at `3do.dram_2m:0x10140:76` has 19 little-endian words.
+Words 0–6 and 10–11 retain the v9 meanings below. Words 7–9 now count
+tiles in visible leaves, selected surface pieces before subdivision and
+submitted world packets. Words 12–17 give camera X/Y/Z, yaw and drone X/Y.
+Word 18 is maximum time from the due time to publication in microseconds,
+including the HUD. See `devices["ps1.gpu"]` for packet and VRAM counters.
+
+The painter assumes one deck, one roof and at most one wall per tile edge.
+Billboards are ordered by cell. Edge occlusion, affine texture swimming and
+small seams can be visible, especially in oblique views. There is no GPU
+cycle model. Guest deadlines do not measure host presentation speed.
+
+### Preserved v9 software renderer and shared inspection fields
+
+To reproduce v9 use `--3d` in place of `--gpu`, the v9 generator and lock,
+fresh `Tideworks-3D` paths, `--video-fps 15` and a 48-byte render mailbox.
 
 The ARM60 validates the external-texture BSP29 subset, constructs the
 floor index and marks visible leaves. The ST018 reads its job, intersects

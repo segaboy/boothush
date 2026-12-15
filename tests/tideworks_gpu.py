@@ -1,0 +1,271 @@
+"""Drive the v10 PS1 GPU from two original A32 programs, entirely in BootHush."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+BOARD = Path(__file__).resolve().parents[1] / "boards/idea0002-full-v10.lock.json"
+ARM, WORKER = "3do.cpu_arm60", "snes.addon_st018"
+DRAM, RAM, VRAM = "3do.dram_2m", "snes.st018_ram_16k", "ps1.vram_1m"
+X, Y = 32, 8  # Nonzero display origin inside 1024x512 VRAM.
+RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
+WHITE, YELLOW = (255, 255, 255), (255, 255, 0)
+
+
+def pair(x, y):
+    return x | (y << 16)
+
+
+def point(x, y):
+    return pair(X + x, Y + y)
+
+
+def video_address(x, y):
+    return 2 * (y * 1024 + x)
+
+
+class Guest:
+    """Straight-line A32 with a literal pool and DRAM+0x3000 rendezvous."""
+    def __init__(self, worker=False):
+        # r0 = GP0, r2 = DRAM base in the current master's address space.
+        self.code = [0xe3a00407, 0xe3a02402 if worker else 0xe3a02000,
+                     0xe2822a03]  # add r2,r2,#0x3000
+        self.pool = []
+
+    def write(self, offset, *words):
+        for value in words:
+            self.pool.append((len(self.code), value))
+            self.code.extend((0xe59f1000, 0xe5801000 | offset))  # ldr literal / str r1,[r0,#off]
+
+    def status(self, offset):
+        self.code.extend((0xe5901004, 0xe5821000 | offset))  # read GPUSTAT / store at r2+offset
+
+    def wait(self, value):
+        self.code.extend((0xe5921000, 0xe3510000 | value, 0x1afffffc))  # ldr / cmp / bne
+
+    def signal(self, value):
+        self.code.extend((0xe3a01000 | value, 0xe5821000))
+
+    def image(self):
+        words = [*self.code, 0xeafffffe]  # b .
+        for pos, value in self.pool:
+            distance = 4 * (len(words) - pos - 2)
+            if not 0 <= distance < 4096:
+                raise ValueError("literal out of range")
+            words[pos] |= distance
+            words.append(value)
+        return struct.pack(f"<{len(words)}I", *words)
+
+
+def scene(enabled=True):
+    arm, worker = Guest(), Guest(worker=True)
+    arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10))
+    arm.status(4)
+    arm.signal(1)
+    worker.wait(1)
+    worker.write(4, 0x03000000 if enabled else 0x03000001)
+    worker.status(8)
+    # Fill yellow. Set an inclusive draw area exactly covering the display.
+    worker.write(0, 0x0200ffff, point(0, 0), pair(320, 240),
+                 0xe3000000 | X | (Y << 10), 0xe4000000 | (X+319) | ((Y+239) << 10),
+                 0xe5000000 | (-4 & 2047) | (3 << 11),  # signed offset (-4,+3)
+                 0x600000ff, point(1, 0), pair(8, 4), 0xe5000000,
+                 0xe6000001, 0x600000ff, point(8, 2), pair(2, 2),  # set mask
+                 0xe6000002, 0x60ff0000, point(8, 2), pair(4, 2),  # respect mask
+                 0xe6000000)
+    # Direct-color white texel at (512,0). Two triangles, then two quads,
+    # sample it with half green modulation or raw color, bypassing modulation.
+    page = (2 << 7) | 8
+    worker.write(0, 0xa0000000, pair(512, 0), pair(1, 1), 0x7fff)
+    for i, cmd in enumerate((0x200000ff, 0x2800ff00, 0x24004000,
+                             0x25004000, 0x2c004000, 0x2d004000)):
+        packet = [cmd]
+        for j, (dx, dy) in enumerate(((0, 0), (16, 0), (0, 16), (16, 16))):
+            if j == 3 and not cmd & 0x08000000:
+                break
+            packet.append(point(10 + i*20 + dx, 10 + dy))
+            if cmd & 0x04000000:
+                packet.append(page << 16 if j == 1 else 0)
+        worker.write(0, *packet)
+
+    # CLUT indices 0/1/2 = transparent/red/green. The trailing halfword
+    # 0x7fff of the three-texel upload must not overwrite a fourth entry.
+    clut = ((256 << 6) | (512 >> 4)) << 16
+    worker.write(0, 0xa0000000, pair(512, 256), pair(3, 1), 0x001f0000, 0x7fff03e0,
+                 0xa0000000, pair(640, 0), pair(1, 1), 0x1021,
+                 0xe100000a, 0x65000000, point(10, 40), clut, pair(4, 1),
+                 0xa0000000, pair(704, 0), pair(2, 1), 0x02000102,
+                 0xe100008b, 0x64404040, point(20, 40), clut, pair(4, 1),
+                 # Force both UV bit 3 values to one. UV (0,0) becomes (8,8).
+                 0xa0000000, pair(520, 8), pair(1, 1), 0x03e0,
+                 0xe1000000 | page, 0xe2008421, 0x65000000, point(30, 40), 0, pair(1, 1))
+    worker.signal(2)
+    arm.wait(2)
+    arm.code.extend((0xe3a03405, 0xe5831008))  # publish via 0x05000008
+    # A later write changes VRAM but must not change the latched PPM.
+    arm.write(0, 0x60ff0000, point(0, 0), pair(1, 1))
+    return arm.image(), worker.image()
+
+
+class GpuTests(unittest.TestCase):
+    def boot(self, programs, overlay=None, fault=False):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("BOOTHUSH_TEST_TMP")) as temp:
+            root = Path(temp)
+            images = []
+            for cpu, bank, sp, data in ((ARM, DRAM, 0x1ffff0, programs[0]),
+                                        (WORKER, RAM, 0x3ff0, programs[1])):
+                name = cpu + ".bin"
+                (root / name).write_bytes(data)
+                images.append(dict(cpu_id=cpu, target_id=bank, path=name, offset=0,
+                                   entry_pc=0, init_sp=sp))
+            manifest = root / "images.json"
+            manifest.write_text(json.dumps({
+                "schema_version": "boothush.guest_images.v1",
+                "board_lock_sha256": json.loads(BOARD.read_bytes())["lock_sha256"],
+                "images": images,
+            }), encoding="ascii")
+            cmd = [EXE, "--machine", "custom", "--board", BOARD, "--images", manifest,
+                   "--ticks", "10000", "--timeout-ms", "5000"]
+            if not fault:
+                cmd.extend(["--evidence", root / "capture",
+                            "--inspect-bank", f"{DRAM}:0x3000:12",
+                            "--inspect-bank", f"{VRAM}:{video_address(X, Y)}:4",
+                            "--inspect-bank", f"{VRAM}:{video_address(X+8, Y+2)}:8",
+                            "--inspect-bank", f"{VRAM}:{video_address(512, 256)}:8",
+                            "--inspect-bank", f"{VRAM}:{video_address(X-1, Y+3)}:4"])
+            if overlay:
+                cmd.extend(["--overlay", overlay])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.assertEqual(proc.returncode, int(fault), (proc.stdout + proc.stderr)[:900])
+            result = json.loads(proc.stdout)
+            if fault:
+                self.assertEqual(result["status"], "bus_fault")
+                return result["fault"]
+            self.assertEqual(result["status"], "tick_limit")
+            self.assertEqual(result["trace"]["dropped"], 0)
+            self.assertEqual(result["video"]["published_frames"], 1)
+            self.assertEqual(set(result["masters"]), {ARM, WORKER})
+            frame = (root / "capture" / "frame.ppm").read_bytes()
+            self.assertEqual(sha256(frame).hexdigest(), result["video"]["frame_ppm_sha256"])
+            header = b"P6\n320 240\n255\n"
+            self.assertTrue(frame.startswith(header))
+            self.assertEqual(len(frame), len(header) + 320*240*3)
+            self.assertEqual((root / (WORKER + ".bin")).read_bytes(), programs[1])
+            return result, frame[len(header):]
+
+    def test_packets_scanout_overlay_and_replay(self):
+        programs = scene()
+        result, rgb = self.boot(programs)
+        status, origin, mask, clut, edge = [bytes.fromhex(r["bytes"]) for r in result["inspections"]]
+        ack, before, after = struct.unpack("<3I", status)
+        self.assertEqual((ack, before >> 23 & 1, after >> 23 & 1), (2, 1, 0))
+        self.assertEqual(struct.unpack("<2H", origin), (0x7c00, 0x03ff))
+        self.assertEqual(struct.unpack("<4H", mask), (0x801f, 0x801f, 0x7c00, 0x7c00))
+        self.assertEqual(struct.unpack("<4H", clut), (0, 31, 0x03e0, 0))
+        self.assertEqual(struct.unpack("<2H", edge), (0, 31))
+        gpu = result["devices"]["ps1.gpu"]
+        self.assertEqual((gpu["triangles"], gpu["rectangles"], gpu["uploads"], gpu["fills"]),
+                         (9, 7, 5, 1))
+        self.assertEqual((gpu["gp1_words"], gpu["gp0_words"], gpu["gp0_st018"],
+                          gpu["gp0_arm60"], gpu["unpublished_gp0_words"]), (4, 100, 97, 3, 3))
+        self.assertFalse(gpu["pending"])
+        self.assertEqual(gpu["display_reads"], 320*240)
+        self.assertGreater(gpu["pixels_written"], 320*240)
+        self.assertGreater(gpu["vram_reads"], gpu["display_reads"])
+
+        def check(x, y, *colors):
+            start = (320*y + x)*3
+            self.assertEqual(rgb[start:start + 3*len(colors)], b"".join(map(bytes, colors)), (x, y))
+
+        check(0, 0, YELLOW)  # now blue in VRAM
+        check(319, 239, YELLOW)
+        check(0, 2, YELLOW)
+        check(0, 3, RED, RED, RED, RED, RED, YELLOW)
+        check(8, 2, RED, RED, BLUE, BLUE)
+        half_green = (0, 123, 0)
+        for i, color in enumerate((RED, GREEN, half_green, WHITE, half_green, WHITE)):
+            x = 10 + 20*i
+            check(x+2, 12, color)
+            check(x+13, 23, color if i in (1, 4, 5) else YELLOW)
+            check(x+16, 12, YELLOW)
+        check(10, 40, RED, GREEN, YELLOW, RED)
+        check(20, 40, half_green, (123, 0, 0), YELLOW, half_green)
+        check(30, 40, GREEN)
+        repeat, again = self.boot(programs)
+        self.assertEqual(again, rgb)
+        for key in ("masters", "inspections", "video"):
+            self.assertEqual(result[key], repeat[key], key)
+        self.assertEqual(gpu, repeat["devices"]["ps1.gpu"])
+
+        # Change only the worker's CLUT upload literal. All three uses of red
+        # must turn blue, preserving the modulated intensity and every other byte.
+        pos = programs[1].index(struct.pack("<II", 0x001f0000, 0x7fff03e0))
+        modified, actual = self.boot(programs, f"{RAM}:0x{pos:x}:0000007c")
+        self.assertEqual(modified["inspections"][3]["bytes"], "0000007ce0030000")
+        expected = bytearray(rgb)
+        for x, level in ((10, 255), (13, 255), (21, 123)):
+            start = (320*40 + x)*3
+            expected[start:start+3] = bytes((0, 0, level))
+        self.assertEqual(sha256(expected).digest(), sha256(actual).digest())
+
+    def test_disabled_scanout_is_black(self):
+        result, rgb = self.boot(scene(enabled=False))
+        self.assertEqual(result["inspections"][1]["bytes"], "007cff03")
+        self.assertFalse(any(rgb))
+
+    def test_textured_quad_wrap_and_shared_edge(self):
+        arm = Guest()
+        arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+        # Cancel an unfinished transfer. GP1(01) must preserve display state.
+        arm.write(0, 0xa0000000, point(0, 0), pair(8, 1))
+        arm.write(4, 0x01000000)
+        arm.write(0, 0xe3000000, 0xe407ffff,
+                  0x6000ffff, point(0, 0), pair(2, 2),
+                  # Palette index 0 is opaque blue. 0x8000 is opaque black.
+                  # Only the actual zero color at index 3 is transparent.
+                  0xa0000000, pair(512, 256), pair(4, 1), 0x80007c00, 0x000003e0,
+                  0xa0000000, pair(704, 0), pair(1, 2), 0x03020100,
+                  # 8bpp page at X=704. The texture window wraps (64,64)
+                  # back to (0,0), so each corner samples a distinct index.
+                  0xe2000318, 0x2d000000,
+                  point(0, 0), 0x40204040, point(2, 0), 0x008b4042,
+                  point(0, 2), 0x00004240, point(2, 2), 0x00004242)
+        arm.code.extend((0xe3a03405, 0xe5831008))
+        result, rgb = self.boot((arm.image(), Guest(worker=True).image()))
+        self.assertEqual(rgb[:6], bytes(BLUE + (0, 0, 0)))
+        self.assertEqual(rgb[960:966], bytes(GREEN + YELLOW))
+        self.assertEqual(result["inspections"][1]["bytes"], "007c0080")
+        gpu = result["devices"]["ps1.gpu"]
+        # Four background pixels, six upload pixels and three opaque samples.
+        # Exactly four index reads and four palette reads across both triangles.
+        self.assertEqual((gpu["uploads"], gpu["triangles"], gpu["pixels_written"]), (2, 2, 13))
+        self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 8)
+
+    def test_register_faults(self):
+        for master, op, value, address, width, reason in (
+            (ARM, 0xe5801000, 0xff000000, 0, 4, "ps1_gpu_command"),
+            (WORKER, 0xe5801004, 0x08000011, 4, 4, "ps1_gpu_command"),
+            (ARM, 0xe5901000, 0, 0, 4, "invalid_register_access"),
+            (WORKER, 0xe5c01000, 0, 0, 1, "illegal_access_width"),
+            (ARM, 0xe5d01004, 0, 4, 1, "illegal_access_width"),
+        ):
+            with self.subTest(master=master, op=hex(op)):
+                # mov r0,#GP0 / ldr r1,[pc,#4] / register access / b . / word
+                probe = struct.pack("<5I", 0xe3a00407, 0xe59f1004, op, 0xeafffffe, value)
+                idle = struct.pack("<I", 0xeafffffe)
+                fault = self.boot((probe, idle) if master == ARM else (idle, probe), fault=True)
+                self.assertEqual((fault["master"], fault["device"], fault["address"],
+                                  fault["width"], fault["code"]),
+                                 (master, "ps1.gpu", 0x07000000 + address, width, reason))
+
+
+if __name__ == "__main__":
+    EXE = Path(sys.argv.pop(1)).resolve(strict=True)
+    unittest.main()

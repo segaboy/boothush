@@ -1,0 +1,375 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace boothush::board {
+
+// Synchronous, CPU-fed PS1 GPU subset. See docs/idea0002-ps1-gpu.md.
+class Ps1Gpu {
+public:
+    static constexpr unsigned kWidth = 320, kHeight = 240;
+    static constexpr unsigned kVramBytes = 1024 * 512 * 2;
+    static constexpr unsigned kBitmapBytes = kVramBytes / 16 / 8;
+
+    uint64_t pixels_written = 0, high_water_written_offset = 0;
+    uint64_t gp0_words = 0, gp1_words = 0;
+    uint64_t triangles = 0, rectangles = 0, uploads = 0, fills = 0;
+    mutable uint64_t vram_reads = 0, display_reads = 0;
+    bool display_disabled = true, mode_320x240 = false;
+    unsigned display_x = 0, display_y = 0;
+    std::string error;
+
+    // The board owns the live VRAM bank and optional one-bit-per-16-byte
+    // write bitmap. Neither is erased by a GPU reset.
+    void reset(uint8_t *vram, uint8_t *written_bitmap = nullptr) {
+        *this = Ps1Gpu{};
+        vram_ = vram;
+        bitmap_ = written_bitmap;
+    }
+
+    bool pending() const { return used_ != 0 || remaining_ != 0; }
+
+    uint32_t status() const {
+        // Always ready for synchronous PIO, non-interlaced, no DMA or IRQ.
+        return 0x14002000u | (mode_ & 0x7ffu) | (mask_ << 11) |
+               (mode_320x240 ? 1u << 17 : 0u) | (display_disabled ? 1u << 23 : 0u);
+    }
+
+    bool write(unsigned offset, uint32_t value) {
+        if (!error.empty()) return false;
+        if (!vram_) return fail("Missing PS1 GPU VRAM", value);
+        if (offset == 4) {
+            ++gp1_words;
+            return control(value);
+        }
+        if (offset != 0) return fail("Invalid PS1 GPU write offset", offset);
+        ++gp0_words;
+        if (remaining_) {
+            upload_pixel(static_cast<uint16_t>(value));
+            if (remaining_) upload_pixel(static_cast<uint16_t>(value >> 16));
+            return true;
+        }
+        if (!used_) {
+            needed_ = packet_length(value >> 24);
+            if (!needed_) return fail("Unsupported PS1 GPU GP0 command", value);
+        }
+        packet_[used_++] = value;
+        if (used_ != needed_) return true;
+        used_ = 0;
+        return execute();
+    }
+
+    std::vector<uint8_t> render_rgb24() const {
+        std::vector<uint8_t> rgb(kWidth * kHeight * 3, 0);
+        if (!vram_ || display_disabled || !mode_320x240) return rgb;
+        auto *out = rgb.data();
+        for (unsigned y = 0; y < kHeight; ++y) {
+            for (unsigned x = 0; x < kWidth; ++x) {
+                unsigned pixel = read(display_x + x, display_y + y);
+                for (unsigned shift = 0; shift < 15; shift += 5) {
+                    unsigned component = (pixel >> shift) & 31u;
+                    *out++ = static_cast<uint8_t>((component << 3) | (component >> 2));
+                }
+            }
+        }
+        display_reads += kWidth * kHeight;
+        return rgb;
+    }
+
+private:
+    uint8_t *vram_ = nullptr;
+    uint8_t *bitmap_ = nullptr;
+    std::array<uint32_t, 9> packet_{};
+    unsigned used_ = 0, needed_ = 0;
+    unsigned upload_x_ = 0, upload_y_ = 0, width_ = 0, column_ = 0, remaining_ = 0;
+    unsigned mode_ = 0, mask_ = 0;
+    int left_ = 0, top_ = 0, right_ = 0, bottom_ = 0, dx_ = 0, dy_ = 0;
+    struct Window {
+        unsigned keep = 255, replace = 0;
+        void set(unsigned mask, unsigned offset) {
+            mask = (mask & 31) * 8;
+            keep = 255 ^ mask;
+            replace = (offset * 8) & mask;
+        }
+        unsigned apply(unsigned coordinate) const { return (coordinate & keep) | replace; }
+    } u_window_, v_window_;
+
+    bool fail(const char *reason, uint32_t value) {
+        error = reason;
+        error += " 0x";
+        for (int shift = 28; shift >= 0; shift -= 4)
+            error += "0123456789abcdef"[(value >> shift) & 15];
+        return false;
+    }
+
+    bool control(uint32_t value) {
+        switch (value >> 24) {
+        case 0x00:
+            display_disabled = true;
+            mode_320x240 = false;
+            display_x = display_y = 0;
+            mode_ = mask_ = 0;
+            left_ = top_ = right_ = bottom_ = dx_ = dy_ = 0;
+            u_window_ = v_window_ = Window{};
+            [[fallthrough]];
+        case 0x01:
+            used_ = remaining_ = 0;
+            return true;
+        case 0x02: return true; // IRQ acknowledge with no pending IRQ.
+        case 0x03: display_disabled = (value & 1) != 0; return true;
+        case 0x04:
+            if (value & 3) return fail("Unsupported PS1 GPU DMA direction", value);
+            return true;
+        case 0x05:
+            display_x = value & 1023;
+            display_y = (value >> 10) & 511;
+            return true;
+        case 0x08:
+            if ((value & 255) != 1) return fail("Unsupported PS1 GPU display mode", value);
+            mode_320x240 = true;
+            return true;
+        default: return fail("Unsupported PS1 GPU GP1 command", value);
+        }
+    }
+
+    static unsigned packet_length(unsigned op) {
+        switch (op) {
+        case 0x00: case 0x01: case 0xe1: case 0xe2: case 0xe3:
+        case 0xe4: case 0xe5: case 0xe6: return 1;
+        case 0x02: case 0x60: case 0xa0: return 3;
+        case 0x20: case 0x64: case 0x65: return 4;
+        case 0x28: return 5;
+        case 0x24: case 0x25: return 7;
+        case 0x2c: case 0x2d: return 9;
+        default: return 0;
+        }
+    }
+
+    static int signed11(unsigned bits) {
+        return static_cast<int>((bits & 2047) ^ 1024) - 1024;
+    }
+
+    bool execute() {
+        uint32_t word = packet_[0];
+        switch (word >> 24) {
+        case 0x00: case 0x01: break; // No texture cache to flush.
+        case 0x02: fill(); break;
+        case 0x20: case 0x28: case 0x24: case 0x25: case 0x2c: case 0x2d:
+            polygon(); break;
+        case 0x60: case 0x64: case 0x65: rectangle(); break;
+        case 0xa0:
+            upload_x_ = packet_[1] & 1023;
+            upload_y_ = (packet_[1] >> 16) & 511;
+            column_ = 0;
+            width_ = ((packet_[2] - 1) & 1023) + 1;
+            remaining_ = width_ * ((((packet_[2] >> 16) - 1) & 511) + 1);
+            break;
+        case 0xe1: mode_ = word & 0x37ff; break; // 1 MiB VRAM, no second Y bank bit.
+        case 0xe2:
+            u_window_.set(word, word >> 10);
+            v_window_.set(word >> 5, word >> 15);
+            break;
+        case 0xe3: left_ = word & 1023; top_ = (word >> 10) & 511; break;
+        case 0xe4: right_ = word & 1023; bottom_ = (word >> 10) & 511; break;
+        case 0xe5: dx_ = signed11(word); dy_ = signed11(word >> 11); break;
+        case 0xe6: mask_ = word & 3; break;
+        default: return fail("Unsupported PS1 GPU GP0 command", word);
+        }
+        return true;
+    }
+
+    static unsigned address(unsigned x, unsigned y) {
+        return ((y & 511) * 1024 + (x & 1023)) * 2;
+    }
+
+    uint16_t read(unsigned x, unsigned y) const {
+        unsigned a = address(x, y);
+        ++vram_reads;
+        return static_cast<uint16_t>(vram_[a] | (vram_[a + 1] << 8));
+    }
+
+    void store(unsigned x, unsigned y, uint16_t color, bool respect_mask = true) {
+        if (respect_mask) {
+            if ((mask_ & 2) && (read(x, y) & 0x8000)) return;
+            if (mask_ & 1) color |= 0x8000;
+        }
+        unsigned a = address(x, y);
+        vram_[a] = static_cast<uint8_t>(color);
+        vram_[a + 1] = static_cast<uint8_t>(color >> 8);
+        if (bitmap_) bitmap_[a >> 7] |= static_cast<uint8_t>(1u << ((a >> 4) & 7));
+        if (a + 2 > high_water_written_offset) high_water_written_offset = a + 2;
+        ++pixels_written;
+    }
+
+    void upload_pixel(uint16_t color) {
+        store(upload_x_ + column_, upload_y_, color);
+        if (++column_ == width_) {
+            column_ = 0;
+            ++upload_y_;
+        }
+        if (--remaining_ == 0) ++uploads;
+    }
+
+    static uint16_t solid(uint32_t color) {
+        return static_cast<uint16_t>(((color >> 3) & 31) | ((color >> 6) & 0x3e0) |
+                                     ((color >> 9) & 0x7c00));
+    }
+
+    void fill() {
+        ++fills;
+        unsigned x0 = packet_[1] & 0x3f0, y0 = (packet_[1] >> 16) & 511;
+        unsigned width = ((packet_[2] & 1023) + 15) & ~15u;
+        unsigned height = (packet_[2] >> 16) & 511;
+        uint16_t color = solid(packet_[0]);
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                store(x0 + x, y0 + y, color, false);
+    }
+
+    // 4/8-bit pages use packed indices. Transparency is tested after the
+    // palette lookup, so palette index zero can be opaque.
+    uint16_t texel(unsigned u, unsigned v) const {
+        u = u_window_.apply(u);
+        v = v_window_.apply(v);
+        unsigned page_x = (mode_ & 15) * 64;
+        unsigned page_y = (mode_ & 16) * 16;
+        unsigned depth = (mode_ >> 7) & 3;
+        if (depth >= 2) return read(page_x + u, page_y + v);
+
+        unsigned index;
+        if (depth == 0) {
+            unsigned packed = read(page_x + u / 4, page_y + v);
+            index = (packed >> ((u & 3) * 4)) & 15;
+        } else {
+            unsigned packed = read(page_x + u / 2, page_y + v);
+            index = (packed >> ((u & 1) * 8)) & 255;
+        }
+        unsigned clut = packet_[2] >> 16;
+        return read((clut & 63) * 16 + index, clut >> 6);
+    }
+
+    void textured_pixel(int x, int y, unsigned u, unsigned v, bool dither) {
+        uint16_t color = texel(u, v);
+        if (!color) return;
+        if (!(packet_[0] & 0x01000000)) {
+            // Modulated polygons may dither before the final 8-to-5-bit
+            // conversion. Neither raw textures nor sprites do so.
+            static constexpr int adjustment[4][4] = {
+                {-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}
+            };
+            int bias = dither ? adjustment[y & 3][x & 3] : 0;
+            auto channel = [&](unsigned index) {
+                int component = (color >> (index * 5)) & 31;
+                int factor = (packet_[0] >> (index * 8)) & 255;
+                int value = ((component * factor) >> 4) + bias;
+                return std::clamp(value, 0, 255) >> 3;
+            };
+            color = static_cast<uint16_t>((color & 0x8000) | channel(0) |
+                                          (channel(1) << 5) | (channel(2) << 10));
+        }
+        store(x, y, color);
+    }
+
+    void rectangle() {
+        ++rectangles;
+        bool textured = (packet_[0] & 0x04000000) != 0;
+        unsigned size = packet_[textured ? 3 : 2];
+        int x0 = signed11(packet_[1]) + dx_, y0 = signed11(packet_[1] >> 16) + dy_;
+        int x1 = x0 + static_cast<int>(size & 1023);
+        int y1 = y0 + static_cast<int>((size >> 16) & 511);
+        int left = (std::max)(left_, x0), right = (std::min)(right_ + 1, x1);
+        int top = (std::max)(top_, y0), bottom = (std::min)(bottom_ + 1, y1);
+        int du = (mode_ & 0x1000) ? -1 : 1, dv = (mode_ & 0x2000) ? -1 : 1;
+        int u0 = static_cast<int>(packet_[2] & 255) + (left - x0) * du;
+        int v = static_cast<int>((packet_[2] >> 8) & 255) + (top - y0) * dv;
+        uint16_t color = solid(packet_[0]);
+        for (int y = top; y < bottom; ++y, v += dv) {
+            int u = u0;
+            for (int x = left; x < right; ++x, u += du) {
+                if (textured) textured_pixel(x, y, u, v, false);
+                else store(x, y, color);
+            }
+        }
+    }
+
+    struct Vertex {
+        int x, y, u, v;
+    };
+
+    // Each edge evaluates to twice a signed area. With clockwise vertices
+    // in screen coordinates, include the top and left edges only on ties.
+    struct Edge {
+        int step_x, step_y, threshold;
+        Edge(Vertex a, Vertex b)
+            : step_x(a.y - b.y), step_y(b.x - a.x),
+              threshold(step_x > 0 || (!step_x && step_y > 0) ? 0 : 1) {}
+        int at(Vertex a, int x, int y) const {
+            return (x - a.x) * step_x + (y - a.y) * step_y;
+        }
+    };
+
+    void triangle(Vertex a, Vertex b, Vertex c, bool textured) {
+        ++triangles;
+        int left = (std::min)({a.x, b.x, c.x}), right = (std::max)({a.x, b.x, c.x});
+        int top = (std::min)({a.y, b.y, c.y}), bottom = (std::max)({a.y, b.y, c.y});
+        if (right - left > 1023 || bottom - top > 511) return;
+        left = (std::max)(left, left_);
+        right = (std::min)(right, right_ + 1);
+        top = (std::max)(top, top_);
+        bottom = (std::min)(bottom, bottom_ + 1);
+        if (left >= right || top >= bottom) return;
+
+        int area = Edge(a, b).at(a, c.x, c.y);
+        if (!area) return;
+        if (area < 0) {
+            area = -area;
+            std::swap(b, c);
+        }
+        const Edge ea(b, c), eb(c, a), ec(a, b);
+        int row_a = ea.at(b, left, top), row_b = eb.at(c, left, top);
+        int row_c = ec.at(a, left, top);
+        uint16_t color = solid(packet_[0]);
+        bool dither = (mode_ & 0x200) != 0;
+        for (int y = top; y < bottom; ++y) {
+            int wa = row_a, wb = row_b, wc = row_c;
+            for (int x = left; x < right; ++x,
+                 wa += ea.step_x, wb += eb.step_x, wc += ec.step_x) {
+                if (wa < ea.threshold || wb < eb.threshold || wc < ec.threshold) continue;
+                if (!textured) {
+                    store(x, y, color);
+                    continue;
+                }
+                // Nonnegative weights sum to area, at most 1023*511.
+                // Even a 255-valued coordinate fits a signed 32-bit sum.
+                int u = (wa * a.u + wb * b.u + wc * c.u + area / 2) / area;
+                int v = (wa * a.v + wb * b.v + wc * c.v + area / 2) / area;
+                textured_pixel(x, y, u, v, dither);
+            }
+            row_a += ea.step_y;
+            row_b += eb.step_y;
+            row_c += ec.step_y;
+        }
+    }
+
+    void polygon() {
+        bool textured = (packet_[0] & 0x04000000) != 0;
+        bool quad = (packet_[0] & 0x08000000) != 0;
+        if (textured) mode_ = (mode_ & ~511u) | ((packet_[4] >> 16) & 511);
+        auto vertex = [&](unsigned index) {
+            unsigned i = 1 + index * (textured ? 2 : 1);
+            unsigned xy = packet_[i], uv = textured ? packet_[i + 1] : 0;
+            return Vertex{signed11(xy) + dx_, signed11(xy >> 16) + dy_,
+                          static_cast<int>(uv & 255), static_cast<int>((uv >> 8) & 255)};
+        };
+        Vertex a = vertex(0), b = vertex(1), c = vertex(2);
+        triangle(a, b, c, textured);
+        if (quad) triangle(b, c, vertex(3), textured);
+    }
+};
+
+} // namespace boothush::board

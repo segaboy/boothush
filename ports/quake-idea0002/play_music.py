@@ -1,4 +1,4 @@
-"""Assemble the interactive Sluice score for the v8 or v9 board.
+"""Assemble the interactive Sluice score for boards v8 through v10.
 
 The ARM60 writes a door level at shared RAM +$600 and one effect command
 at +$601. Wait for the latter to clear before posting the next command.
@@ -154,15 +154,15 @@ def _conductor(abi, ensemble, score=None):
 def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False):
     """Add the 68000 conductor and either six mailbox players or one BRR payload."""
     abi = contract["guest_abi"]
-    if abi["version"] not in (8, 9):
-        raise ValueError("interactive Sluice music requires the v8 or v9 play interface")
+    if abi["version"] not in (8, 9, 10):
+        raise ValueError("interactive Sluice music requires the v8 to v10 play interface")
     def add_image(name, payload, **fields):
         with (directory / name).open("xb") as output:
             output.write(payload)
         manifest["images"].append(dict(fields, path=name, sha256=sha256(payload).hexdigest()))
 
     score = notes = None
-    if abi["version"] == 9:
+    if abi["version"] >= 9:
         from mountain_king import arrange
         score = arrange()
         notes = score["notes"]

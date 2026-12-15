@@ -7,6 +7,10 @@ The Windows CMake equivalent is `-DBOOTHUSH_GUEST_ONLY=ON`. Both paths check
 for an old host WAD test helper beside the emulator. The Python suite exercises
 the custom board through the built CLI. Use a sibling ClasSICK-Assets checkout
 for the artwork-dependent Sluice builders. See the [board guide](idea0002-operator-guide.md).
+The Linux check also runs the v10 [GPU probes](idea0002-ps1-gpu.md).
+The headless Tideworks video replay uses generated artwork. It returns
+skip code 77 if Clang or ld.lld is unavailable, unless an explicit
+`BOOTHUSH_ARM_LLVM_BIN` override was supplied.
 
 BootHush's Windows build is unchanged. This page covers a second, headless build for Linux hosts, so that
 developers and automation can run the Mac 128K, 286 PC and NES profiles on a Linux workstation, VM or CI

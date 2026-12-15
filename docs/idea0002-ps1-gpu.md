@@ -1,0 +1,127 @@
+# IDEA-0002 v10 PS1 GPU
+
+The v10 board routes two ARM masters to one command stream and one 1 MiB
+bank named `ps1.vram_1m`. Guest packets select, texture and draw the geometry.
+The board's frame latch samples the GPU's display rectangle. There is no
+PlayStation firmware, game-specific drawing path or external emulator.
+
+## First frame
+
+Use aligned little-endian 32-bit writes to GP0 at `0x07000000` and GP1 at
+`0x07000004`. A read at GP1 returns GPUSTAT. GP0 reads fault. Keep each
+packet and its data together across both masters. For example, use a shared
+RAM flag to pass ownership to the second CPU after initialization.
+
+This sequence draws a white triangle over a blue background. Each table row
+lists consecutive words for a single port in hexadecimal.
+
+| Port | Words | Effect |
+|---|---|---|
+| GP1 | `00000000 08000001 05000000 03000000` | Reset, 320×240 NTSC, origin (0,0), enable |
+| GP0 | `E3000000 E403BD3F E5000000 E6000000` | Set inclusive clip (0,0) through (319,239), offset zero, masks off |
+| GP0 | `02FF0000 00000000 00F00140` | Fill 320×240 |
+| GP0 | `20FFFFFF 00200020 00200120 00D00020` | Draw at (32,32), (288,32), (32,208) |
+| ARM60 board latch at `0x05000008` | `00000001` | Publish the current display |
+
+The last write is an IDEA-0002 board operation. VRAM remains live, so later
+writes can change bank inspections without changing the published frame.
+The latch reads 320×240 words starting at GP1(05h)'s X and Y, wrapping each
+axis. Display channels expand from five bits to eight by repeating the top
+three bits after the original five. Bit 15 is invisible. The latch gives black
+with no scanout reads until GP1(08h) selects mode 1 and GP1(03h) enables output.
+
+## Command coverage
+
+The [original device model](../src/board_ps1_gpu.h) consumes up to nine words
+per draw packet. The high byte of the first word selects the command. VRAM
+addresses use halfwords with X in 0–1023 and Y in 0–511. The least significant
+five bits are red, followed by green and blue. GP0 primitive colors use one
+byte per channel in the same order.
+
+| GP0 | Operation |
+|---|---|
+| `00`, `01` | No-op and cache clear. Every texture and palette fetch reads VRAM directly. |
+| `02` | Fill. Align X down and width up to multiples of 16 after masking to ten bits. Mask height to nine bits. Zero size skips drawing. Ignore clipping, offset and E6. |
+| `20`, `28` | Flat opaque triangle or quad. Quads split into vertices 1/2/3 and 2/3/4. |
+| `24`, `25`, `2C`, `2D` | Textured triangle or quad. Even opcodes modulate and odd opcodes use raw color. Alternate XY and UV words. UV1 carries CLUT in its high half and UV2 updates the low nine page bits in E1. |
+| `60`, `64`, `65` | Variable rectangles, respectively flat, modulated and raw. Textured sprites use E1 and a single UV/CLUT word after XY. Width and height use ten and nine bits respectively. |
+| `A0` | CPU upload. Destination XY and width/height precede the payload. A zero masked dimension means 1024 or 512. Consume each low halfword first, continuing across rows until the rectangle is full. Ignore the final high halfword for an odd area. Both axes wrap. |
+| `E1`, `E2` | Draw mode and UV window. E1 controls page, texture depth, polygon dither and sprite flips. `E2000318` tiles the first 64×64 texels in both directions. |
+| `E3`, `E4`, `E5` | Inclusive drawing limits and signed offset. Limits reset to (0,0). Decode each vertex component and each offset as signed 11-bit values before addition. |
+| `E6` | Bit 0 forces bit 15 on writes. Bit 1 protects existing bit-15 pixels. Applies to drawing and uploads. |
+
+GP1 accepts reset (`00`), command abort (`01`), interrupt acknowledge (`02`),
+display disable bit (`03`), DMA off (`04`), display origin (`05`, X in bits
+0–9, Y in bits 10–18) and mode (`08`, low byte 1 only). Reset restores
+GPUSTAT to `14802000` and cancels pending packets and uploads. Previously
+written pixels and counters survive. Abort cancels only the stream in
+progress. Acknowledge has no effect because interrupt generation is absent.
+Other commands, DMA directions and display modes report a
+`ps1_gpu_command` bus fault with the offending word. This includes
+semi-transparent primitives, lines, Gouraud shading, VRAM blits and readback.
+
+## Raster and timing limits
+
+For each triangle the model rejects extents above 1023×511 or a zero area,
+then evaluates signed edge functions on integer screen coordinates.
+Winding is normalized. Top and left edges own ties so adjacent triangles
+share a diagonal without double drawing. UVs are affine, rounded to the
+nearest integer with half ties upward. This is a reproducible coverage and
+interpolation rule. Exact fixed-point GPU rounding has not been verified.
+
+Texture coordinates wrap to eight bits before window substitution. A page
+starts on a 64-word X and 256-row Y boundary. Four- and eight-bit indices
+are packed low first and select a 16-word-aligned CLUT. Depths 2 and 3
+read direct 15-bit color. Only a resolved word of zero skips a pixel.
+`8000` is opaque black. For each modulated channel, multiply the five-bit
+texel by the command byte, discard four low bits, add any 4×4 dither
+adjustment and clamp to 0–255 before dropping the last three bits.
+`808080` preserves intensity without dithering. Only modulated polygons
+can dither. The model preserves texel bit 15 unless E6 forces it on.
+
+The board applies each complete drawing command synchronously. Upload
+words take effect as they arrive. Each primitive is bounded by VRAM size
+and the drawing limits. There is no device-specific timing, scanline
+progress, VBlank, FIFO contention, cache staleness or interlaced display.
+GPUSTAT reports fixed ready flags. The E1 display drawing bit is retained
+in status without enforcing contention. The high Y page bit is ignored on
+this 1 MiB device. Sprite sampling uses unit steps with optional reversal
+and omits hardware-revision-specific sampling glitches. The board's fixed
+publication area does not reproduce CRT blanking ranges. These limits also
+apply to self-overlapping texture and destination regions. Use separate
+regions for reproducibility across hardware.
+
+## Diagnostics and probes
+
+In `devices["ps1.gpu"]`, `gp0_words` includes payload and `gp1_words` counts
+control writes. Check `gp0_arm60`, `gp0_st018` and `unpublished_gp0_words`
+for stream ownership and writes since the last latch. `pending` indicates
+an incomplete packet or upload at the stop point. `triangles` counts two
+per quad, including clipped or rejected triangles. `rectangles` excludes
+`fills`. `uploads` counts complete transfers. `pixels_written` counts
+successful VRAM word stores, including uploads and overwrites. `vram_reads`
+counts texture, palette, destination-mask and display word reads.
+`display_reads` is the display subset. The bank tracks the exclusive byte
+high-water mark and a bit per 16-byte block touched.
+
+Run the [headless guest probes](../tests/tideworks_gpu.py) from a checkout
+with `BOOTHUSH_EXE` pointing to the v10-capable executable.
+
+```powershell
+python -B tests/tideworks_gpu.py $env:BOOTHUSH_EXE -v
+```
+
+## Hardware reference
+
+The technical reference is [PSX-SPX, Graphics Processing Unit](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/).
+The implementation uses its [polygon](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-render-polygon-commands)
+and [rectangle](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-render-rectangle-commands)
+packet descriptions, [rendering attributes](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-rendering-attributes),
+[transfer rules](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-memory-transfer-commands),
+[GP1 controls](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-display-control-commands-gp1),
+[status fields](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-status-register),
+[VRAM formats](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-video-memory-vram)
+and the sections on dithering and modulation. This is secondary hardware
+documentation. No physical PS1 measurement or independent silicon
+comparison was made. The code and guest probes are original. No third-party
+emulator code, firmware or assets were imported.

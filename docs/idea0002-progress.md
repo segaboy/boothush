@@ -1,5 +1,81 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-15 v10 Tideworks GPU
+
+[Play and reproduce the run](idea0002-tideworks.md) with the
+[CPU-fed PS1 GPU](idea0002-ps1-gpu.md). The new catalog registers one
+additional backend, reaching 222 of 254 records. The other 32 remain
+unimplemented. All earlier locks are unchanged. This game uses nine
+processor masters and twelve active memory banks. The ST018 now indexes
+the BSP in Dreamcast main RAM and sends world primitives to the GPU.
+PS1 VRAM holds the textures, HUD and display. Dreamcast VRAM still has
+its v9 mapping but sees no traffic on this route. This milestone does
+not establish full-board qualification.
+
+| Measurement over the same 12 seconds | v9 | v10 |
+| --- | ---: | ---: |
+| World samples across × down | 80 × 104 | 320 × 208 |
+| Guest image including HUD | 160 × 120 | 320 × 240 |
+| Control polls | 177 | 177 |
+| Completed publications | 178 | 356 |
+| Scheduled samples before stop | 179 | 359 |
+| Distinct sampled images including startup | 120 | 242 |
+| Guest instructions | 144,572,208 | 92,916,998 |
+| Peak worker time in microseconds | 59,081 | 14,915 |
+
+Both v10 walkthroughs consumed 16 input transitions, won at simulation
+tick 167 with 100 health, one jump and two landings, and matched across
+all 399 files. Peak time from scheduled start through publication was
+16,486 µs with zero late frames, lost samples or trace drops. The last
+scheduled sample observed publication 355. The stop image holds 356.
+The ARM60 sent 213,063 GP0 words and the ST018 sent 450,392. The device
+counted 93,603 triangles, 60,204 rectangles and 15 uploads. It read
+27,340,800 display pixels. GPU command cost is synchronous with CPU
+writes. This accounting excludes independent GPU and scanout timing.
+The stream check took 9.76 seconds of wall time for 12 seconds of
+guest time in one local run. Live window throughput remains unmeasured.
+
+The direct test won at tick 109, showing 219 distinct samples in 244
+captures. The first move advanced player X from 640 to 688 while the
+camera first showed 664 and then 688. The test checks detail inside
+two-pixel pairs, a changed palette with unchanged state and instruments,
+and missing worker error 30. Separate guest probes cover texture page
+and palette changes, clipping, display ownership, masks and bus faults.
+The packaged images also won via hidden Win32 input with 114 polls,
+229 publications and no scheduled input. No human play or listening
+test was performed.
+
+The full Grieg walkthrough reconstructed exactly from all 36 stems.
+Each isolated mute changed the stream without changing the input,
+processor or inspected game state. The unmuted stream matched the
+529,200-sample mix. Peak amplitude was 22,191 with no clipping.
+
+All 29 guest-only CTest targets passed on Windows, including the long
+music loop. Python discovery covered 381 cases with 28 skips. The two
+GPU tests passed again after tightening the native detail check. Linux
+uses the same board sources and automatic header dependencies. WSL
+denied access on this machine, so native Linux execution is unverified.
+
+```powershell
+cmake --build out/idea0002-audit-v6 -j 5
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 3 --output-log out/v10-ctest.log
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -R 'tideworks_video|tideworks_gpu' -j 2
+& ./out/idea0002-audit-v6/boothush_board_window_test.exe --machine custom --board out/Tideworks-GPU/idea0002-full-v10.lock.json --images out/Tideworks-GPU/tideworks.images.json --play-window --ticks 200000000 --timeout-ms 55000 --until-us 9000000 --inspect-bank 3do.dram_2m:0x10000:108 --inspect-bank 3do.dram_2m:0x10140:76
+```
+
+| Local input or output | SHA-256 |
+| --- | --- |
+| v10 lock | `19e550bd61975f976b59750e822ac9e2ff08c5bf6cbe1c2a3c5fb5935698c129` |
+| Packaged Windows BootHush | `909623a734a3459fd5a20789f559dbe95f41755d45b995f50ce6cfb7cfe4a235` |
+| ClasSICK WAD | `d0d8316cbb0de6d39bf51c2da13332a160f84b0f2928498aa095d512746a080e` |
+| BSP29 | `35e436980e9c859a5f02d269e51d1df45a8c330f05687808ef8518b6e916e00b` |
+| ARM60 image | `d58f55a0def532237d1368f7350e0ba6b8daa34824c8afebf74544dc790e4087` |
+| ST018 worker | `6e092e8f7c94f3106a360efa5223a5d45b96cdf730aed2416fe6225271490d41` |
+| Guest image manifest | `69365f0e02ab3b13b69b460881286de4f728caffc9283f1db71ae00b5e84e887` |
+| Walkthrough input | `496cdc71caaa486d9cc88ef68e1e82c4ca56092f472592f15805573b41fb8c59` |
+| Both walkthrough manifests | `a6bc903c44f9ff7aaaae98029efa2a05af840cfed092047b186af59eb201525b` |
+| Walkthrough PCM | `a12b6c6e4e101fd2ebedacf218f18b7809a4993ee338610fbfd1d86df7252aa5` |
+
 ## 2026-12-15 v9 Tideworks 3D
 
 [Play and reproduce the level](idea0002-tideworks.md) with the

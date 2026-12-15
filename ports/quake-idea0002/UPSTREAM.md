@@ -55,6 +55,15 @@ above with original rectangular geometry and external texture sheets.
 texture or sound data were used. The [arrangement credits](../../docs/idea0002-music.md)
 cover the public-domain Grieg theme and the new instrumentation.
 
+## V10 Tideworks GPU
+
+`st018_gpu.c` and `gpu_hud.c` are original guest implementations. They
+consume the v9 level and the existing artwork. The lettering, display
+layout, projection, polygon subdivision and GP0 command builders were
+written for this board. The [GPU reference](../../docs/idea0002-ps1-gpu.md)
+documents hardware research and model limits. No PS1 BIOS or third-party
+GPU implementation is used.
+
 ## Deliberate deviations from upstream
 
 1. **Per-worker scratch**: Removed the `static byte decompressed[MAX_MAP_LEAFS/8]` shared buffer so multiple workers can decompress PVS rows concurrently without races.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Tideworks. Freestanding ARM board guest. All input sampling, simulation,
- * visibility, HUD and frame publication run here. v9 delegates projection
- * and the opaque world and billboard passes to the ST018.
+ * visibility, HUD and frame publication run here. v9 and v10 delegate
+ * projection and the opaque world and billboard passes to the ST018.
  */
 #include "play_sim.h"
 #include "pvs_worker.h"
@@ -60,6 +60,30 @@ static void visibility(void)
         visible = 0;
 }
 
+#ifdef TIDEWORKS_GPU
+#include "gpu_hud.h"
+
+/* Only the camera and drone are interpolated. Never predict input, move a
+ * collision hull or change game physics for the intermediate view. */
+static void pose(void)
+{
+    JOB->view_x=player.x; JOB->view_y=player.y;
+    JOB->view_z=player.z; JOB->view_yaw=player.yaw;
+    JOB->monster_x=player.enemy_x; JOB->monster_y=player.enemy_y;
+}
+
+static void halfway(void)
+{
+    if (!player.ticks) { pose(); return; }  /* Restart snaps to spawn. */
+    JOB->view_x=(JOB->view_x+player.x)>>1;
+    JOB->view_y=(JOB->view_y+player.y)>>1;
+    JOB->view_z=(JOB->view_z+player.z)>>1;
+    int delta=((player.yaw-JOB->view_yaw+128)&255)-128;
+    JOB->view_yaw=(JOB->view_yaw+delta/2)&255;
+    JOB->monster_x=(JOB->monster_x+player.enemy_x)>>1;
+    JOB->monster_y=(JOB->monster_y+player.enemy_y)>>1;
+}
+#else
 static void rect(int x,int y,int w,int h,uint32_t color)
 {
     for (int j=0; j<h; ++j) {
@@ -244,6 +268,8 @@ static void hud(void)
     }
 }
 
+#endif
+
 static void render(void)
 {
     visibility();
@@ -293,16 +319,24 @@ static void render(void)
     if (player.enemy_hp && nodes[2].visframe==level.visframecount)
         sprite(player.enemy_x,player.enemy_y,7,300,0,player.enemy_flash);
 #endif
+#ifdef TIDEWORKS_GPU
+    gpu_hud(&player);
+#else
     hud();
+#endif
 }
 
 __attribute__((noreturn))
 static void level_error(void)
 {
+#ifdef TIDEWORKS_GPU
+    gpu_error(map_error);
+#else
     rect(0,0,W,H,NAVY);
     text(42,58,map_error==30 ? "RENDER TIMEOUT" :
          map_error>=20 ? "INVALID SURFACES" :
          map_error>=13 ? "INVALID GAME RULES" : "INVALID LEVEL DATA",RED);
+#endif
     __asm__ volatile ("" ::: "memory");
     PORT(ARM60_FRAME_PUBLISH)=0;
     for (;;) __asm__ volatile ("swi 0");
@@ -311,12 +345,17 @@ static void level_error(void)
 __attribute__((section(".text.entry"),noreturn))
 void boot(void)
 {
+#ifdef TIDEWORKS_GPU
+    gpu_init();
+    gpu_hud_init();
+#endif
     map_error=(unsigned)load_map();
     if (!map_error) map_error=(unsigned)load_progs();
     if (map_error) level_error();
     play_init(&player);
     for (int i=0; i<5; ++i) nodes[i].parent_index=i==4 ? -1 : 4;
     level.nodes=nodes; level.numnodes=5; level.numleafs=3; level.oldviewleaf=-1;
+#ifndef TIDEWORKS_GPU
     for (int i=0;i<256;++i) {
         uint32_t color=PALETTE[i];
         shades[0][i]=color;
@@ -325,6 +364,7 @@ void boot(void)
         shades[2][i]=half;
         shades[3][i]=half-((color&0xfcfcfcu)>>2);
     }
+#endif
     uint32_t frame=0, due=0;
 #ifdef TIDEWORKS_3D
     due=START_US;
@@ -332,10 +372,18 @@ void boot(void)
     for (;;) {
         while ((int32_t)(PORT(ARM60_TIMER_US)-due)<0)
             __asm__ volatile ("swi 0" ::: "memory");
+#ifdef TIDEWORKS_GPU
+        pose();
+        if (frame && !(frame&1)) {
+#else
         if (frame) {
+#endif
             int hp=player.hp,key=player.key,won=player.won;
             play_step(&player,PORT(ARM60_PLAY_CONTROLS));
             if (map_error) level_error();
+#ifdef TIDEWORKS_GPU
+            halfway();
+#endif
             int effect=player.won&&!won ? 4 : player.hp<hp ? 3 : player.flash==2 ? 2 :
                        player.key>key || (player.hp>hp && player.ticks) ? 1 : 0;
             volatile uint8_t *sound=(volatile uint8_t *)(ARM60_GENESIS_RAM_BASE+0x601);
@@ -345,7 +393,13 @@ void boot(void)
         render();
         __asm__ volatile ("" ::: "memory");
         PORT(ARM60_FRAME_PUBLISH)=++frame;
+#ifdef TIDEWORKS_GPU
+        uint32_t cost=PORT(ARM60_TIMER_US)-due;
+        if (cost>JOB->max_frame_us) JOB->max_frame_us=cost;
+        due+=(frame&1) ? 33333 : 33334;
+#else
         due+=66667;
+#endif
         /* Never burst through stale input polls to repay missed deadlines. */
         uint32_t now=PORT(ARM60_TIMER_US);
         if ((int32_t)(now-due)>0) {

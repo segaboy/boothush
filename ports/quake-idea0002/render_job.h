@@ -14,6 +14,10 @@ typedef struct {
     int key_x, key_y, med_x, med_y;
     uint32_t considered, drawn, spans;
     uint32_t max_render_us, late_frames;
+#ifdef TIDEWORKS_GPU
+    int view_x, view_y, view_z, view_yaw, monster_x, monster_y;
+    uint32_t max_frame_us;
+#endif
 } RenderJob;
 
 #endif

@@ -1,8 +1,10 @@
 # IDEA-0002 Operator Guide
 
 For the playable level, see [Tideworks](idea0002-tideworks.md).
-The v9 and v8 launchers opt into a window and audio. The same images support
+The v10, v9 and v8 launchers opt into a window and audio. The same images support
 headless replay, inspection, frame capture and stream verification.
+The v10 [PS1 GPU reference](idea0002-ps1-gpu.md) covers the shared
+command ports, display latch and per-processor evidence counters.
 
 ## Guest-only regression
 

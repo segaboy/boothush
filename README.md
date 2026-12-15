@@ -1,12 +1,14 @@
 # BootHush
 
-**Play [Tideworks 3D](docs/idea0002-tideworks.md)** on the v9 custom board.
-Find the key, clear the pump hall and press **J** while moving to jump
-the striped barrier. The 3DO ARM60 handles collision, jumping and rules.
-The SNES ST018 draws 154 BSP surfaces through shared Dreamcast memory.
+**Play [Tideworks GPU](docs/idea0002-tideworks.md)** on the v10 custom board.
+The world and instruments now render at 320×240 with 30 views per modeled
+second. Find the key, clear the pump hall and press **J** while moving to
+jump the striped barrier. The 3DO ARM60 handles gameplay and the HUD.
+The SNES ST018 projects the BSP surfaces and issues drawing commands to the
+[PS1 GPU](docs/idea0002-ps1-gpu.md), which uses its own 1 MiB of VRAM.
 Opening the gate brings in a louder section of [Grieg's Mountain King](docs/idea0002-music.md)
 arranged for 36 modeled sound sources. This is one original level of the
-ClasSICK port in development. The v8 build is still available.
+ClasSICK port in development. The v8 and v9 builds remain available.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with

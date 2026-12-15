@@ -7,7 +7,7 @@ the historical source, keep the melody clear and write new chip parts.
 Use original instrument data and avoid third-party recordings, MIDI
 performances and modern arrangements.
 
-The [v9 game](idea0002-tideworks.md) plays a new arrangement of Edvard
+The [v9 and v10 builds](idea0002-tideworks.md) play an arrangement of Edvard
 Grieg's *In the Hall of the Mountain King*, *Peer Gynt* Suite No. 1,
 Op. 46, movement IV. The [Sibley Music Library catalog](https://urresearch.rochester.edu/institutionalPublicationPublicView.action?institutionalItemVersionId=17123)
 identifies a public-domain 1899 edition. Only the historical theme is

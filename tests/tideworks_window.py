@@ -1,4 +1,4 @@
-"""Run both Tideworks guests in the hidden Win32 test variant of BootHush."""
+"""Run the v8, v9 and v10 Tideworks guests in the hidden Win32 BootHush CLI."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from test_idea0002_st018 import fixture_wad, llvm_tools
-from build_tideworks import BOARD, BOARD9, START_3D, TICK_US, build
+from build_tideworks import BOARD, BOARD9, BOARD10, START_3D, TICK_US, build
 
 
 def main():
@@ -28,8 +28,8 @@ def main():
         v8 = build(folder / "guest", folder / "test.wad", ensemble=True)
 
         def run(board, images, us, expected):
-            words = 27 if board == BOARD9 else 20
-            ticks = 200000000 if board == BOARD9 else 100000000
+            words = 20 if board == BOARD else 27
+            ticks = 100000000 if board == BOARD else 200000000
             proc = subprocess.run([
                 exe, "--machine", "custom", "--board", board, "--images", images,
                 "--play-window", "--ticks", str(ticks), "--timeout-ms", "30000",
@@ -45,6 +45,14 @@ def main():
                     play["mixed_samples"] <= 0 or play["suppressed_samples"] != play["mixed_samples"] or
                     result["input_accounting"]["scheduled"] or result["trace"]["dropped"]):
                 raise AssertionError((result["status"], play, result["input_accounting"]))
+            if board == BOARD10 and expected == "window_closed":
+                # Escape is posted after the 115th script step, counting
+                # spawn as step 1. Only odd publications advance the script.
+                video = result["video"]
+                gpu = result["devices"]["ps1.gpu"]
+                if (video["source"] != "ps1.gpu" or video["published_frames"] != 229 or
+                        gpu["display_disabled"] or not gpu["gp0_st018"] or not gpu["gp0_arm60"]):
+                    raise AssertionError((video, gpu))
             return struct.unpack(f"<{words}i", bytes.fromhex(result["inspections"][0]["bytes"]))
 
         # W released with Up held, followed by kill-focus and ignored Right.
@@ -54,26 +62,30 @@ def main():
         won = run(BOARD, v8, 9000000, "window_closed")
         if won[:8] != (3472, 2944, 64, 100, 1, 1, 1, 1) or won[11] != 109 or won[-1]:
             raise AssertionError(won)
-        v9 = build(folder / "guest-3d", folder / "test.wad", ensemble=True, three_d=True)
-        # Inspect halfway between polls. Up remains down when J is released.
-        # Focus loss then clears both held and pending inputs. A fresh J
-        # posted without focus must be ignored, even while airborne.
-        for poll, x, keys, z, vz in ((1, 688, 513, 41, 41),
-                                     (2, 736, 1, 75, 34),
-                                     (3, 736, 0, 102, 27)):
-            deadline = START_3D + poll * TICK_US + TICK_US // 2
-            state = run(BOARD9, v9, deadline, "guest_time_limit")
-            if (state[:3] != (x, 1408, 0) or state[11] != poll or
-                    state[19:] != (keys, z, vz, 0, 1, 0, 0, z)):
-                raise AssertionError((poll, state))
 
-        # Restart clears the probe jump. A single J press on the stairs
-        # must clear the high rise and permit the same 109-tick victory.
-        climbed = run(BOARD9, v9, 9000000, "window_closed")
-        if (climbed[:8] != won[:8] or climbed[11] != 109 or climbed[19] or
-                climbed[20:] != (128, 0, 1, 1, 2, 0, 205)):
-            raise AssertionError(climbed)
-        print("Hidden Win32 messages verified J release, focus loss and both Tideworks victories.")
+        def check_jump_route(board, images):
+            # Inspect halfway between polls. Up remains down when J is released.
+            # Focus loss clears held and pending inputs. A fresh J posted
+            # without focus must be ignored, even while airborne.
+            for poll, x, keys, z, vz in ((1, 688, 513, 41, 41),
+                                         (2, 736, 1, 75, 34),
+                                         (3, 736, 0, 102, 27)):
+                deadline = START_3D + poll * TICK_US + TICK_US // 2
+                state = run(board, images, deadline, "guest_time_limit")
+                if (state[:3] != (x, 1408, 0) or state[11] != poll or
+                        state[19:] != (keys, z, vz, 0, 1, 0, 0, z)):
+                    raise AssertionError((board, poll, state))
+
+            # Restart clears the probe jump. A single J press on the stairs
+            # must clear the high rise and permit the same 109-tick victory.
+            climbed = run(board, images, 9000000, "window_closed")
+            if (climbed[:8] != won[:8] or climbed[11] != 109 or climbed[19] or
+                    climbed[20:] != (128, 0, 1, 1, 2, 0, 205)):
+                raise AssertionError((board, climbed))
+
+        check_jump_route(BOARD9, build(folder / "guest-3d", folder / "test.wad", ensemble=True, three_d=True))
+        check_jump_route(BOARD10, build(folder / "guest-gpu", folder / "test.wad", ensemble=True, gpu=True))
+        print("Hidden Win32 messages verified J release, focus loss and all three Tideworks victories.")
     return 0
 
 

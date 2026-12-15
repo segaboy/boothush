@@ -24,9 +24,9 @@ def verify(folder, capture, jobs):
         exe = folder / "boothush"
     images = json.loads((folder / "tideworks.images.json").read_bytes())
     board = images["board_id"]
-    if board not in ("idea0002-full-v8", "idea0002-full-v9"):
-        raise ValueError("expected the v8 or v9 play package")
-    ticks = "240000000" if board == "idea0002-full-v9" else "120000000"
+    if board not in ("idea0002-full-v8", "idea0002-full-v9", "idea0002-full-v10"):
+        raise ValueError("expected a v8 to v10 play package")
+    ticks = "120000000" if board == "idea0002-full-v8" else "240000000"
     command = [exe.resolve(), "--machine", "custom", "--board", board + ".lock.json",
                "--images", "tideworks.images.json", "--input", "walkthrough.json",
                "--ticks", ticks, "--until-us", "12000000", "--timeout-ms", "120000",

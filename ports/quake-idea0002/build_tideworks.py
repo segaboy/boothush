@@ -1,4 +1,4 @@
-"""Build Tideworks for the v8 board or its dual-ARM v9 successor."""
+"""Build Tideworks for the v8, dual-ARM v9 or PS1 GPU v10 board."""
 import argparse
 from hashlib import sha256
 import json
@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BOARD = ROOT / "boards/idea0002-full-v8.lock.json"
 BOARD9 = ROOT / "boards/idea0002-full-v9.lock.json"
+BOARD10 = ROOT / "boards/idea0002-full-v10.lock.json"
 ROUTE = [(1, 16), (64, 1), (129, 43), (32, 16), (1, 32), (64, 1)]
 WALKTHROUGH = [(0, 15), (1, 16), (0, 6), (64, 1), (0, 14), (128, 7),
                (1, 43), (0, 3), (32, 16), (1, 32), (0, 7), (64, 1)]
@@ -46,10 +47,11 @@ def write_json(path, doc):
         output.write("\n")
 
 
-def build(directory, wad=None, music=True, ensemble=False, *, three_d=False):
+def build(directory, wad=None, music=True, ensemble=False, *, three_d=False, gpu=False):
     clang, lld = llvm_tools()
-    version = 9 if three_d else 8
-    lock = BOARD9 if three_d else BOARD
+    three_d = three_d or gpu
+    version = 10 if gpu else 9 if three_d else 8
+    lock = BOARD10 if gpu else BOARD9 if three_d else BOARD
     board = json.loads(lock.read_bytes())
     contract = json.loads(lock.with_name(f"idea0002-full-v{version}.generated.json").read_bytes())
     if (board["lock_sha256"] != contract["board_lock_sha256"] or board["guest_abi"] != contract["guest_abi"]
@@ -77,6 +79,9 @@ def build(directory, wad=None, music=True, ensemble=False, *, three_d=False):
         defines.extend(["-DTIDEWORKS_3D", f"-DSTART_US={START_3D}"])
         defines.extend(f"-D{key.upper()}={abi[key]}" for key in
                        ("st018_dram_base", "st018_vram_base", "st018_scratch_base"))
+    if gpu:
+        modules.append("gpu_hud")
+        defines.extend(["-DTIDEWORKS_GPU", f"-DPS1_GPU_BASE={abi['ps1_gpu_base']}"])
     cc = [clang, "--target=arm-none-eabi", "-march=armv4", "-marm", "-O2", "-ffreestanding",
           "-fno-builtin", "-fomit-frame-pointer", "-fno-unwind-tables", "-std=c11",
           "-Wall", "-Wextra", "-Werror", *defines, "-c"]
@@ -105,9 +110,10 @@ def build(directory, wad=None, music=True, ensemble=False, *, three_d=False):
                     images=[dict(target_id="3do.dram_2m", cpu_id="3do.cpu_arm60", path="tideworks.arm",
                                  entry_pc=0, init_sp=0x1ffff0, sha256=sha256(image).hexdigest())])
     if three_d:
-        tool(*cc, HERE / "st018_render.c")
+        worker = "st018_gpu" if gpu else "st018_render"
+        tool(*cc, HERE / (worker + ".c"))
         tool(lld, "-m", "armelf", "-T", HERE / "st018_render.ld", "--oformat=binary",
-             "-Map=lift.map", "-o", "lift.bin", "st018_render.o")
+             "-Map=lift.map", "-o", "lift.bin", worker + ".o")
         worker = (directory / "lift.bin").read_bytes()
         manifest["images"].append(dict(target_id="snes.st018_ram_16k", cpu_id="snes.addon_st018",
                                        path="lift.bin", entry_pc=0, init_sp=0x3ff0,
@@ -122,11 +128,12 @@ def build(directory, wad=None, music=True, ensemble=False, *, three_d=False):
     return path
 
 
-def package(directory, boothush, wad=None, *, three_d=False):
+def package(directory, boothush, wad=None, *, three_d=False, gpu=False):
     """Create a self-contained local Windows play folder in a new directory."""
     exe = boothush.resolve(strict=True)
-    images = build(directory, wad, ensemble=True, three_d=three_d)
-    lock = BOARD9 if three_d else BOARD
+    three_d = three_d or gpu
+    images = build(directory, wad, ensemble=True, three_d=three_d, gpu=gpu)
+    lock = BOARD10 if gpu else BOARD9 if three_d else BOARD
     hint = "echo Press J while moving to jump the striped barrier.\n" if three_d else ""
     shutil.copyfile(exe, directory / "boothush.exe")
     shutil.copyfile(lock, directory / lock.name)
@@ -152,6 +159,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--wad", type=Path)
+    parser.add_argument("--gpu", action="store_true",
+                        help="use the v10 PS1 GPU at 320x240 with 30 Hz views")
     parser.add_argument("--3d", dest="three_d", action="store_true",
                         help="use the v9 polygon renderer, stairs and jump")
     mode = parser.add_mutually_exclusive_group()
@@ -161,6 +170,6 @@ if __name__ == "__main__":
                       help="include the Windows emulator, ensemble and interactive launcher")
     args = parser.parse_args()
     if args.package:
-        print(package(args.out_dir, args.package, args.wad, three_d=args.three_d))
+        print(package(args.out_dir, args.package, args.wad, three_d=args.three_d, gpu=args.gpu))
     else:
-        print(build(args.out_dir, args.wad, not args.silent, args.ensemble, three_d=args.three_d))
+        print(build(args.out_dir, args.wad, not args.silent, args.ensemble, three_d=args.three_d, gpu=args.gpu))

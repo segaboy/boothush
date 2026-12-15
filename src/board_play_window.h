@@ -49,7 +49,7 @@ public:
 #ifdef _WIN32
     ~BoardPlayWindow() { if (hwnd_) DestroyWindow(hwnd_); }
 
-    bool open(std::string &error, uint32_t play_mask = 511)
+    bool open(std::string &error, uint32_t play_mask = 511, [[maybe_unused]] bool double_rate = false)
     {
         if (hwnd_) return true;
         play_mask_ = play_mask;
@@ -91,6 +91,7 @@ public:
             return false;
         }
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
+        double_rate_ = double_rate;
         hidden_play_input(hwnd_, 0, (play_mask_ & 512u) != 0);
 #else
         ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
@@ -137,7 +138,13 @@ public:
         InvalidateRect(hwnd_, nullptr, FALSE);
         UpdateWindow(hwnd_);
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
-        hidden_play_input(hwnd_, ++presented_, (play_mask_ & 512u) != 0);
+        // The 30 Hz renderer publishes two frames per 15 Hz input poll.
+        // Deliver the same script at publications 1, 3, 5 ... including spawn.
+        ++presented_;
+        if (!double_rate_ || (presented_ & 1u)) {
+            const unsigned frame = double_rate_ ? presented_ / 2 + 1 : presented_;
+            hidden_play_input(hwnd_, frame, (play_mask_ & 512u) != 0);
+        }
 #endif
     }
 
@@ -145,6 +152,7 @@ private:
     HWND hwnd_ = nullptr;
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
     unsigned presented_ = 0;
+    bool double_rate_ = false;
     bool test_focus_ = false;
     bool focused() const { return test_focus_; }
 #else
@@ -301,7 +309,7 @@ private:
         return DefWindowProcW(hwnd, message, key, data);
     }
 #else
-    bool open(std::string &error, uint32_t = 511)
+    bool open(std::string &error, uint32_t = 511, bool = false)
     {
         error = "The custom board play window requires Windows";
         return false;
