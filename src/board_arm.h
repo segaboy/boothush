@@ -8,7 +8,7 @@
 namespace boothush::board {
 
 // Standalone 32-bit ARMv3/ARMv4 CPU core for 3DO (ARM60) and Dreamcast AICA (ARM7DI).
-// Supports conditional execution, integer data processing and MUL/MLA,
+// Supports conditional execution, integer data processing and short/long multiply,
 // Single and block transfers, Branch (B/BL), and SWI standby wait.
 class CpuArm32 {
 public:
@@ -211,6 +211,56 @@ public:
                 }
                 r[rd] = r[rm] * r[rs] + (accumulate ? r[rn] : 0u);
                 if (op & (1u << 20)) set_nz(r[rd]);
+            } else if ((op & 0x0f8000f0u) == 0x00800090u) {
+                // ARM long multiply. Read all operands before writing the pair.
+                unsigned hi = op >> 16 & 15, lo = op >> 12 & 15;
+                unsigned rs = op >> 8 & 15, rm = op & 15;
+                if (hi == 15 || lo == 15 || rs == 15 || rm == 15 ||
+                    hi == lo || hi == rm || lo == rm) {
+                    faulted = true;
+                    fault_reason = "unsupported_arm_long_multiply_operands";
+                    return 0;
+                }
+                uint64_t product = (op & (1u << 22))
+                    ? uint64_t(int64_t(int32_t(r[rm])) * int32_t(r[rs]))
+                    : uint64_t(r[rm]) * r[rs];
+                if (op & (1u << 21)) product += (uint64_t(r[hi]) << 32) | r[lo];
+                r[lo] = uint32_t(product);
+                r[hi] = uint32_t(product >> 32);
+                if (op & (1u << 20))
+                    cpsr = (cpsr & 0x3fffffffu) | (r[hi] & 0x80000000u) |
+                           (product ? 0u : 0x40000000u);
+            } else if ((op & 0x0e000090u) == 0x90u && (op & 0x60u)) {
+                // ARMv4 extra transfers via the usual routed, width-aware bus.
+                const unsigned rn = op >> 16 & 15, rd = op >> 12 & 15;
+                const unsigned kind = op >> 5 & 3, rm = op & 15;
+                const bool load = op & (1u << 20), imm = op & (1u << 22);
+                const bool pre = op & (1u << 24), write = op & (1u << 21);
+                if ((!pre && write) || (rn == 15 && (!pre || write)) || rd == 15 ||
+                    ((!pre || write) && rd == rn) || (!load && kind != 1) ||
+                    (!imm && (rm == 15 || (op & 0xf00)))) {
+                    faulted = true;
+                    fault_reason = "unsupported_arm_extra_transfer";
+                    return 0;
+                }
+                const uint32_t off = imm ? ((op >> 4 & 0xf0) | rm) : r[rm];
+                const uint32_t base = rn == 15 ? pc + 8 : r[rn];
+                const uint32_t next = (op & (1u << 23)) ? base + off : base - off;
+                const uint32_t addr = pre ? next : base;
+                if (kind != 2 && (addr & 1)) {
+                    faulted = true;
+                    fault_reason = "unaligned_arm_halfword";
+                    return 0;
+                }
+                if (load) {
+                    uint32_t value = kind == 2 ? uint32_t(int8_t(read8(addr))) : read16(addr);
+                    if (faulted) return 0;
+                    r[rd] = kind == 3 ? uint32_t(int16_t(value)) : value;
+                } else {
+                    write16(addr, uint16_t(r[rd]));
+                    if (faulted) return 0;
+                }
+                if (!pre || write) r[rn] = next;
             } else if (cls == 0x0 || cls == 0x1) {
                 // Data Processing
                 bool imm_flag = (cls == 0x1);

@@ -12,6 +12,19 @@ headless replay, inspection, frame capture and stream verification.
 The v10 [PS1 GPU reference](idea0002-ps1-gpu.md) covers the shared
 command ports, display latch and per-processor evidence counters.
 
+## ARM data layouts
+
+The custom board's shared ARM interpreter accepts aligned LDRH, STRH,
+LDRSH and LDRSB through each master's mapped bus. Use ARM state, immediate
+or unshifted register offsets, with pre- or post-indexing. Odd halfword
+addresses fault. The long multiply family supports signed and unsigned
+products, optional accumulation and N/Z updates. The shared instruction
+set is a software target for compiled board guests. It exceeds the ARMv3
+instruction set of physical ARM60 hardware. Timing follows the board's
+existing two-cycle estimate plus bus waits. No map or ABI change is needed.
+Run `ctest --test-dir out/guest -R board_arm_transfers --output-on-failure`
+to check these instructions, predication and fault handling.
+
 ## Vertical look on v10
 
 Add `--look-controls` to a v10 custom machine command to extend the existing
