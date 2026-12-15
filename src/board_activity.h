@@ -28,14 +28,17 @@ struct JobProbe {
     ActivityField request, reply;
     uint32_t last_tag = 0;
     JobActivity state;
+    uint32_t tag_mask = 0xffffffffu;
     void sample(uint64_t now) {
-        auto tag = reply.value();
-        if (tag != last_tag) {
+        const auto tag = reply.value() & tag_mask;
+        const bool pending = (request.value() & tag_mask) != tag;
+        // A packed mailbox may briefly clear the reply while working.
+        // Only a matching phase constitutes a new packed reply.
+        if (tag != (last_tag & tag_mask) && (!pending || tag_mask == 0xffffffffu)) {
             last_tag = tag;
             ++state.changes;
             state.last_reply_ns = now;
         }
-        const bool pending = request.value() != tag;
         if (pending && !state.pending) state.pending_since_ns = now;
         state.monitored = true;
         state.pending = pending;
@@ -63,6 +66,7 @@ struct CpuActivity {
     uint64_t hz = 0, cycles = 0, writes = 0, changes = 0;
     bool probed = false;
     JobActivity job{};
+    bool command_driven = false; // changes counts commands, cycles is a parent-clock subset
 };
 
 struct BankActivity {

@@ -17,6 +17,8 @@
 #include "board_json.h"
 #include "board_memory.h"
 #include "board_mips.h"
+#include "board_rsp.h"
+#include "board_jag_gpu.h"
 #include "board_model.h"
 #include "board_ps1_gpu.h"
 #include "board_pvr2.h"
@@ -323,6 +325,10 @@ struct ExtraCpu {
     AudioTicks audio_ticks;
     std::unique_ptr<BoardM68k> m68k;
     std::unique_ptr<CpuMips> mips;
+    std::unique_ptr<CpuRsp> rsp;
+    std::unique_ptr<JaguarGpu> jag;
+    uint64_t releases = 0;
+    bool released() const { return rsp ? !rsp->halted : jag && jag->running; }
     std::unique_ptr<CpuSh4> sh;
     std::unique_ptr<CpuArm32> arm;
     FlatMemory ram;
@@ -361,6 +367,8 @@ struct ExtraCpu {
 
     uint32_t current_pc() const {
         if (m68k) return m68k->last_pc;
+        if (rsp) return rsp->instruction_pc;
+        if (jag) return jag->instruction_pc;
         if (mips) return mips->instruction_pc;
         if (sh) return sh->instruction_pc;
         if (arm) return arm->instruction_pc;
@@ -376,6 +384,8 @@ struct ExtraCpu {
     }
     uint32_t live_pc() const {
         if (m68k) return m68k->getPC();
+        if (rsp) return rsp->pc;
+        if (jag) return jag->pc;
         if (mips) return mips->pc;
         if (sh) return sh->pc;
         if (arm) return arm->r[15];
@@ -391,6 +401,8 @@ struct ExtraCpu {
     }
     uint64_t instructions() const {
         if (m68k) return m68k->instructions;
+        if (rsp) return rsp->instructions;
+        if (jag) return jag->instructions;
         if (mips) return mips->instructions;
         if (sh) return sh->instructions;
         if (arm) return arm->instructions;
@@ -405,6 +417,8 @@ struct ExtraCpu {
         return 0;
     }
     bool faulted() const {
+        if (rsp) return rsp->faulted;
+        if (jag) return jag->faulted;
         if (mips) return mips->faulted;
         if (sh) return sh->faulted;
         if (arm) return arm->faulted;
@@ -419,6 +433,8 @@ struct ExtraCpu {
         return false;
     }
     const char *fault_reason() const {
+        if (rsp && rsp->fault_reason) return rsp->fault_reason;
+        if (jag && jag->fault_reason) return jag->fault_reason;
         if (mips && mips->fault_reason) return mips->fault_reason;
         if (sh && sh->fault_reason) return sh->fault_reason;
         if (arm && arm->fault_reason) return arm->fault_reason;
@@ -434,6 +450,8 @@ struct ExtraCpu {
     }
     unsigned step() {
         if (m68k) return m68k->step_one();
+        if (rsp) return rsp->step();
+        if (jag) return jag->step();
         if (mips) return mips->step();
         if (sh) return sh->step();
         if (arm) return arm->step();
@@ -468,6 +486,8 @@ public:
     bool m68k_active = false;
 
     Cpu6502 cpu_6507;
+    FlatMemory memory_6507;
+    const AddrWindow *latch_6507 = nullptr;
     std::string cpu_6507_id;
     RationalClock cpu_6507_clock{0, 1193182};
     bool cpu_6507_active = false;
@@ -497,6 +517,7 @@ public:
 
     CpuZ80 z80;
     FlatMemory z80_ram;
+    const AddrWindow *z80_latch = nullptr;
     std::string z80_id;
     RationalClock z80_clock{0, 3579545};
     bool z80_active = false;
@@ -653,6 +674,14 @@ public:
                     err = "job needs a locked processor and matching request and reply widths: " + id;
                     return false;
                 }
+                if (label.has("tag_mask")) {
+                    const auto mask = label.at("tag_mask").as_u64(0);
+                    if (!mask || mask >= (uint64_t(1) << (8 * job.reply.width))) {
+                        err = "invalid job tag mask: " + id;
+                        return false;
+                    }
+                    job.tag_mask = uint32_t(mask);
+                }
                 job.last_tag = job.reply.value();
                 job.sample(0);
             }
@@ -696,7 +725,14 @@ public:
         if (cpu_nes_active) cpu(cpu_nes_id, cpu_nes_clock);
         if (sh4_active) cpu(sh4_id, sh4_clock);
         if (z80_active) cpu(z80_id, z80_clock);
-        for (auto *ec : extra_cpu_order) if (ec->active) cpu(ec->instance_id, ec->clock);
+        for (auto *ec : extra_cpu_order) if (ec->active) {
+            cpu(ec->instance_id, ec->clock);
+            if (detailed && ec->mips && ec->mips->gte_enabled) {
+                const auto &gte = ec->mips->gte;
+                f.cpus.push_back({"ps1.gte_cop2", ec->clock.hz, gte.cycles, gte.writes,
+                                  gte.commands, true, {}, true});
+            }
+        }
         for (const auto &[id, bank] : banks) {
             const auto &a = bank.activity;
             uint64_t reads = bank.read_count, writes = bank.write_count;
@@ -754,7 +790,8 @@ public:
             row["clock_hz"] = cpu.hz;
             row["cycles"] = cpu.cycles;
             row["writes"] = cpu.writes;
-            if (cpu.probed) row["changed_publications"] = cpu.changes;
+            if (cpu.command_driven) row["commands"] = cpu.changes;
+            else if (cpu.probed) row["changed_publications"] = cpu.changes;
             if (cpu.job.monitored) {
                 row["sampled_reply_changes"] = cpu.job.changes;
                 row["last_reply_change_ns"] = cpu.job.last_reply_ns;
@@ -920,6 +957,17 @@ public:
                 ec->clock = {0, inst.at("clock_hz").as_u64(23011361)};
                 ec->big_endian = (inst.has("endianness") && inst.at("endianness").as_string() == "big");
                 ec->sh = std::make_unique<CpuSh4>();
+                extra_cpu_order.push_back(ec.get());
+                extra_cpus.emplace(id, std::move(ec));
+            } else if ((bk == "n64_rsp_scalar" && id == "n64.rsp") ||
+                       (bk == "jaguar_gpu" && id == "jaguar.tom_gpu")) {
+                auto ec = std::make_unique<ExtraCpu>();
+                ec->instance_id = id;
+                ec->backend_kind = bk;
+                ec->clock = {0, inst.at("clock_hz").as_u64(1)};
+                ec->big_endian = true;
+                if (id == "n64.rsp") ec->rsp = std::make_unique<CpuRsp>();
+                else ec->jag = std::make_unique<JaguarGpu>();
                 extra_cpu_order.push_back(ec.get());
                 extra_cpus.emplace(id, std::move(ec));
             } else if (bk == "mips_r3000a" || bk == "mips_vr4300") {
@@ -1293,6 +1341,19 @@ public:
             return value;
         }
 
+        if (w->target_id == "n64.rsp" || w->target_id == "jaguar.tom_gpu") {
+            auto it = extra_cpus.find(w->target_id);
+            const auto off = uint32_t(addr - w->base);
+            if (it != extra_cpus.end() && it->second->active) {
+                auto &ec = *it->second;
+                if (ec.rsp && ((width == 4 && !off) || (width == 1 && off == 3))) return ec.rsp->status();
+                uint32_t value;
+                if (ec.jag && ec.jag->read_control(off, width, value)) return value;
+            }
+            trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                          "unavailable processor or invalid control register", pc, addr, width, now_ns);
+            return 0;
+        }
         if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
             uint32_t value = 0;
             if (width != 4 || !pvr.read(uint32_t(addr - w->base), value))
@@ -1556,6 +1617,34 @@ public:
             return;
         }
 
+        if (w->target_id == "n64.rsp" || w->target_id == "jaguar.tom_gpu") {
+            auto it = extra_cpus.find(w->target_id), owner = extra_cpus.find(master);
+            if (it != extra_cpus.end() && it->second->active && owner != extra_cpus.end()) {
+                auto &ec = *it->second;
+                const bool running = ec.released();
+                const auto off = uint32_t(addr - w->base);
+                bool ok = false;
+                if (ec.rsp && ((width == 4 && !off) || (width == 1 && off == 3))) {
+                    ec.rsp->write_status(val);
+                    ok = !ec.rsp->faulted;
+                } else if (ec.jag) ok = ec.jag->write_control(off, width, val);
+                if (ok) {
+                    if (!running && ec.released()) {
+                        // Round up at the exact producer clock. Sleeping processors retire
+                        // no instructions, and may never rejoin before their release.
+                        const auto &src = owner->second->clock;
+                        const auto at = (__uint128_t(src.cycles) * ec.clock.hz + src.hz - 1) / src.hz;
+                        ec.clock.cycles = std::max(ec.clock.cycles, uint64_t(at));
+                        ++ec.releases;
+                        record_trace(now_ns, master, w->target_id, "release", pc, addr, val, width, waits_out);
+                    }
+                    return;
+                }
+            }
+            trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                          "unavailable processor or invalid control command", pc, addr, width, now_ns);
+            return;
+        }
         if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
             if (width != 4 || !pvr.write(uint32_t(addr - w->base), val))
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
@@ -2053,7 +2142,7 @@ public:
                 const auto n = value.as_u64();
                 const auto it = extra_cpus.find(img.at("cpu_id").as_string());
                 auto *cpu = it == extra_cpus.end() ? nullptr : it->second.get();
-                if (lock_doc.at("guest_abi").at("version").as_int() != 11 ||
+                if (lock_doc.at("guest_abi").at("version").as_int() < 11 ||
                     !value.is_int() || n < 1 || n > 4096 || !cpu || cpu->active ||
                     !(cpu->c6502 || cpu->z80 || cpu->lr35902 || cpu->v30mz || cpu->c8048 ||
                       cpu->tlcs900h || cpu->superfx)) {
@@ -2192,7 +2281,26 @@ public:
                 m68k_active = true;
             } else if (target == "atari2600.boot_rom_4k" && !cpu_6507_id.empty()) {
                 cpu_6507.addr_mask = 0x1FFF;
+                if (lock_doc.at("guest_abi").at("version").as_int() >= 11) {
+                    const auto &windows = master_windows[cpu_6507_id];
+                    memory_6507.init(windows, banks, write_counter(cpu_6507_id));
+                    for (const auto &w : windows) {
+                        // READY is byte 1. Validate the decoder at that byte too.
+                        if (w.target_id == "board.bridge_2600_to_m68k" && plain_poll(w) &&
+                            w.base < UINT16_MAX &&
+                            find_window(cpu_6507_id, static_cast<uint32_t>(w.base + 1), 1) == &w) {
+                            latch_6507 = &w;
+                            break;
+                        }
+                    }
+                }
                 cpu_6507.bus_read = [this](uint16_t a) -> uint8_t {
+                    uint32_t fast;
+                    if (memory_6507.read(a, 1, fast)) return static_cast<uint8_t>(fast);
+                    if (latch_6507 && a == latch_6507->base + 1) {
+                        cpu_6507_clock.cycles += latch_6507->wait_states;
+                        return latch_2600_to_m68k.ready ? 1 : 0;
+                    }
                     uint32_t w = 0;
                     uint8_t v = static_cast<uint8_t>(bus_read(cpu_6507_id, a, 1, false, w));
                     cpu_6507_clock.cycles += w;
@@ -2204,6 +2312,7 @@ public:
                     return v;
                 };
                 cpu_6507.bus_write = [this](uint16_t a, uint8_t v) {
+                    if (memory_6507.write(a, 1, v)) return;
                     uint32_t w = 0;
                     bus_write(cpu_6507_id, a, 1, v, false, w);
                     cpu_6507_clock.cycles += w;
@@ -2324,8 +2433,21 @@ public:
             } else if (target == "genesis.z80_sram_8k" && img.has("entry_pc") && !z80_id.empty()) {
                 uint16_t entry = static_cast<uint16_t>(img.at("entry_pc").as_u64(0x0000));
                 z80_ram.init(master_windows[z80_id], banks, write_counter(z80_id));
+                if (lock_doc.at("guest_abi").at("version").as_int() >= 11) {
+                    for (const auto &w : master_windows[z80_id]) {
+                        if (w.target_id == "board.bridge_m68k_to_z80" && plain_poll(w)) {
+                            z80_latch = &w;
+                            break;
+                        }
+                    }
+                }
                 z80.mem_read = [this](uint16_t a) -> uint8_t {
                     uint32_t fast; if (z80_ram.read(a, 1, fast)) return static_cast<uint8_t>(fast);
+                    if (z80_latch && a == z80_latch->base) {
+                        z80_clock.cycles += z80_latch->wait_states;
+                        ++mbox_m68k_to_z80.dev_reads;
+                        return mbox_m68k_to_z80.host_to_dev;
+                    }
                     uint32_t w = 0;
                     uint8_t v = static_cast<uint8_t>(bus_read(z80_id, a, 1, false, w));
                     z80_clock.cycles += w;
@@ -2354,7 +2476,7 @@ public:
                 // banks. Preserve all clock boundaries, waits and bus faults.
                 if (ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian) ||
                     ((ec->mips || ec->sh || ec->v30mz || ec->superfx || ec->tlcs900h || ec->c8048 || ec->cp1610)
-                     && lock_doc.at("guest_abi").at("version").as_int() == 11)) {
+                     && lock_doc.at("guest_abi").at("version").as_int() >= 11)) {
                     const auto &windows = master_windows[cid];
                     ec->ram.init(windows, banks, write_counter(ec->instance_id));
                     for (const auto &w : windows) {
@@ -2385,7 +2507,41 @@ public:
                         if (!bind_audio(cid, aid.as_string(), ec->clock, ec->audio_ticks, err)) return false;
                     }
                 }
-                if (ec->mips) {
+                if (ec->rsp || ec->jag) {
+                    if (ec->active || (ec->rsp && (target != "n64.rsp_imem_4k" || entry > 4092 || (entry & 3))) ||
+                        (ec->jag && (target != "jaguar.tom_local_ram_4k" || (entry & 1) ||
+                                     entry < JaguarGpu::local_base || entry >= JaguarGpu::local_limit))) {
+                        err = "invalid or repeated local processor image for " + cid;
+                        return false;
+                    }
+                    auto read = [this,ec](uint32_t a, unsigned width) {
+                        uint32_t waits = 0;
+                        uint32_t result = bus_read(ec->instance_id, a, width, true, waits);
+                        ec->clock.cycles += waits;
+                        if (fault.active) {
+                            if (ec->rsp) { ec->rsp->faulted = true; ec->rsp->fault_reason = fault.code.c_str(); }
+                            else { ec->jag->faulted = true; ec->jag->fault_reason = fault.code.c_str(); }
+                        }
+                        return result;
+                    };
+                    auto write = [this,ec](uint32_t a, unsigned width, uint32_t v) {
+                        uint32_t waits = 0;
+                        bus_write(ec->instance_id, a, width, v, true, waits);
+                        ec->clock.cycles += waits;
+                    };
+                    if (ec->rsp) {
+                        ec->rsp->read32 = [read](uint32_t a) { return read(a, 4); };
+                        ec->rsp->read8 = [read](uint32_t a) { return uint8_t(read(a, 1)); };
+                        ec->rsp->write8 = [write](uint32_t a, uint8_t v) { write(a, 1, v); };
+                        ec->rsp->reset(entry);
+                    } else {
+                        ec->jag->read16 = [read](uint32_t a) { return uint16_t(read(a, 2)); };
+                        ec->jag->read32 = [read](uint32_t a) { return read(a, 4); };
+                        ec->jag->write32 = [write](uint32_t a, uint32_t v) { write(a, 4, v); };
+                        ec->jag->reset(entry);
+                    }
+                    ec->active = true;
+                } else if (ec->mips) {
                     bool be = ec->big_endian;
                     ec->mips->read8 = [this, ec, be](uint32_t a) -> uint8_t {
                         uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
@@ -2416,6 +2572,8 @@ public:
                     };
                     ec->mips->reset(entry, sp, be);
                     ec->mips->standby_cycles = sleep_cycles;
+                    ec->mips->gte_enabled = ec->instance_id == "ps1.cpu_r3000a" &&
+                        lock_doc.at("guest_abi").at("version").as_int() >= 12;
                     ec->active = true;
                 } else if (ec->sh) {
                     bool be = ec->big_endian;
@@ -2590,7 +2748,7 @@ public:
                         ec->clock.cycles += w; if (fault.active) { ec->superfx->faulted = true; ec->superfx->fault_reason = fault.code.c_str(); }
                     };
                     ec->superfx->reset(static_cast<uint16_t>(entry));
-                    ec->superfx->byte_transfers = lock_doc.at("guest_abi").at("version").as_int() == 11;
+                    ec->superfx->byte_transfers = lock_doc.at("guest_abi").at("version").as_int() >= 11;
                     ec->active = true;
                 }
             }
@@ -2796,8 +2954,12 @@ public:
         if (cpu_nes_active) scheduler.add(3, cpu_nes_clock);
         const BoardScheduler::Master resettable{4, &sh4_clock};
         if (z80_active) scheduler.add(5, z80_clock);
-        for (size_t i = 0; i < active.size(); ++i)
-            scheduler.add(6 + static_cast<int>(i), active[i]->clock);
+        std::vector<BoardScheduler::Master> controlled;
+        for (size_t i = 0; i < active.size(); ++i) {
+            const int id = 6 + static_cast<int>(i);
+            if (active[i]->rsp || active[i]->jag) controlled.push_back({id, &active[i]->clock});
+            else scheduler.add(id, active[i]->clock);
+        }
         scheduler.start();
         const auto start = std::chrono::steady_clock::now();
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
@@ -2812,7 +2974,17 @@ public:
                 }
             }
 
-            const auto master = scheduler.next(sh4_active && !sh4.reset_held ? &resettable : nullptr);
+            auto master = scheduler.next(sh4_active && !sh4.reset_held ? &resettable : nullptr);
+            bool external = master.id == resettable.id;
+            for (const auto &candidate : controlled) {
+                if (!active[size_t(candidate.id - 6)]->released()) continue;
+                if (!master.clock || (candidate.id < master.id
+                    ? !RationalClock::less(*master.clock, *candidate.clock)
+                    : RationalClock::less(*candidate.clock, *master.clock))) {
+                    master = candidate;
+                    external = true;
+                }
+            }
             const int chosen = master.id;
             if (chosen < 0) return "no_active_masters";
             const RationalClock best = *master.clock; // before instruction and bus waits
@@ -2900,7 +3072,7 @@ public:
             }
 
             ++steps_completed;
-            if (chosen != resettable.id) scheduler.refresh();
+            if (!external) scheduler.refresh();
             if (fault.active) return "bus_fault";
             if (cpu_6507_active && cpu_6507.faulted) {
                 trigger_fault(cpu_6507.fault_reason ? cpu_6507.fault_reason : "cpu_fault", cpu_6507_id, cpu_6507_id,
@@ -3562,6 +3734,24 @@ static int run_custom_board(int argc, const char *const *argv) {
         m["cycles"] = static_cast<int64_t>(ec->clock.cycles);
         m["guest_time_ns"] = static_cast<int64_t>(ec->clock.to_ns());
         m["pc"] = static_cast<int64_t>(ec->live_pc());
+        if (ec->rsp || ec->jag) {
+            auto &cop = manifest["devices"][ec->instance_id];
+            cop["starts"] = ec->releases;
+            cop["halted"] = !ec->released();
+            cop["execution_cycles"] = ec->rsp ? ec->rsp->cycles : ec->jag->cycles;
+            if (ec->jag) cop["halts"] = ec->jag->halts;
+            if (ec->rsp) cop["status"] = uint64_t(ec->rsp->status());
+        }
+        if (ec->mips && ec->mips->gte_enabled) {
+            const auto &gte = ec->mips->gte;
+            auto &cop = manifest["devices"]["ps1.gte_cop2"];
+            cop["commands"] = gte.commands;
+            cop["cycles"] = gte.cycles;
+            cop["reads"] = gte.reads;
+            cop["writes"] = gte.writes;
+            cop["rgb2"] = uint64_t(gte.rgb[2]);
+            cop["flag"] = uint64_t(gte.flag);
+        }
         if (ec->poll_wait_cycles) {
             m["poll_wait_cycles"] = int64_t(ec->poll_wait_cycles);
             m["repeated_polls"] = int64_t(ec->repeated_polls);

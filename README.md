@@ -15,6 +15,14 @@ For an exact 16:9 Windows client with a 4:3 game and a 4:9 panel, enable
 [`$panel.details`](docs/board-activity.md#wide-view) in the dashboard labels.
 This adds guest jobs, GPU counters, memory traffic and the full CPU roster.
 Use `--gamepad` with `--play-window` to opt into focused XInput controls.
+See the [PS1 GTE register subset](docs/idea0002-ps1-gte.md) for the
+R3000A's opt-in COP2 color path and its modeling limits.
+The [Jaguar TOM scalar GPU](docs/idea0002-jag-gpu.md) runs local programs
+started by the 68000 on v13. The [scalar RSP](docs/rsp.md) runs from
+separate IMEM and DMEM. The v12 and v13 contracts add shared SH-2 pages
+for both secondary processors. Their full-board locks retain the v10
+instance IDs. Neither a registered interface nor a clock advance proves
+that a chip returned a useful result.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with

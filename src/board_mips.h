@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board_ps1_gte.h"
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -31,6 +33,10 @@ public:
     bool faulted = false;
     const char *fault_reason = nullptr;
     uint32_t fault_opcode = 0;
+    bool gte_enabled = false;
+    Ps1Gte gte;
+    unsigned cop2_pending = 0;
+    uint32_t cop2_value = 0;
 
     Read8Fn read8;
     Read16Fn read16;
@@ -51,6 +57,9 @@ public:
         faulted = false;
         fault_reason = nullptr;
         fault_opcode = 0;
+        gte_enabled = false;
+        gte = {};
+        cop2_pending = cop2_value = 0;
     }
 
     unsigned step() {
@@ -71,6 +80,9 @@ public:
         bool schedule_delay = false;
         uint32_t new_delay_target = 0;
         bool is_wait = false;
+        unsigned cost = 2;
+        unsigned next_cop2 = 0;
+        uint32_t cop2_read = 0;
 
         uint32_t opcode = (op >> 26) & 0x3Fu;
         uint32_t rs = (op >> 21) & 0x1Fu;
@@ -179,6 +191,24 @@ public:
             else { faulted = true; fault_reason = "unsupported_mips_cop0"; }
             break;
 
+        case 0x12: // R3000A COP2. Only the wired profile enables a GTE.
+            if (!gte_enabled || big_endian) {
+                faulted = true;
+                fault_reason = "unsupported_mips_opcode";
+                break;
+            }
+            if (rs & 16) {
+                if (gte.command(op)) { cost = Ps1Gte::gpf_cycles; break; }
+            } else if (rs == 4) {
+                if (gte.write(rd, r[rt])) break; // MTC2
+            } else if ((rs == 0 || rs == 2) && gte.read(rd, cop2_read, rs == 2)) {
+                next_cop2 = rt; // MFC2 or CFC2, one instruction of load delay
+                break;
+            }
+            faulted = true;
+            fault_reason = "unsupported_mips_cop2";
+            break;
+
         case 0x20: r[rt] = static_cast<uint32_t>(static_cast<int8_t>(read8(ea))); break; // LB
         case 0x21: r[rt] = static_cast<uint32_t>(static_cast<int16_t>(read16(ea))); break; // LH
         case 0x23: r[rt] = read32(ea); break;    // LW
@@ -197,6 +227,18 @@ public:
         r[0] = 0; // $zero is always hardwired to 0
         if (faulted) return 0;
 
+        if (cop2_pending) {
+            // The intervening instruction saw the old value. Its own GPR
+            // write, if to the same register, wins over a delayed transfer.
+            const unsigned dest =
+                opcode == 0 && funct != 8 && funct != 12 && funct != 24 && funct != 25 ? rd :
+                opcode == 3 ? 31u :
+                (opcode >= 8 && opcode <= 15) || (opcode >= 0x20 && opcode <= 0x25) ? rt : next_cop2;
+            if (dest != cop2_pending) r[cop2_pending] = cop2_value;
+        }
+        cop2_pending = next_cop2;
+        cop2_value = cop2_read;
+
         if (was_delay) {
             in_delay_slot = false;
             pc = taken_target;
@@ -209,7 +251,7 @@ public:
         }
 
         ++instructions;
-        unsigned elapsed = is_wait ? standby_cycles : 2u;
+        unsigned elapsed = is_wait ? standby_cycles : cost;
         cycles += elapsed;
         return elapsed;
     }

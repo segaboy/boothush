@@ -137,6 +137,22 @@ int main() {
     job.sample(12);
     job.sample(13);
     CHECK(!job.state.pending && job.state.last_reply_ns == 12 && job.state.changes == 1);
+    JobProbe packed{{bytes.data(), 1}, {bytes.data()+1, 1}};
+    packed.tag_mask = 0xc0;
+    bytes[0] = 0x4e;
+    bytes[1] = 0x43;
+    packed.sample(14);
+    CHECK(!packed.state.pending && packed.state.changes == 1);
+    bytes[1] = 0x47;
+    packed.sample(15);
+    CHECK(!packed.state.pending && packed.state.changes == 1);
+    bytes[0] = 0x83;
+    bytes[1] = 0;
+    packed.sample(16);
+    CHECK(packed.state.pending && packed.state.changes == 1);
+    bytes[1] = 0x81;
+    packed.sample(17);
+    CHECK(!packed.state.pending && packed.state.changes == 2 && packed.state.last_reply_ns == 17);
     bytes[0] = bytes[1] = 0;
 
     // A real SPC700 store and the DSP echo ring touch overlapping ARAM.

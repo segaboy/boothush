@@ -99,6 +99,11 @@ counts as `first_page_cpu_rows` and `first_page_active_hidden`.
 The overview first ranks changed result publications (gold CHG), then changed
 reply tags (green ACK), then stores on processors with neither probe (cyan
 WR). Each row shows the highest qualifying event category and its count.
+An enabled command-driven GTE shows gold CMD for issued commands, using
+the same priority as CHG. Its cycle counter is the synchronous portion of
+the parent R3000A clock used by these commands. The job and roster pages
+show ON PARENT. The activity report gives its total as `commands` and
+its register transfers into COP2 as `writes`.
 Repeated writes by a probed worker cannot promote it. With no qualifying
 events, an unmatched request shows WAIT and an otherwise quiet probe shows
 IDLE. These labels describe observed fields. They cannot measure CPU busy time.
@@ -116,6 +121,11 @@ observe one outstanding request. Several replies between publications
 can collapse to one change, and tag wrap can hide a change. Inspect
 `pending_since_ns` in the activity file for extended waits. No deadline
 or causal completion is inferred. All probes require bounded bank ranges.
+When request and reply pack different payloads into the same bits, set
+`tag_mask` to a nonzero integer selecting the shared phase bits. For
+example, 192 selects bits 7 and 6 of a one-byte tag. In masked mode a
+payload change or temporary cleared reply cannot count as a phase change
+while the request remains unmatched.
 See the monitor syntax below for the separate result-change probe.
 
 Guest FPS and simulation Hz average publications and simulation counter

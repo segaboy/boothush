@@ -21,6 +21,8 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "sh2_core",
         "mips_r3000a",
         "mips_vr4300",
+        "n64_rsp_scalar",
+        "jaguar_gpu",
         "cpu_arm32",
         "cpu_z80",
         "cpu_lr35902",
@@ -54,6 +56,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "gb_apu",
         "sega32x_pwm",
         "ps1_gpu",
+        "ps1_gte",
         "pvr2_display",
         "ps1_spu",
         "nes_apu",
@@ -188,7 +191,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
         }
         enabled = true;
     }
-    const bool layered = pvr_enabled || abi.has("pvr2_base") || abi.at("version").as_int() == 11 ||
+    const bool layered = pvr_enabled || abi.has("pvr2_base") || abi.at("version").as_int() >= 11 ||
                          display.at("device_id").as_string() == pvr ||
                          std::any_of(maps.begin(), maps.end(), [&](const JsonValue &w) {
                              return w.at("target_id").as_string() == pvr;
@@ -202,7 +205,8 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
         return obj.at(key).is_int() && obj.at(key).as_int() == value;
     };
     if (layered) {
-        if (!pvr_enabled || !number(abi, "version", 11) || !number(abi, "pvr2_base", pvr_base) ||
+        if (!pvr_enabled || !(number(abi, "version", 11) || number(abi, "version", 12) || number(abi, "version", 13)) ||
+            !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
             make_error(r, "invalid_pvr2", "PVR2 scanout requires the v11 dual-ARM register and VRAM ABI", {pvr});
@@ -315,6 +319,150 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
         return false;
     }
     return true;
+}
+
+// V12 uses two independent big-endian donor banks. A secondary sees the
+// second 64 KiB page of its own primary, with the exchange at the end.
+bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
+                        const std::map<std::string, const JsonValue *> &instances) {
+    const auto &abi = lock.at("guest_abi");
+    const auto version = abi.at("version").as_int();
+    const auto &windows = lock.at("address_maps").as_array();
+    const auto &routes = lock.at("routes").as_array();
+    constexpr auto gte = "ps1.gte_cop2", mips = "ps1.cpu_r3000a";
+    constexpr auto rsp = "n64.rsp", vr = "n64.cpu_vr4300", imem = "n64.rsp_imem_4k", dmem = "n64.rsp_dmem_4k";
+    constexpr auto gpu = "jaguar.tom_gpu", host = "jaguar.cpu_m68000", local = "jaguar.tom_local_ram_4k";
+    for (const auto &[id, inst] : instances) {
+        if (inst->at("backend_kind").as_string() == "ps1_gte" && (id != gte || version < 12)) {
+            make_error(r, "invalid_gte", "COP2 requires the v12 PS1 GTE interface", {id});
+            return false;
+        }
+        const auto &kind = inst->at("backend_kind").as_string();
+        if ((kind == "n64_rsp_scalar" && (id != rsp || version < 13)) ||
+            (kind == "jaguar_gpu" && (id != gpu || version < 13))) {
+            make_error(r, "invalid_local_processor", "local processor backend requires its v13 socket", {id});
+            return false;
+        }
+    }
+    if (version < 12 && !abi.has("sh2_secondary_base")) return true;
+    const auto field = [](const JsonValue &obj, const char *key, int value) {
+        return obj.at(key).is_int() && obj.at(key).as_int() == value;
+    };
+    const auto wire = [&](const std::string &from, const std::string &to, const char *kind,
+                          const char *protocol, int bits) {
+        const auto count = std::count_if(routes.begin(), routes.end(), [&](const JsonValue &item) {
+            return item.at("from_id").as_string() == from && item.at("to_id").as_string() == to &&
+                   item.at("kind").as_string() == kind && item.at("protocol").as_string() == protocol &&
+                   !item.has("via_id") && field(item, "width_bits", bits) && field(item, "wait_states", 0);
+        });
+        if (count != 1) make_error(r, "invalid_route", "missing or ambiguous processor route", {from, to});
+        return count == 1;
+    };
+    auto window = [&](const std::string &cpu, const std::string &target, int start, int offset,
+                      int size, bool exec, bool write, std::initializer_list<int> widths) {
+        const auto count = std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
+            const auto &allowed = w.at("allowed_widths").as_array();
+            return w.at("master_id").as_string() == cpu && w.at("target_id").as_string() == target &&
+                   field(w, "base", start) && field(w, "target_offset", offset) && field(w, "size", size) &&
+                   w.at("read").as_bool() && w.at("write").as_bool(!write) == write &&
+                   w.at("exec").as_bool(!exec) == exec && field(w, "wait_states", 0) &&
+                   !w.has("alias_mask") && !w.has("byte_lane") && !w.has("via_id") &&
+                   !w.has("bank_count") && !w.has("bank_register") && !w.has("bank_size") &&
+                   std::equal(allowed.begin(), allowed.end(), widths.begin(), widths.end(),
+                              [](const JsonValue &v, int n) { return v.is_int() && v.as_int() == n; });
+        });
+        if (count != 1) make_error(r, "invalid_address_map", "invalid processor aperture", {cpu, target});
+        return count == 1;
+    };
+    const auto active = [&](const std::string &id, const char *kind) {
+        const auto found = instances.find(id);
+        return found != instances.end() && !found->second->at("disabled").as_bool() &&
+               found->second->at("backend_kind").as_string() == kind;
+    };
+    if (!active(gte, "ps1_gte") || !active(mips, "mips_r3000a") ||
+        instances.at(gte)->at("parent_id").as_string() != mips ||
+        instances.at(gte)->at("timing_model").as_string() != "command_driven" ||
+        instances.at(gte)->at("role").as_string() != "sub_cpu" ||
+        std::any_of(windows.begin(), windows.end(), [&](const JsonValue &w) {
+            return w.at("master_id").as_string() == gte || w.at("target_id").as_string() == gte;
+        })) {
+        make_error(r, "invalid_gte", "GTE is an R3000A COP2 interface without a memory aperture", {mips, gte});
+        return false;
+    }
+    if (!wire(mips, gte, "coprocessor", "mips_cop2", 32)) return false;
+    constexpr int page = 0x10000, base = 0x06000000, exchange = 0x100;
+    if (version < 12 || !field(abi, "sh2_secondary_base", base) || !field(abi, "sh2_secondary_offset", page) ||
+        !field(abi, "sh2_secondary_size", page) || !field(abi, "sh2_exchange_size", exchange) ||
+        !field(abi, "sh2_master_exchange", base + 2*page - exchange) ||
+        !field(abi, "sh2_secondary_exchange", base + page - exchange)) {
+        make_error(r, "invalid_sh2_pair", "invalid paired SH-2 exchange ABI");
+        return false;
+    }
+    for (const std::string donor : {"sega32x", "saturn"}) {
+        const auto primary = donor + ".cpu_sh2_master", secondary = donor + ".cpu_sh2_slave";
+        const auto bank = donor == "saturn" ? "saturn.work_ram_high_1m" : "sega32x.sdram_256k";
+        const int size = donor == "saturn" ? 1 << 20 : 256 << 10;
+        if (!active(primary, "sh2_core") || !active(secondary, "sh2_core") || !active(bank, "memory_bank") ||
+            instances.at(primary)->at("endianness").as_string() != "big" ||
+            instances.at(secondary)->at("endianness").as_string() != "big" ||
+            !field(*instances.at(secondary), "reset_vector_address", base)) {
+            make_error(r, "invalid_sh2_pair", "missing SH-2 pair or shared donor bank", {primary, secondary, bank});
+            return false;
+        }
+        if (!window(primary, bank, base, 0, size, true, true, {1, 2, 4}) ||
+            !window(secondary, bank, base, page, page, true, true, {1, 2, 4}) ||
+            !wire(primary, bank, "memory_bus", "sh2_shared_ram", 32) ||
+            !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
+    }
+    if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
+    if (version != 13 || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+        !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
+        !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
+        !field(abi, "coprocessor_exchange_offset", 0xf00) ||
+        !active(vr, "mips_vr4300") || !active(host, "m68000_moira") ||
+        !active(rsp, "n64_rsp_scalar") || !active(gpu, "jaguar_gpu") ||
+        !field(*instances.at(rsp), "reset_vector_address", 0) ||
+        !field(*instances.at(gpu), "reset_vector_address", 0xf03000)) {
+        make_error(r, "invalid_local_processor", "missing v13 auxiliary processor or address assignment", {rsp, gpu});
+        return false;
+    }
+    for (auto id : {imem, dmem, local}) {
+        if (!active(id, "memory_bank") || !field(*instances.at(id), "capacity_bytes", 4096) ||
+            !field(*instances.at(id), "usable_bytes", 4096)) {
+            make_error(r, "invalid_local_memory", "expected a complete 4 KiB local bank", {id});
+            return false;
+        }
+    }
+    for (auto id : {rsp, vr, gpu, host, imem, dmem, local}) {
+        if (instances.at(id)->at("endianness").as_string() != "big") {
+            make_error(r, "invalid_local_processor", "local processor links require big-endian devices", {id});
+            return false;
+        }
+    }
+    const auto local_windows = std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
+        const auto &cpu = w.at("master_id").as_string();
+        const auto &target = w.at("target_id").as_string();
+        return cpu == gpu || cpu == rsp || target == gpu || target == rsp ||
+               target == local || target == imem || target == dmem;
+    });
+    if (local_windows != 7) {
+        make_error(r, "invalid_address_map", "unexpected local processor aperture count", {rsp, gpu});
+        return false;
+    }
+    return window(rsp, imem, 0, 0, 4096, true, false, {4}) &&
+           window(rsp, dmem, 4096, 0, 4096, false, true, {1, 2, 4}) &&
+           window(vr, dmem, 0x04000000, 0, 4096, false, true, {1, 2, 4}) &&
+           window(vr, rsp, 0x04040010, 0, 4, false, true, {1, 4}) &&
+           window(gpu, local, 0xf03000, 0, 4096, true, true, {1, 2, 4}) &&
+           window(host, local, 0xf03000, 0, 4096, false, true, {1, 2, 4}) &&
+           window(host, gpu, 0xf02100, 0, 32, false, true, {2, 4}) &&
+           wire(rsp, imem, "memory_bus", "rsp_fetch", 32) &&
+           wire(rsp, dmem, "memory_bus", "rsp_data", 32) &&
+           wire(vr, dmem, "memory_bus", "vr4300_sp_dmem", 32) &&
+           wire(vr, rsp, "register_bus", "vr4300_sp_status", 32) &&
+           wire(gpu, local, "memory_bus", "tom_gpu_local", 32) &&
+           wire(host, local, "memory_bus", "jaguar_m68k_gpu_ram", 16) &&
+           wire(host, gpu, "register_bus", "jaguar_gpu_control", 16);
 }
 
 } // namespace
@@ -446,7 +594,7 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
         }
     }
 
-    if (!validate_play_video(r, lock_doc, instances)) return r;
+    if (!validate_play_video(r, lock_doc, instances) || !validate_auxiliary(r, lock_doc, instances)) return r;
 
     // A capped bank must never invalidate the backing pointers used by a cartridge.
     for (const auto &b : CartridgeBus::stores) {

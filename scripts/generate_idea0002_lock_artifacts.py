@@ -131,6 +131,7 @@ def generate(lock_path: Path, out_prefix: Path):
     # 3. Implementation & Participation Ledger keyed to EVERY immutable instance_id!
     implemented_kinds = {
         "m68000_moira", "sh4_core", "sh2_core", "mips_r3000a", "mips_vr4300",
+        "n64_rsp_scalar", "jaguar_gpu",
         "cpu_arm32", "cpu_z80", "cpu_lr35902", "cpu_v30mz", "cpu_8048",
         "cpu_cp1610", "cpu_tlcs900h", "cpu_superfx", "cpu_6507", "cpu_6502",
         "addon_svp", "addon_dsp1", "addon_cx4", "addon_sdd1", "addon_spc7110",
@@ -139,14 +140,14 @@ def generate(lock_path: Path, out_prefix: Path):
         "atari2600_riot", "atari2600_tia_audio", "atari2600_tia_video", "atari_pokey",
         "ay3_8914", "wavetable_psg", "lynx_mikey_audio", "odyssey2_audio", "console_dsp_audio",
         "genesis_vdp", "genesis_psg_sn76489", "genesis_fm_ym2612",
-        "gb_apu", "sega32x_pwm", "ps1_spu", "ps1_gpu", "pvr2_display",
+        "gb_apu", "sega32x_pwm", "ps1_spu", "ps1_gpu", "pvr2_display", "ps1_gte",
         "nes_apu", "snes_spc700", "snes_sdsp", "memory_bank", "memory_rom",
         "helper_decoder", "helper_bridge", "helper_latch", "helper_mailbox",
         "helper_reset_ctrl", "helper_bank_selector", "helper_arbiter",
         "helper_compositor", "helper_mixer",
     }
     rows = []
-    generic = lock["board_id"] == "idea0002-full-v11"
+    generic = lock["board_id"] in ("idea0002-full-v11", "idea0002-full-v12", "idea0002-full-v13")
     for inst in lock["instances"]:
         if inst.get("disabled"):
             continue

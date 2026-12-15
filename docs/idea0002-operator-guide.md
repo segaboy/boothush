@@ -194,6 +194,47 @@ CPU instructions and device interfaces model subsets of the physical parts.
 & $bh --machine custom ... --strict-full
 ```
 
+## Worker timing and reads on v11 and later
+
+The board clocks come from the lock. Two guest image fields control the
+time between operations. Both are optional. Neither changes a clock.
+
+* `standby_cycles` sets the cost of an explicit board standby operation on
+  an ARM, SH or MIPS worker, including the Dreamcast SH-4. Choose a power
+  of two from 64 through 4096. The default is 64 cycles. A program that
+  executes several sleeps in a row incurs this cost for each instruction.
+* `poll_wait_cycles` adds 1 through 4096 cycles after a repeated read of
+  the same byte from the first address of an eligible plain mailbox.
+  Omission adds no delay. The first read and every changed value pay
+  only the normal mapped wait. Eligible extra processors are the 6502,
+  Z80, LR35902, V30MZ, 8048, TLCS900H and Super FX families with a
+  dedicated readable byte latch. A counter or side-effecting device
+  cannot be substituted for that latch. Inspect the per-master
+  `repeated_polls` and `poll_delay_cycles` in the run report.
+
+A sampled read delays the next instruction, so new data arriving during
+the delay may be observed later. With a one-slot protocol the producer
+must wait for acknowledgement before replacing the byte. For example,
+25 cycles on a 1 MHz master add 25 microseconds per repeated read.
+Autonomous producers can be at different phases when sampled under two
+different settings. Use identical image manifests for repeatability tests.
+
+For eligible memory the decoder caches validated, unambiguous zero-wait
+ranges. Reads preserve guest byte order, mirrors and activity marks.
+Writes preserve bank counters and read-only checks. The 6507 READY
+status and Genesis Z80 command shortcuts still charge the configured
+bus wait and use the live device state. Data transfer and acknowledgement
+continue through the regular bus. A cached read never retires an
+instruction on behalf of the processor. On v11 and later, Super FX
+ALT1 LDB and STB perform a single byte transfer. Previous profiles retain
+their original word behavior.
+
+To qualify decoder changes, run `boothush_board_activity_test` and compare
+the same lock, images, scheduled inputs, guest time and stream-check
+options in both binaries. Check every master, device, trace, audio hash,
+inspected bank and final guest state. Separately test any change to wait
+settings and record those settings with the result.
+
 ## Exit Codes
 
 - `0`: Clean bounded completion (`resolved`, `valid`, or `tick_limit`).

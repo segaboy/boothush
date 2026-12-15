@@ -140,7 +140,7 @@ inline void BoardDashboard::draw_wide() {
             const auto &p = recent_event(c);
             const bool changed = c.probed && events_.at(c.id).recent();
             const auto color = changed ? gold : c.job.monitored ? green : cyan;
-            const std::string kind = changed ? "CHG " : c.job.monitored ? "ACK " : "WR ";
+            const std::string kind = c.command_driven ? "CMD " : changed ? "CHG " : c.job.monitored ? "ACK " : "WR ";
             const auto count = p.recent();
             tint(i, 23);
             if (priority(c.id)) box(1, y+2, 3, 19, cyan);
@@ -190,7 +190,9 @@ inline void BoardDashboard::draw_wide() {
             std::string name = label.at("role").as_string();
             if (label.has("depends")) name += " / " + label.at("depends").as_string();
             text(Narrow, 12, 224, y+24, 25, name, faint);
-            if (job.monitored) {
+            if (c.command_driven) {
+                num(226, 468, y+24, "CMD " + count_label(c.changes) + "   ON PARENT", gold);
+            } else if (job.monitored) {
                 std::string last = job.changes ? fixed((f.time_ns-job.last_reply_ns)/1e6, 0)+" ms" : "-";
                 num(226, 468, y+24, (job.pending ? "Q1  " : "Q0  ") + std::string("ACK ") +
                     count_label(job.changes)+"  "+last, job.pending ? gold : green);
@@ -230,7 +232,7 @@ inline void BoardDashboard::draw_wide() {
             num(243, 313, y, fixed(c.hz/1e6, 2), faint);
             const auto status = c.disabled ? "DISABLED" : !c.implemented ? "UNSUPPORTED" :
                 active == f.cpus.end() ? "INACTIVE" : !active->cycles ? "NO CYCLES" :
-                active->job.pending ? "AWAIT REPLY" : "SCHEDULED";
+                active->command_driven ? "ON PARENT" : active->job.pending ? "AWAIT REPLY" : "SCHEDULED";
             text(Label, 337, 478, y, 26, status, !c.implemented ? gold : active == f.cpus.end() ? faint : green);
         }
     }
