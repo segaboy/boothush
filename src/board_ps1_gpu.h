@@ -25,6 +25,7 @@ public:
     uint64_t triangles = 0, rectangles = 0, uploads = 0, fills = 0;
     mutable uint64_t vram_reads = 0, display_reads = 0;
     bool display_disabled = true, mode_320x240 = false;
+    bool wide_allowed = false, mode_640x480 = false;
     unsigned display_x = 0, display_y = 0;
     std::string error;
 
@@ -42,7 +43,8 @@ public:
     uint32_t status() const {
         // Always ready for synchronous PIO, non-interlaced, no DMA or IRQ.
         return 0x14002000u | (mode_ & 0x7ffu) | (mask_ << 11) |
-               (mode_320x240 ? 1u << 17 : 0u) | (display_disabled ? 1u << 23 : 0u);
+               (mode_640x480 ? (0x27u << 17) : mode_320x240 ? 1u << 17 : 0u) |
+               (display_disabled ? 1u << 23 : 0u);
     }
 
     bool write(unsigned offset, uint32_t value) {
@@ -69,6 +71,22 @@ public:
         used_ = 0;
         if (!execute()) return false;
         if (!remaining_) ++gp0_completed;
+        return true;
+    }
+
+    // Transfer one row of the full-frame keyed layer to the v11 scanout bus.
+    bool wide_row(unsigned y, uint16_t *out) const {
+        if (!mode_640x480 || display_disabled || !vram_ || y >= 480) return false;
+        unsigned first = (std::min)(640u, 1024 - display_x);
+        auto copy = [this, &out](unsigned offset, unsigned count) {
+            if (activity_) activity_->read(offset, 2*count);
+            for (unsigned i = 0; i < count; ++i, offset += 2)
+                *out++ = uint16_t(vram_[offset] | (vram_[offset+1] << 8));
+        };
+        copy(address(display_x, display_y+y), first);
+        if (first < 640) copy(address(0, display_y+y), 640-first);
+        display_reads += 640;
+        vram_reads += 640;
         return true;
     }
 
@@ -117,7 +135,7 @@ private:
         switch (value >> 24) {
         case 0x00:
             display_disabled = true;
-            mode_320x240 = false;
+            mode_320x240 = mode_640x480 = false;
             display_x = display_y = 0;
             mode_ = mask_ = 0;
             left_ = top_ = right_ = bottom_ = dx_ = dy_ = 0;
@@ -137,8 +155,10 @@ private:
             display_y = (value >> 10) & 511;
             return true;
         case 0x08:
-            if ((value & 255) != 1) return fail("Unsupported PS1 GPU display mode", value);
-            mode_320x240 = true;
+            if ((value & 255) != 1 && !(wide_allowed && (value & 255) == 0x27))
+                return fail("Unsupported PS1 GPU display mode", value);
+            mode_320x240 = (value & 255) == 1;
+            mode_640x480 = !mode_320x240;
             return true;
         default: return fail("Unsupported PS1 GPU GP1 command", value);
         }

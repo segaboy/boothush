@@ -139,20 +139,24 @@ def generate(lock_path: Path, out_prefix: Path):
         "atari2600_riot", "atari2600_tia_audio", "atari2600_tia_video", "atari_pokey",
         "ay3_8914", "wavetable_psg", "lynx_mikey_audio", "odyssey2_audio", "console_dsp_audio",
         "genesis_vdp", "genesis_psg_sn76489", "genesis_fm_ym2612",
-        "gb_apu", "sega32x_pwm", "ps1_spu", "ps1_gpu",
+        "gb_apu", "sega32x_pwm", "ps1_spu", "ps1_gpu", "pvr2_display",
         "nes_apu", "snes_spc700", "snes_sdsp", "memory_bank", "memory_rom",
         "helper_decoder", "helper_bridge", "helper_latch", "helper_mailbox",
         "helper_reset_ctrl", "helper_bank_selector", "helper_arbiter",
         "helper_compositor", "helper_mixer",
     }
     rows = []
+    generic = lock["board_id"] == "idea0002-full-v11"
     for inst in lock["instances"]:
         if inst.get("disabled"):
             continue
         job, consumer = default_job_for(inst)
         impl = inst.get("backend_kind", "unimplemented") in implemented_kinds
         status = "implemented" if impl else "unimplemented"
-        if impl and lock["board_id"] in (
+        if generic:
+            status = "registered" if impl else "unimplemented"
+            job, consumer = "", ""
+        elif impl and lock["board_id"] in (
             "idea0002-full-v6", "idea0002-full-v7", "idea0002-full-v8", "idea0002-full-v9", "idea0002-full-v10"
         ):
             status = "registered"  # Code availability alone cannot establish participation.
@@ -166,7 +170,7 @@ def generate(lock_path: Path, out_prefix: Path):
             "backend_kind": inst.get("backend_kind", "unimplemented"),
             "evidence_status": status,
             "proposed_job": job,
-            "scenario": "the_sluice",
+            "scenario": "" if generic else "the_sluice",
             "phase": "",
             "start_tick": 0,
             "end_tick": 0,
@@ -188,7 +192,8 @@ def generate(lock_path: Path, out_prefix: Path):
             "fidelity_limits": inst.get("fidelity_notes", ""),
             "test_id": "",
             "blocker": "" if impl else f"Missing BootHush backend for {inst['model']} ({inst['instance_id']})",
-            "next_action": "Attach Sluice causal proof" if impl else f"Implement standalone BootHush backend for {inst['model']}",
+            "next_action": ("Attach guest causal proof" if generic else "Attach Sluice causal proof")
+                           if impl else f"Implement standalone BootHush backend for {inst['model']}",
         })
     ledger = {
         "schema_version": "boothush.participation_ledger.v1",

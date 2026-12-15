@@ -1,4 +1,5 @@
 #include "board_activity.h"
+#include "board_addons.h"
 #include "board_flat_memory.h"
 #include "board_memory.h"
 #include "board_ps1_gpu.h"
@@ -12,6 +13,21 @@ using namespace boothush::board;
 #define CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #condition); return 1; } } while (0)
 
 int main() {
+    // ALT1 accesses exactly one byte when enabled. The legacy word mode
+    // retains both lanes. The prefix expires after the transfer.
+    for (bool narrow : {false, true}) {
+        CpuSuperFx g;
+        uint8_t mem[] = {0x3d, 0x41, 0x3d, 0x32, 0x41, 0, 0xba, 0xdc, 0, 0xa5};
+        g.read8 = [&](uint32_t a) { return mem[a]; };
+        g.write8 = [&](uint32_t a, uint8_t b) { mem[a] = b; };
+        g.reset(0);
+        g.byte_transfers = narrow;
+        g.r[1] = 6;
+        g.r[2] = 8;
+        CHECK(g.step() && g.step() && g.r[0] == (narrow ? 0xba : 0xdcba));
+        CHECK(g.step() && g.step() && mem[8] == 0xba && mem[9] == (narrow ? 0xa5 : 0xdc));
+        CHECK(g.step() && g.r[0] == 0xdcba);
+    }
     // Byte-only mirrors share one backing store. Protect both read-only
     // windows and ROM banks, and leave ambiguous decoding to the full bus.
     struct Window {
@@ -48,6 +64,25 @@ int main() {
     windows.push_back({"other", 32768, 1, 0});
     memory.init(windows, banks, &writes);
     CHECK(!memory.read(32768, 1, value));
+
+    // MIPS and SH-2 fetches must agree on physical bytes, including
+    // unaligned bus reads. Endianness belongs to the master, not the bank.
+    windows = {{"ram", 0x06000000, 2048, 0, false, true, 7}};
+    memory.init(windows, banks, &writes);
+    ram.data[1] = 0x81;
+    ram.data[2] = 0xfe;
+    ram.data[3] = 0x4c;
+    ram.data[4] = 0x20;
+    const auto before_bytes = ram.activity.read_bytes;
+    CHECK(memory.read(0x06000001, 4, value, true) && value == 0x81fe4c20u);
+    CHECK(memory.read(0x06000001, 4, value) && value == 0x204cfe81u);
+    CHECK(memory.read(0x06000001, 2, value, true) && value == 0x81feu);
+    CHECK(memory.read(0x06000001, 1, value, true) && value == 0x81u);
+    CHECK(!memory.read(0x060007fd, 4, value, true));
+    windows[0].wait_states = 1;
+    memory.init(windows, banks, &writes);
+    CHECK(!memory.read(0x06000001, 2, value, true));
+    CHECK(ram.activity.read_bytes - before_bytes == 11);
 
     MemoryBank bank;
     auto &a = bank.activity;

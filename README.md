@@ -257,6 +257,10 @@ for the bounded format and its timing/coalescing limits.
 The [human launch guide](docs/human-launch-20261117.md) includes a local wrapper
 that disables PowerShell telemetry and update checks before process startup.
 
+[Board v11](docs/idea0002-v11.md) connects a custom Dreamcast PVR2 display
+and PS1 texture and geometry layer at 640x480. Use the generated lock and
+matching guest images. Earlier profiles retain their display sizes.
+
 The [board ARM execution notes](docs/idea0002-operator-guide.md#arm-data-layouts)
 cover signed packed inputs and wide intermediate products on the custom board.
 

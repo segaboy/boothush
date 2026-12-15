@@ -23,6 +23,7 @@ public:
     uint32_t instruction_pc = 0;
     uint32_t cpsr = 0x13; // N=bit31, Z=bit30, C=bit29, V=bit28
     bool big_endian = false;
+    unsigned standby_cycles = 64; // board-programmed sleep interval
     uint64_t instructions = 0;
     uint64_t cycles = 0;
     bool faulted = false;
@@ -334,7 +335,7 @@ public:
         if (faulted) return 0;
         if (!pc_written) r[15] = next_pc;
         ++instructions;
-        unsigned elapsed = is_wait ? 64u : 2u + block_words;
+        unsigned elapsed = is_wait ? standby_cycles : 2u + block_words;
         cycles += elapsed;
         return elapsed;
     }

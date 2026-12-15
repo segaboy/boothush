@@ -25,6 +25,7 @@ public:
     bool big_endian = false;
     bool in_delay_slot = false;
     uint32_t delay_target = 0;
+    unsigned standby_cycles = 64; // board-programmed sleep interval
     uint64_t instructions = 0;
     uint64_t cycles = 0;
     bool faulted = false;
@@ -208,7 +209,7 @@ public:
         }
 
         ++instructions;
-        unsigned elapsed = is_wait ? 64u : 2u;
+        unsigned elapsed = is_wait ? standby_cycles : 2u;
         cycles += elapsed;
         return elapsed;
     }

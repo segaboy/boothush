@@ -19,6 +19,7 @@
 #include "board_mips.h"
 #include "board_model.h"
 #include "board_ps1_gpu.h"
+#include "board_pvr2.h"
 #include "board_retro_cpus.h"
 #include "board_scheduler.h"
 #include "board_sh4.h"
@@ -57,6 +58,7 @@ namespace boothush::board {
 namespace {
 
 constexpr size_t kMaxTraceEvents = 65536;
+constexpr size_t kLongTraceEvents = 524288; // v11 has two video layers and additional independent buses
 constexpr uint32_t kAudioSampleRate = 44100;
 
 // Accept complete decimal and hexadecimal fields only. Never wrap a signed
@@ -328,12 +330,24 @@ struct ExtraCpu {
     // this path. All writes still use the ordinary traced transaction.
     SimpleMailbox *poll_port = nullptr;
     uint32_t poll_address = 0, poll_wait = 0;
+    uint32_t poll_wait_cycles = 0;
+    uint64_t repeated_polls = 0;
+    uint32_t previous_poll = 256; // no sample yet
     bool read_byte(uint32_t addr, uint32_t &value) {
         if (ram.read(addr, 1, value)) return true;
         if (!poll_port || addr != poll_address) return false;
         clock.cycles += poll_wait;
         ++poll_port->dev_reads;
         value = poll_port->host_to_dev;
+        // A sampled latch can ask its reader to wait before the next
+        // instruction. A new byte never incurs a repeat-read wait.
+        if (poll_wait_cycles) {
+            if (value == previous_poll) {
+                clock.cycles += poll_wait_cycles;
+                ++repeated_polls;
+            }
+            previous_poll = value;
+        }
         return true;
     }
     std::unique_ptr<CpuZ80> z80;
@@ -530,6 +544,19 @@ public:
     GenesisVdp vdp;
     bool vdp_present = false;
     bool ps1_gpu_present = false;
+    bool pvr_present = false;
+    Pvr2Display pvr;
+    unsigned screen_width() const { return pvr_present ? 640 : 320; }
+    unsigned screen_height() const { return pvr_present ? 480 : 240; }
+    JsonValue pvr_report() const {
+        JsonValue device;
+        device["frames"] = pvr.frames;
+        device["pixels_read"] = pvr.pixels_read;
+        device["visible_pixels"] = pvr.visible_pixels;
+        device["register_writes"] = pvr.register_writes;
+        device["fb_r_sof1"] = uint64_t(pvr.start);
+        return device;
+    }
     Ps1Gpu ps1_gpu;
     uint64_t gp0_arm60 = 0, gp0_st018 = 0, gp0_at_present = 0;
     HandshakeLatch latch_2600_to_m68k;
@@ -652,6 +679,9 @@ public:
             f.gpu = {ps1_gpu_present, ps1_gpu.pending(), ps1_gpu.gp0_submitted,
                      ps1_gpu.gp0_completed, ps1_gpu.gp0_aborted, ps1_gpu.triangles,
                      ps1_gpu.rectangles, ps1_gpu.pixels_written, ps1_gpu.texture_words * 2};
+            f.gpu.dreamcast = pvr_present;
+            f.gpu.pvr_pixels = pvr.pixels_read;
+            f.gpu.pvr_commands = pvr.register_writes;
         }
         auto cpu = [&](const std::string &id, const RationalClock &clock) {
             const auto writes = id == spc700_id ? spc700.store_count : store_counts[id];
@@ -706,6 +736,7 @@ public:
                 row["registered"] = chip.implemented;
                 row["clock_hz"] = chip.hz;
             }
+            if (pvr_present) doc["gpus"]["dreamcast.pvr2_clx2"] = pvr_report();
             if (f.gpu.present) {
                 auto &g = doc["gpus"]["ps1.gpu"];
                 g["gp0_submitted"] = f.gpu.submitted;
@@ -790,7 +821,7 @@ public:
     bool coalesce_polls = false;
     uint64_t trace_coalesced = 0;
     // One previous retained row per poll stream. Indices survive vector growth.
-    std::array<size_t, 2> last_poll{kMaxTraceEvents, kMaxTraceEvents};
+    std::array<size_t, 2> last_poll{kLongTraceEvents, kLongTraceEvents};
     BusFault fault;
 
     // Helper counters
@@ -1022,6 +1053,8 @@ public:
                 vdp_present = true;
             } else if (bk == "ps1_gpu" && id == "ps1.gpu") {
                 ps1_gpu_present = true;
+            } else if (bk == "pvr2_display" && id == "dreamcast.pvr2_clx2") {
+                pvr_present = true;
             } else if (bk == "helper_bank_selector") {
                 bank_selectors[id] = 0;
             }
@@ -1089,6 +1122,12 @@ public:
             }
             ps1_gpu.reset(bank->second.data.data(), bank->second.live_written_bitmap.data(),
                           track_activity ? &bank->second.activity : nullptr);
+            ps1_gpu.wide_allowed = pvr_present;
+        }
+        if (pvr_present && (!ps1_gpu_present || !banks.count("dreamcast.vram_8m") ||
+                            banks.at("dreamcast.vram_8m").usable_bytes != 8388608)) {
+            err = "PVR2 keyed display requires 8 MiB of Dreamcast VRAM and the PS1 GPU";
+            return false;
         }
         if (track_activity && banks.count("snes.aram_64k")) spc700.dsp.activity = &banks.at("snes.aram_64k").activity;
         riot.reset();
@@ -1121,7 +1160,7 @@ public:
             // A changed observation always ends a run, even after overflow.
             if (previous) *previous = trace.size();
         }
-        if (trace.size() >= kMaxTraceEvents) {
+        if (trace.size() >= (pvr_present ? kLongTraceEvents : kMaxTraceEvents)) {
             ++trace_dropped;
             return;
         }
@@ -1254,6 +1293,13 @@ public:
             return value;
         }
 
+        if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
+            uint32_t value = 0;
+            if (width != 4 || !pvr.read(uint32_t(addr - w->base), value))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "invalid PVR2 display register", pc, addr, width, now_ns);
+            return value;
+        }
         if (w->target_id == "ps1.gpu" && ps1_gpu_present) {
             if (width != 4 || addr - w->base != 4) {
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
@@ -1510,6 +1556,13 @@ public:
             return;
         }
 
+        if (pvr_present && w->target_id == "dreamcast.pvr2_clx2") {
+            if (width != 4 || !pvr.write(uint32_t(addr - w->base), val))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "invalid PVR2 display configuration", pc, addr, width, now_ns);
+            else record_trace(now_ns, master, w->target_id, "pvr2_write", pc, addr, val, width, waits_out);
+            return;
+        }
         if (w->target_id == "ps1.gpu" && ps1_gpu_present) {
             const auto port = static_cast<unsigned>(addr - w->base);
             if (width != 4 || (port != 0 && port != 4)) {
@@ -1541,7 +1594,15 @@ public:
             if (ps1_gpu_present) {
                 // Summarize the command stream per publication. Individual
                 // texture words would exhaust the bounded trace in seconds.
-                play_rgb = ps1_gpu.render_rgb24();
+                if (pvr_present) {
+                    if (!pvr.present(bank->second.data, track_activity ? &bank->second.activity : nullptr,
+                                     ps1_gpu, play_rgb)) {
+                        trigger_fault("invalid_display_route", master, "dreamcast.pvr2_clx2", w->via_id, "read",
+                                      "PVR2 scanout off or beyond VRAM", pc, addr, width, now_ns);
+                        return;
+                    }
+                    bank->second.read_count += 640*480;
+                } else play_rgb = ps1_gpu.render_rgb24();
                 record_trace(now_ns, master, "ps1.gpu", "gp0_words_since_present", pc, addr,
                              static_cast<uint32_t>(ps1_gpu.gp0_words - gp0_at_present), width, waits_out);
                 gp0_at_present = ps1_gpu.gp0_words;
@@ -1564,7 +1625,7 @@ public:
             for (auto &probe : probes) probe.second.sample();
             for (auto &job : jobs) job.second.sample(now_ns);
             if (activity_view) activity_view->activity(activity_frame(now_ns));
-            if (play_window) play_window->present(play_rgb, 320, 240);
+            if (play_window) play_window->present(play_rgb, screen_width(), screen_height());
             return;
         }
 
@@ -1987,9 +2048,38 @@ public:
         std::set<std::string> direct_audio;
         for (const auto &img : man.at("images").as_array()) {
             const std::string target = img.at("target_id").as_string();
-            if (img.has("data_only") && (!img.at("data_only").is_bool() || target != "snes.aram_64k" ||
+            if (img.has("poll_wait_cycles")) {
+                const auto &value = img.at("poll_wait_cycles");
+                const auto n = value.as_u64();
+                const auto it = extra_cpus.find(img.at("cpu_id").as_string());
+                auto *cpu = it == extra_cpus.end() ? nullptr : it->second.get();
+                if (lock_doc.at("guest_abi").at("version").as_int() != 11 ||
+                    !value.is_int() || n < 1 || n > 4096 || !cpu || cpu->active ||
+                    !(cpu->c6502 || cpu->z80 || cpu->lr35902 || cpu->v30mz || cpu->c8048 ||
+                      cpu->tlcs900h || cpu->superfx)) {
+                    err = "poll_wait_cycles requires a v11 byte-mailbox CPU and 1 to 4096 cycles";
+                    return false;
+                }
+                cpu->poll_wait_cycles = static_cast<uint32_t>(n);
+            }
+            unsigned sleep_cycles = 64;
+            if (img.has("standby_cycles")) {
+                uint64_t n = img.at("standby_cycles").as_u64();
+                auto it = extra_cpus.find(img.at("cpu_id").as_string());
+                bool main_sh = target == "dreamcast.main_ram_16m" && img.has("sh4_entry");
+                if (!pvr_present || n < 64 || n > 4096 || (n & (n-1)) ||
+                    (!main_sh && (it == extra_cpus.end() ||
+                      !(it->second->arm || it->second->mips || it->second->sh)))) {
+                    err = "standby_cycles requires v11 ARM, SH or MIPS and a power of two from 64 to 4096";
+                    return false;
+                }
+                sleep_cycles = unsigned(n);
+            }
+            if (img.has("data_only") && (!img.at("data_only").is_bool() ||
+                                         (target != "snes.aram_64k" && !(pvr_present &&
+                                          (target == "dreamcast.vram_8m" || target == "ps1.vram_1m"))) ||
                                          img.has("cpu_id") || img.has("entry_pc"))) {
-                err = "data_only requires SNES ARAM without a processor entry";
+                err = "data_only requires SNES ARAM or v11 video memory without a processor entry";
                 return false;
             }
             if (img.has("extra_audio_ids") && target == "genesis.boot_rom_128k" && !m68k_id.empty()) {
@@ -2061,6 +2151,8 @@ public:
             segment["offset"] = static_cast<int64_t>(offset);
             segment["length"] = static_cast<int64_t>(length);
             segment["sha256"] = digest;
+            if (img.has("standby_cycles")) segment["standby_cycles"] = int64_t(sleep_cycles);
+            if (img.has("poll_wait_cycles")) segment["poll_wait_cycles"] = img.at("poll_wait_cycles");
             if (img.at("data_only").as_bool()) segment["data_only"] = true;
             if (img.has("extra_audio_ids")) segment["extra_audio_ids"] = img.at("extra_audio_ids");
             loaded_segments.push_back(std::move(segment));
@@ -2227,6 +2319,7 @@ public:
                     if (fault.active) { sh4.faulted = true; sh4.fault_reason = fault.code.c_str(); }
                 };
                 sh4.reset(sh4_entry_pc, sh4_init_sp, !auto_start);
+                sh4.standby_cycles = sleep_cycles;
                 sh4_active = true;
             } else if (target == "genesis.z80_sram_8k" && img.has("entry_pc") && !z80_id.empty()) {
                 uint16_t entry = static_cast<uint16_t>(img.at("entry_pc").as_u64(0x0000));
@@ -2257,7 +2350,11 @@ public:
                     return false;
                 }
                 ExtraCpu *ec = it->second.get();
-                if (ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian)) {
+                // v11 also binds plain MIPS and SH-2 memory to the underlying
+                // banks. Preserve all clock boundaries, waits and bus faults.
+                if (ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian) ||
+                    ((ec->mips || ec->sh || ec->v30mz || ec->superfx || ec->tlcs900h || ec->c8048 || ec->cp1610)
+                     && lock_doc.at("guest_abi").at("version").as_int() == 11)) {
                     const auto &windows = master_windows[cid];
                     ec->ram.init(windows, banks, write_counter(ec->instance_id));
                     for (const auto &w : windows) {
@@ -2267,6 +2364,10 @@ public:
                         ec->poll_wait = w.wait_states;
                         ec->poll_port = &port->second;
                         break;
+                    }
+                    if (ec->poll_wait_cycles && !ec->poll_port) {
+                        err = "poll_wait_cycles needs a plain readable byte latch";
+                        return false;
                     }
                 }
                 uint32_t entry = static_cast<uint32_t>(img.at("entry_pc").as_u64(0));
@@ -2287,14 +2388,17 @@ public:
                 if (ec->mips) {
                     bool be = ec->big_endian;
                     ec->mips->read8 = [this, ec, be](uint32_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->mips->faulted = true; ec->mips->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->mips->read16 = [this, ec, be](uint32_t a) -> uint16_t {
+                        uint32_t fast; if (ec->ram.read(a, 2, fast, be)) return static_cast<uint16_t>(fast);
                         uint32_t w = 0; uint16_t v = static_cast<uint16_t>(bus_read(ec->instance_id, a, 2, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->mips->faulted = true; ec->mips->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->mips->read32 = [this, ec, be](uint32_t a) -> uint32_t {
+                        uint32_t fast; if (ec->ram.read(a, 4, fast, be)) return fast;
                         uint32_t w = 0; uint32_t v = bus_read(ec->instance_id, a, 4, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->mips->faulted = true; ec->mips->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2311,18 +2415,22 @@ public:
                         ec->clock.cycles += w; if (fault.active) { ec->mips->faulted = true; ec->mips->fault_reason = fault.code.c_str(); }
                     };
                     ec->mips->reset(entry, sp, be);
+                    ec->mips->standby_cycles = sleep_cycles;
                     ec->active = true;
                 } else if (ec->sh) {
                     bool be = ec->big_endian;
                     ec->sh->read8 = [this, ec, be](uint32_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->sh->faulted = true; ec->sh->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->sh->read16 = [this, ec, be](uint32_t a) -> uint16_t {
+                        uint32_t fast; if (ec->ram.read(a, 2, fast, be)) return static_cast<uint16_t>(fast);
                         uint32_t w = 0; uint16_t v = static_cast<uint16_t>(bus_read(ec->instance_id, a, 2, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->sh->faulted = true; ec->sh->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->sh->read32 = [this, ec, be](uint32_t a) -> uint32_t {
+                        uint32_t fast; if (ec->ram.read(a, 4, fast, be)) return fast;
                         uint32_t w = 0; uint32_t v = bus_read(ec->instance_id, a, 4, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->sh->faulted = true; ec->sh->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2339,6 +2447,7 @@ public:
                         ec->clock.cycles += w; if (fault.active) { ec->sh->faulted = true; ec->sh->fault_reason = fault.code.c_str(); }
                     };
                     ec->sh->reset(entry, sp, /*hold_in_reset=*/false, /*sh2=*/true);
+                    ec->sh->standby_cycles = sleep_cycles;
                     ec->active = true;
                 } else if (ec->z80) {
                     ec->z80->mem_read = [this, ec](uint16_t a) -> uint8_t {
@@ -2420,9 +2529,11 @@ public:
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
                     };
                     ec->arm->reset(entry, sp, be);
+                    ec->arm->standby_cycles = sleep_cycles;
                     ec->active = true;
                 } else if (ec->v30mz) {
                     ec->v30mz->mem_read = [this, ec](uint32_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->v30mz->faulted = true; ec->v30mz->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2434,6 +2545,7 @@ public:
                     ec->active = true;
                 } else if (ec->c8048) {
                     ec->c8048->mem_read = [this, ec](uint16_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->c8048->faulted = true; ec->c8048->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2445,6 +2557,7 @@ public:
                     ec->active = true;
                 } else if (ec->cp1610) {
                     ec->cp1610->read16 = [this, ec](uint16_t a) -> uint16_t {
+                        uint32_t fast; if (ec->ram.read(a * 2u, 2, fast, true)) return static_cast<uint16_t>(fast);
                         uint32_t w = 0; uint16_t v = static_cast<uint16_t>(bus_read(ec->instance_id, a * 2u, 2, true, w));
                         ec->clock.cycles += w; if (fault.active) { ec->cp1610->faulted = true; ec->cp1610->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2456,6 +2569,7 @@ public:
                     ec->active = true;
                 } else if (ec->tlcs900h) {
                     ec->tlcs900h->read8 = [this, ec](uint32_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->tlcs900h->faulted = true; ec->tlcs900h->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2467,6 +2581,7 @@ public:
                     ec->active = true;
                 } else if (ec->superfx) {
                     ec->superfx->read8 = [this, ec](uint32_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->superfx->faulted = true; ec->superfx->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2475,6 +2590,7 @@ public:
                         ec->clock.cycles += w; if (fault.active) { ec->superfx->faulted = true; ec->superfx->fault_reason = fault.code.c_str(); }
                     };
                     ec->superfx->reset(static_cast<uint16_t>(entry));
+                    ec->superfx->byte_transfers = lock_doc.at("guest_abi").at("version").as_int() == 11;
                     ec->active = true;
                 }
             }
@@ -2617,7 +2733,7 @@ public:
 
     std::vector<uint8_t> render_composited_rgb() {
         if (!play_rgb.empty()) return play_rgb;
-        if (ps1_gpu_present) return std::vector<uint8_t>(320 * 240 * 3, 0);
+        if (ps1_gpu_present) return std::vector<uint8_t>(screen_width() * screen_height() * 3, 0);
         auto vdp_rgb = vdp.render_rgb24();
         bool has_sh4_vram = sh4_active && banks.count("dreamcast.vram_8m") &&
                             banks["dreamcast.vram_8m"].write_count > 0;
@@ -2647,7 +2763,8 @@ public:
             std::snprintf(name, sizeof(name), "frame_%04u.ppm", captured_video_frames++);
             auto comp_rgb = render_composited_rgb();
             std::string dummy_sha;
-            write_ppm_file(video_frames_dir / name, BoardCompositor::kWidth, BoardCompositor::kHeight, comp_rgb, dummy_sha);
+            write_ppm_file(video_frames_dir / name, pvr_present ? 640 : BoardCompositor::kWidth,
+                           pvr_present ? 480 : BoardCompositor::kHeight, comp_rgb, dummy_sha);
             JsonValue sample;
             sample["file"] = name;
             sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
@@ -3445,6 +3562,11 @@ static int run_custom_board(int argc, const char *const *argv) {
         m["cycles"] = static_cast<int64_t>(ec->clock.cycles);
         m["guest_time_ns"] = static_cast<int64_t>(ec->clock.to_ns());
         m["pc"] = static_cast<int64_t>(ec->live_pc());
+        if (ec->poll_wait_cycles) {
+            m["poll_wait_cycles"] = int64_t(ec->poll_wait_cycles);
+            m["repeated_polls"] = int64_t(ec->repeated_polls);
+            m["poll_delay_cycles"] = int64_t(ec->repeated_polls * ec->poll_wait_cycles);
+        }
         masters[ec->instance_id] = std::move(m);
     }
     manifest["masters"] = std::move(masters);
@@ -3539,9 +3661,10 @@ static int run_custom_board(int argc, const char *const *argv) {
         bank.read_count += gpu.vram_reads;
         bank.write_count += gpu.pixels_written;
         bank.max_offset_written = std::max<uint64_t>(bank.max_offset_written, gpu.high_water_written_offset);
-        manifest["video"]["source"] = "ps1.gpu";
-        manifest["video"]["native_width"] = 320;
-        manifest["video"]["native_height"] = 240;
+        if (machine.pvr_present) manifest["devices"]["dreamcast.pvr2_clx2"] = machine.pvr_report();
+        manifest["video"]["source"] = machine.pvr_present ? "dreamcast.pvr2_clx2" : "ps1.gpu";
+        manifest["video"]["native_width"] = int(machine.screen_width());
+        manifest["video"]["native_height"] = int(machine.screen_height());
     }
 
     // Sync SPC700 ARAM read/write counts into the physical snes.aram_64k bank record
@@ -3655,9 +3778,9 @@ static int run_custom_board(int argc, const char *const *argv) {
                             machine.banks["dreamcast.vram_8m"].write_count > 0;
         if (!machine.play_rgb.empty()) {
             std::string sha;
-            write_ppm_file(ed / "frame.ppm", 320, 240, machine.play_rgb, sha);
-            manifest["video"]["width"] = static_cast<int64_t>(320);
-            manifest["video"]["height"] = static_cast<int64_t>(240);
+            write_ppm_file(ed / "frame.ppm", machine.screen_width(), machine.screen_height(), machine.play_rgb, sha);
+            manifest["video"]["width"] = int64_t(machine.screen_width());
+            manifest["video"]["height"] = int64_t(machine.screen_height());
             manifest["video"]["frame_ppm_sha256"] = sha;
         } else if (has_sh4_vram || machine.vdp.data_writes > 0 || machine.tia.scanlines_rendered > 0) {
             auto vdp_rgb = machine.vdp.render_rgb24();

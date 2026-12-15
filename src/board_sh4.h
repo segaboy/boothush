@@ -30,6 +30,7 @@ public:
     bool in_delay_slot = false;
     bool sh2_mode = false;
     uint32_t delay_target = 0;
+    unsigned standby_cycles = 64; // board-programmed sleep interval
     uint64_t instructions = 0;
     uint64_t cycles = 0;
     bool faulted = false;
@@ -324,7 +325,7 @@ public:
         }
 
         ++instructions;
-        unsigned elapsed = is_sleep ? 64u : 2u; // Deterministic SH-4 step (SLEEP advances 64 standby cycles)
+        unsigned elapsed = is_sleep ? standby_cycles : 2u; // Deterministic SH-4 step (SLEEP advances 64 standby cycles)
         cycles += elapsed;
         return elapsed;
     }

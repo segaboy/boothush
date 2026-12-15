@@ -19,6 +19,7 @@ public:
     uint32_t instruction_pc = 0;
     uint8_t sreg = 0, dreg = 0;
     bool alt1 = false, alt2 = false;
+    bool byte_transfers = false; // v11 ALT1 LDB/STB, older board contracts keep word traffic
     bool zf = false, sf = false, cf = false;
     bool stopped = false;
     uint8_t color = 0;
@@ -73,12 +74,12 @@ public:
         } else if (op >= 0x30 && op <= 0x3B) { // STW (Rn)
             uint16_t a = r[op & 0x0Fu];
             write8(a, static_cast<uint8_t>(r[sreg] & 0xFF));
-            write8(a + 1u, static_cast<uint8_t>(r[sreg] >> 8));
+            if (!(byte_transfers && alt1)) write8(a + 1u, static_cast<uint8_t>(r[sreg] >> 8));
             cyc = 4;
         } else if (op >= 0x40 && op <= 0x4B) { // LDW (Rn)
             uint16_t a = r[op & 0x0Fu];
             uint8_t lo = read8(a);
-            uint8_t hi = read8(a + 1u);
+            uint8_t hi = byte_transfers && alt1 ? 0 : read8(a + 1u);
             r[dreg] = static_cast<uint16_t>(lo | (hi << 8));
             set_zs(r[dreg]);
             cyc = 4;

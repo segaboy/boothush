@@ -50,19 +50,23 @@ struct FlatMemory {
         }
     }
 
-    bool read(uint32_t addr, uint8_t width, uint32_t &val) const {
+    bool read(uint32_t addr, uint8_t width, uint32_t &val, bool big_endian = false) const {
         const auto *range = find(addr, width);
         if (!range) return false;
         auto &bank = *range->bank;
         const auto offset = (addr - range->base) & range->mask;
         const auto *src = bank.data.data() + offset;
         // Fixed-size copies also implement the bus's unaligned byte ordering.
-        if (width == 4) std::memcpy(&val, src, 4);
+        if (width == 4) {
+            std::memcpy(&val, src, 4);
+            if (big_endian)
+                val = val >> 24 | (val >> 8 & 0xff00u) | (val << 8 & 0xff0000u) | val << 24;
+        }
         else if (width == 1) val = *src;
         else {
             uint16_t half;
             std::memcpy(&half, src, 2);
-            val = half;
+            val = big_endian ? static_cast<uint16_t>((half >> 8) | (half << 8)) : half;
         }
         mark_bank_read(bank, offset, width);
         return true;
