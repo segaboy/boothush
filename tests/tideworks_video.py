@@ -30,7 +30,7 @@ def check_file(path, digest):
     return data
 
 
-def check_audio(folder, audio):
+def check_audio(folder, audio, duration_us=END_US):
     equal("audio devices", set(audio["stems"]), set(DEVICE_IDS))
     equal("instrument count", len(audio["stems"]), 36)
     for device, stem in audio["stems"].items():
@@ -44,7 +44,7 @@ def check_audio(folder, audio):
     check_file(folder / "mix.wav", mix["wav_sha256"])
     with wave.open(str(folder / "mix.wav")) as wav:
         equal("format", (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()), (44100, 1, 2))
-        if abs(wav.getnframes() * 1_000_000 - END_US * 44100) > 1_000_000:
+        if abs(wav.getnframes() * 1_000_000 - duration_us * 44100) > 1_000_000:
             raise AssertionError(("mix duration", wav.getnframes()))
 
 

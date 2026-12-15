@@ -26,10 +26,14 @@ def verify(folder, capture, jobs):
     board = images["board_id"]
     if board not in ("idea0002-full-v8", "idea0002-full-v9", "idea0002-full-v10"):
         raise ValueError("expected a v8 to v10 play package")
-    ticks = "120000000" if board == "idea0002-full-v8" else "240000000"
+    stop = manifest.get("requested_stop_us", 12_000_000)
+    ticks = manifest.get("ticks_limit", 240_000_000)
+    if (type(stop) is not int or not 0 < stop <= 30_000_000 or
+            type(ticks) is not int or not 0 < ticks <= 1_500_000_000):
+        raise ValueError("expected a bounded walkthrough of up to 30 seconds")
     command = [exe.resolve(), "--machine", "custom", "--board", board + ".lock.json",
                "--images", "tideworks.images.json", "--input", "walkthrough.json",
-               "--ticks", ticks, "--until-us", "12000000", "--timeout-ms", "120000",
+               "--ticks", str(ticks), "--until-us", str(stop), "--timeout-ms", "120000",
                "--check-stream"]
     for item in manifest["inspections"]:
         command.extend(["--inspect-bank", f'{item["bank_id"]}:{item["offset"]}:{item["length"]}'])

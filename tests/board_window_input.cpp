@@ -4,8 +4,11 @@
 #include <windows.h>
 #include "custom_board.h"
 #include <stdexcept>
+#include <string_view>
 
 namespace boothush::board {
+static bool campaign = false;
+
 void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
 {
     if (!hwnd || IsWindowVisible(hwnd))
@@ -25,6 +28,30 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
             return;
         }
         if (frame > 2) --frame;
+    }
+    // Only the test CLI can opt into this extension. Keep Space held
+    // across the first exit, release, then tap it to leave the score card.
+    // Loading does not publish frames, so the next event targets spawn.
+    if (campaign && frame >= 112) {
+        switch (frame) {
+        case 112: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_SPACE); break;
+        case 114: post(WM_KEYUP, VK_SPACE); break;
+        case 115: post(WM_KEYDOWN, VK_SPACE); post(WM_KEYUP, VK_SPACE); break;
+        case 116: post(WM_KEYDOWN, 'W'); break;
+        case 132: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_SPACE); post(WM_KEYUP, VK_SPACE); break;
+        case 133: post(WM_KEYDOWN, 'F'); break;
+        case 150: post(WM_KEYUP, 'F'); post(WM_KEYDOWN, 'W'); break;
+        case 171: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_RIGHT); break;
+        case 187: post(WM_KEYUP, VK_RIGHT); post(WM_KEYDOWN, 'W'); break;
+        case 209: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, 'A'); break;
+        case 230: post(WM_KEYUP, 'A'); post(WM_KEYDOWN, 'D'); break;
+        case 240: post(WM_KEYUP, 'D'); post(WM_KEYDOWN, 'W'); break;
+        case 253: post(WM_KEYDOWN, 'J'); break;
+        case 254: post(WM_KEYUP, 'J'); break;
+        case 271: post(WM_KEYUP, 'W'); post(WM_KEYDOWN, VK_SPACE); post(WM_KEYUP, VK_SPACE); break;
+        case 273: post(WM_KEYDOWN, VK_ESCAPE); break;
+        }
+        return;
     }
     switch (frame) {
     case 0:
@@ -88,5 +115,10 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && std::string_view(argv[1]) == "--test-campaign") {
+        boothush::board::campaign = true;
+        argv[1] = argv[0];
+        return boothush_custom_board_cli(argc - 1, argv + 1);
+    }
     return boothush_custom_board_cli(argc, argv);
 }

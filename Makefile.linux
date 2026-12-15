@@ -90,6 +90,7 @@ endif
 	BOOTHUSH_EXE="$(abspath $(OUT))/boothush" BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout $(PYTHON_TEST_TIMEOUT) $(PYTHON) -B -m unittest discover -v -s tests
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 90 $(PYTHON) -B tests/tideworks_gpu.py "$(abspath $(OUT))/boothush"
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 210 $(PYTHON) -B tests/tideworks_video.py "$(abspath $(OUT))/boothush" || test $$? -eq 77
+	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 420 $(PYTHON) -B tests/tideworks_relay.py "$(abspath $(OUT))/boothush" || test $$? -eq 77
 
 .PHONY: all clean
 all: $(OUT)/boothush

@@ -1,12 +1,15 @@
-# Tideworks | The Sluice
+# Tideworks | The Sluice and Relay
 
-Launch **`out\Tideworks-GPU\Play-Tideworks.cmd`** on Windows. Keep the folder
-together and click the game to focus. This one-level ClasSICK Quake port
-runs on the v10 board with live movement, jumps and a chip arrangement
-of [In the Hall of the Mountain King](idea0002-music.md). The launcher
-has no scripted input. For a shortcut elsewhere, point it to that script
-inside the folder. The v9 software renderer stays in `out\Tideworks-3D`
-and the v8 build stays in `out\Tideworks`.
+Open **`out\Tideworks-Campaign\Play-Tideworks.cmd`** on Windows to start
+The Sluice. **`Play-Relay.cmd`** in the same folder goes straight to level
+two. Keep the package together. To launch from another folder, make a
+shortcut pointing at the packaged script. Click the game to focus.
+Both launchers use real-time input with no replay. The single-stage builds
+remain in `out\Tideworks-GPU`, `out\Tideworks-3D` and `out\Tideworks`.
+
+The two original levels run on the same v10 board. The soundtrack moves
+from Grieg's *In the Hall of the Mountain King* to Beethoven's *Ode to Joy*.
+See [the score notes](idea0002-music.md) for instrumentation and provenance.
 
 | Action | Keyboard or mouse | Replay mask |
 | --- | --- | --- |
@@ -28,6 +31,97 @@ two steps. Press J while moving forward at the tall striped barrier.
 Use Space at the green EXIT panel. On the north-up chart, cyan marks you,
 white marks your heading and gold marks the key, gate or exit. R works during a round,
 after defeat and after completion.
+
+## Restore power in Relay
+
+Release Space after clearing The Sluice and tap it again. R restarts
+the current stage. Each stage starts at 100 life with a fresh key and gate.
+
+1. Collect the key. Open the gate and keep the sentry in your sights.
+   Hold F for four hits. The sentry stays put. It takes 20 life after three
+   seconds of continuous sight. Duck behind a column to reset its charge.
+2. Follow the gold squares on the chart. Walk onto both marked floor pads
+   in either order. Each circuit stays lit until you restart the stage.
+   The exit needs both circuits and a defeated sentry.
+3. Watch the moving white tick. The blue grid is safe for 2.4 seconds.
+   Amber warns for 0.8 seconds, then the red grid is live for 0.8 seconds.
+   Wait or jump across. Landing on a live tile costs 20 life. Damage
+   grants one second of protection. A red medkit can restore up to 40.
+4. Climb the steps and jump the striped ledge. Use Space at the exit.
+   Release it and tap again to start a new campaign. The ending distinguishes
+   clearing both levels from playing Relay alone.
+
+## Reproduce the campaign
+
+Use fresh output names, the guest-only build and the tools described below.
+The campaign requires the ensemble and the Genesis bridge. The packaged
+game contains no external game engine or original commercial game data.
+
+```powershell
+$bh = (Resolve-Path out/idea0002-audit-v6/boothush.exe).Path
+$pkg = 'out/Tideworks-Campaign'
+python -B scripts/generate_idea0002_v10.py --boothush $bh --check
+python -B ports/quake-idea0002/build_tideworks.py --campaign --out-dir $pkg --package $bh
+$run = @('--machine','custom','--board',"$pkg/idea0002-full-v10.lock.json",
+         '--images',"$pkg/tideworks.images.json",'--input',"$pkg/walkthrough.json",
+         '--ticks','340000000','--until-us','29900000','--timeout-ms','230000',
+         '--inspect-bank','3do.dram_2m:0x10000:156','--inspect-bank','3do.dram_2m:0x10100:4',
+         '--inspect-bank','3do.dram_2m:0x10140:76','--inspect-bank','genesis.work_ram_64k:0x600:28',
+         '--inspect-bank','sms.ram_8k:0x80:2','--inspect-bank','atari5200.ram_16k:0x80:2',
+         '--inspect-bank','gameboy.wram_8k:0x80:2','--inspect-bank','genesis.work_ram_64k:0x500:20')
+& "$pkg/boothush.exe" @run --evidence "$pkg-win" --video-fps 30 --long-audio
+& "$pkg/boothush.exe" @run --evidence "$pkg-repeat" --video-fps 30 --long-audio
+Get-FileHash "$pkg-win/run_manifest.json","$pkg-repeat/run_manifest.json"
+python -B scripts/check_idea0002_mix.py --images "$pkg/tideworks.images.json" --evidence "$pkg-win"
+python -B scripts/verify_tideworks_mix.py $pkg "$pkg-win" --jobs 3
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -R tideworks
+```
+
+Use `campaign.json` for the fast route through both exits. For Relay alone,
+use `relay.json` and add `--overlay 3do.dram_2m:0x1013c:01000000`.
+The loader reads the four-byte stage selector only at boot. The stage
+change holds the previous publication for three extra control intervals
+(200,001 microseconds). No jobs or polls run in that interval. The
+conductor starts the new music on the transition, before the new view.
+Use `video.samples[].publication` to count held views. The 15 Hz game
+clock and 30 Hz rendering schedule resume after loading.
+
+### Processor responsibilities and inspections
+
+The v10 lock already provides these routes. Only the guest image set
+changes. The 3DO ARM60 handles input, collision, line of sight, damage,
+game rules and HUD. It reloads the stage's BSP and textures before sending
+the next job to the ST018. The ST018 rebuilds its Dreamcast RAM index on
+stage changes and projects the world on the PS1 GPU. Four direct-color
+pages hold the pads, check mark and grate. GP0 62h blends the score card
+background and alert panels with the world.
+
+The Genesis 68000 conducts 30 sound sources directly and sends notes
+to the Genesis Z80, Neo Geo Z80, Neo Geo Pocket Color Z80, SNES SPC700,
+Saturn 68EC000 and Dreamcast AICA ARM7. It also forwards the following
+three independent requests in Relay once on reset and once per active tick.
+
+| Worker | Genesis RAM request / reply | Worker state |
+| --- | --- | --- |
+| Master System Z80A | `610 / 614` | Latched A and B bits |
+| Atari 5200 6502C | `611 / 615` | Grid phase 0–59, warning at 36, live at 48 |
+| Game Boy LR35902 | `612 / 616` | Consecutive tracking ticks, fires at 45 |
+
+Offsets are hexadecimal. In each worker's own RAM, bytes 80 and 81
+show the last request and state. The conductor remembers forwarded
+requests at 618–61A. Bit 6 marks a valid transfer. Bit 7 alternates.
+The low six bits carry the argument or result. A zero argument resets
+the worker. A shared 20 ms guest deadline bounds the wait for replies.
+The error word at 3DO offset 10100 reports 31, 32 or 33 for a missing
+reply in table order and 34 for an out-of-range reply.
+
+The campaign preserves the first 27 little-endian words of PlayState.
+At 3DO offset 10000, words 27–34 add stage (0 or 1), circuits, grid phase,
+charge, grounded on grid, grid damage count, shots fired and sentry hits.
+Words 35–38 add last transition load time in microseconds, completed rounds
+of worker exchanges, prior Sluice ticks and pad notification ticks left.
+Direct Relay starts with zero prior ticks. The 76-byte renderer mailbox
+below is unchanged. All these measurements use modeled time.
 
 ## Build and verify the v10 package
 

@@ -35,16 +35,19 @@ EMPTY = -1
 SOLID = -2
 
 
-def _entities():
-    text = ['{\n"classname" "worldspawn"\n"message" "Tideworks"\n}\n']
-    for name, x, y in (
+SITES = (
         ("info_player_start", 2, 5),
         ("tide_key", 4, 5),
         ("tide_skimmer", 10, 5),
         ("tide_exit", 13, 12),
         ("tide_door", 6, 5),
         ("tide_medkit", 8, 7),
-    ):
+)
+
+
+def _entities(sites=SITES, title="Tideworks"):
+    text = ['{\n"classname" "worldspawn"\n"message" "' + title + '"\n}\n']
+    for name, x, y in sites:
         origin = f"{x * TILE + TILE // 2} {y * TILE + TILE // 2} 0"
         text.append(f'{{\n"classname" "{name}"\n"origin" "{origin}"\n}}\n')
     return "".join(text).encode("ascii") + b"\0"
@@ -55,14 +58,14 @@ def _plane(axis, edge):
     return 15 * axis + edge - 1
 
 
-def _clipnodes():
+def _clipnodes(level=LEVEL):
     nodes = bytearray(255 * 8)
 
     def split(i, x, y, width, height, axis):
         if width == height == 1:
             # The dynamic door is traversable in the static hull. Its runtime
             # state can close this cell. The exit panel is always solid.
-            return EMPTY if LEVEL[y][x] in ".4" else SOLID
+            return EMPTY if level[y][x] in ".4" else SOLID
         if axis == 0:
             width //= 2
             edge = x + width
@@ -83,10 +86,10 @@ def _bounds(x0, y0, x1, y1):
     return x0 * TILE, y0 * TILE, 0, x1 * TILE, y1 * TILE, TILE
 
 
-def build_bsp() -> bytes:
+def build_bsp(level=LEVEL, sites=SITES, title="Tideworks") -> bytes:
     """Return the aligned little-endian BSP used by the Tideworks guest."""
     lumps = [b""] * 15
-    lumps[0] = _entities()
+    lumps[0] = _entities(sites, title)
     lumps[1] = b"".join(
         struct.pack("<4fi", 1 - axis, axis, 0, edge * TILE, axis)
         for axis in (0, 1) for edge in range(1, 16)
@@ -99,7 +102,7 @@ def build_bsp() -> bytes:
     # Negative render children encode -(leaf + 1), distinct from contents.
     lumps[5] = (struct.pack("<Ihh6hHH", _plane(0, 6), 1, -2, *entire, 0, 0)
                 + struct.pack("<Ihh6hHH", _plane(1, 9), -4, -3, *east, 0, 0))
-    lumps[9] = _clipnodes()
+    lumps[9] = _clipnodes(level)
     leaves = [(SOLID, -1, entire), (EMPTY, 0, _bounds(0, 0, 6, 16)),
               (EMPTY, 1, _bounds(6, 0, 16, 9)), (EMPTY, 2, _bounds(6, 9, 16, 16))]
     lumps[10] = b"".join(struct.pack("<ii6hHH4x", contents, vis, *bounds, 0, 0)

@@ -4,11 +4,12 @@
  * axis-aligned quad convention and external texture sheets are supported.
  */
 #include "surface.h"
+#include "play_sim.h"
 
 #define COUNT (*(volatile uint32_t *)SURFACE_COUNT_OFFSET)
 #define SURFACES ((Surface *)SURFACE_DATA_OFFSET)
 #define LEAVES ((uint32_t *)SURFACE_LEAF_OFFSET)
-#define GRID ((const char *)0x38000)
+#define GRID ((const char *)(0x38000+WORLD_OFFSET))
 #define MAX_VERTS 512
 #define MAX_TEXTURES 24
 #define CEILING 384

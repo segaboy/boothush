@@ -21,6 +21,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         period.fill(0); vol.fill(0); phase.fill(0.0);
@@ -56,7 +57,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cyc) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            if (stem_pcm.size() < 44100 * 15)
+            if (stem_pcm.size() < stem_limit)
                 stem_pcm.push_back(step_sample(chip_hz ? chip_hz : clock_hz, static_cast<double>(out_rate)));
         }
     }
@@ -77,6 +78,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         for (auto &c : ch) c = Ch{};
@@ -111,7 +113,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cyc) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
         }
     }
 };
@@ -125,6 +127,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() { for (auto &c : ch) c = Ch{}; reg_writes = 0; pcm_acc = 0; stem_pcm.clear(); }
 
@@ -154,7 +157,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cyc) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
         }
     }
 };
@@ -170,6 +173,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() { shift_reg = 0; ctrl = 0; phase = 0.0; bit_idx = 0; reg_writes = 0; pcm_acc = 0; stem_pcm.clear(); }
 
@@ -198,7 +202,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cyc) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
         }
     }
 };
@@ -220,6 +224,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         for (auto &v : voices) v = Voice{};
@@ -285,7 +290,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cyc) * out_rate;
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(step_sample(static_cast<double>(out_rate)));
         }
     }
 };

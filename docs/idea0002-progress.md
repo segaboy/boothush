@@ -1,5 +1,94 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-15 Tideworks campaign on v10
+
+The [play guide](idea0002-tideworks.md) covers The Sluice and Relay,
+including [the exact capture and mix commands](idea0002-tideworks.md#reproduce-the-campaign).
+The unchanged v10 board ran **12 processors and 15 memory banks** in the
+campaign, up from nine and twelve. The Master System Z80A remembers the
+two pads, the Atari 5200 6502C times the electric floor and the Game Boy
+LR35902 charges the sentry. These are existing board processors running
+new programs. The catalog remains at 222 of 254 registered backends.
+The three processors poll during The Sluice. They receive gameplay
+requests in Relay. Each returned 237 replies in the longer walkthrough.
+
+The second original BSP29 level has 164 surfaces. The game changes levels
+without rebooting, holds the last published image while it reloads and
+rebuilds the ST018's surface index. The [GPU](idea0002-ps1-gpu.md) now
+blends variable rectangles. The new score card, sentry and grid indicators
+use the average mode. The shared Genesis conductor changes the score from
+Grieg to Beethoven without replacing the six sound processor programs.
+
+| Windows guest-only qualification | Result |
+| --- | --- |
+| Two cold boots, 29.9 seconds each | 936 matching files per capture, including the trace, manifest and all WAVs |
+| Walkthrough | 40 of 40 input changes delivered, 443 polls, stage wins at ticks 167 and 236, 100 life |
+| Rendering | 887 publications, 896 timed samples, 577 distinct sample images, zero drops |
+| Guest timing | Load 38,645 µs in the 200,001 µs slot, worst publication 21,134 µs, zero late frames |
+| Device traffic | 564,318 ARM60 and 1,169,051 ST018 GP0 words, 34 uploads, 242,582 triangles, 157,397 rectangles |
+| Execution | 274,861,306 instructions, 8,744 trace records, zero faults or trace drops |
+| Extended audio | 1,318,590 samples, peak 20,544, 36 active stems, no padding, clipping or truncation |
+| Hidden Win32 CLI | Both exits, 273 polls, 547 publications, no replay events or sound device |
+
+The WAV sum matched the captured mix exactly. Muting each of the 36 sources
+in separate stream runs changed PCM with matching processor, input and
+inspection results. All 36 stems had signal in both the first 12.5 seconds
+and the interval from 12.6 to 29.9 seconds. The 15 post-gate melody attacks
+matched the strongest pitch classes of the mix. The S-DSP lead was one
+octave above the mix peaks. This check compared the 44.1 kHz WAV against
+MIDI pitches 42–85 over 6,550 samples starting 35 ms after each SPC command.
+A 7.9 second excerpt received an audio review through the model. No human
+listening, physical hardware measurement or interactive playtest was done.
+
+The synthetic CTest campaign uses a fixture WAD and records a separate
+10 Hz capture through both levels. It checks the intermission, score switch,
+images, traces, all 36 WAVs, deadline, mailbox contents and both exits.
+Removing one worker at a time stops with error 31, 32 or 33. Invalid charge
+46 stops with error 34. A masked Z80 latch prevents victory at the same exit
+position. Shortening the Atari period or disabling Game Boy tracking removes
+20 damage in the respective controls. The direct route wins on tick 156.
+A separate packaged run reached B before A and won at tick 178. Another
+returned from Relay to a fresh Sluice and opened its gate.
+
+The generic board fast path now covers eligible plain Game Boy and 6502
+RAM and the first byte of simple worker mailboxes. It retains wait states,
+read counts and traced writes. Integer nanosecond conversion uses 64 bits
+when the product fits and falls back to 128 bits. On the same pre-final
+campaign images, a 29.9 second stream check took 40.34 s before these
+changes and 21.82 s afterward, with identical result JSON. These single
+headless timings depend on host load. Live presentation speed is unmeasured.
+
+All 30 Windows CTest targets passed, including the long music loop. Python
+discovery ran 384 cases with 28 optional skips. The Linux Makefile includes
+the headless Relay test. Native Linux execution remains unverified here.
+The Windows tests use a hidden build of the BootHush CLI for injected
+messages. Only that test binary accepts the campaign input switch.
+
+```powershell
+cmake --build out/idea0002-audit-v6 -j 5
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 3 --output-log out/campaign-ctest.log
+& ./out/idea0002-audit-v6/boothush_board_window_test.exe --test-campaign --machine custom --board out/Tideworks-Campaign/idea0002-full-v10.lock.json --images out/Tideworks-Campaign/tideworks.images.json --play-window --ticks 200000000 --timeout-ms 75000 --until-us 20000000 --inspect-bank 3do.dram_2m:0x10000:156 --inspect-bank 3do.dram_2m:0x10100:4 --inspect-bank 3do.dram_2m:0x10140:76
+```
+
+| Local input or output | SHA-256 |
+| --- | --- |
+| v10 lock | `19e550bd61975f976b59750e822ac9e2ff08c5bf6cbe1c2a3c5fb5935698c129` |
+| Packaged Windows BootHush | `596d8964996d43dfd20c1780eac68d5241c8b9feb4b6346d53def6f07b04619c` |
+| ClasSICK WAD | `d0d8316cbb0de6d39bf51c2da13332a160f84b0f2928498aa095d512746a080e` |
+| Relay BSP29 | `c6f03eea1b7d895abbfdcb7001f720d9857bef784cf7e661ee0da974576f3393` |
+| ARM60 image | `cd8f3eb312d6c204816e428b751955bc93b304831334e13a9367aa3d41a8a8a3` |
+| ST018 worker | `f9865e764e2cd7134c4f88b295cfeaa946a10734aa76fec7514c41c8b51591b3` |
+| Guest image manifest | `32f1c9b1d4ac71bf786e4c0620ceedd2783a106ca119bd788ee8ec355cbd376d` |
+| Walkthrough input | `353199b67fdbabe7b8921111309007fe66ef7bd115c8f7aecb71c3add788ee1b` |
+| Both walkthrough manifests | `cf78bc49057ce3e75b5592f22f2ef79613bc87e22ef8a196a53f31c609777b18` |
+| Walkthrough PCM | `584cfc44a3b2950dce36aead3529c00e317842664b3beac6a6d06dfe56bc959e` |
+
+Remaining limits include axial levels, one opponent per level, partial
+QuakeC and collision support, approximate sound devices and synchronous
+GPU timing. Full engine bring-up, general maps, further processor work
+and the remaining 32 unimplemented backends are open. No full-board
+qualification or new catalog-wide game-proven count is claimed.
+
 ## 2026-12-15 v10 Tideworks GPU
 
 [Play and reproduce the run](idea0002-tideworks.md) with the

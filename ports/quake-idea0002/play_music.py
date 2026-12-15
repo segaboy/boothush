@@ -87,7 +87,7 @@ def _effects(a, abi):
         a.emit_bytes(bytes(4))  # zero duration releases the effect voice
 
 
-def _conductor(abi, ensemble, score=None):
+def _conductor(abi, ensemble, score=None, second_score=None):
     timer = abi["m68k_timer_us"]
     door = abi["m68k_work_ram_base"] + 0x600
     a = Asm68k()
@@ -95,6 +95,9 @@ def _conductor(abi, ensemble, score=None):
     a.label("start")
     a.moveq(0, 6)
     a.label("poll")
+    if second_score:
+        from relay_workers import emit_bridge
+        emit_bridge(a, abi)
     # The ARM60 publishes a single byte. Compare it with the last accepted
     # level so a held door state does not continually restart the score.
     a.moveq(0, 0)
@@ -112,6 +115,15 @@ def _conductor(abi, ensemble, score=None):
         a.moveq(0, 2)
         a.w(0x84FC, 1, text="DIVU.W #1,D2")
         a.dbra(5, "release_wait")
+    if second_score:
+        # One byte selects both the level and its gate entrance atomically.
+        a.cmpi_b(2, 0)
+        a.bcc("blt", "sluice")
+        a.movea_l_label("relay_music_start", 0)
+        a.bcc("beq", "restart")
+        a.movea_l_label("relay_music_gate", 0)
+        a.bcc("bra", "restart")
+        a.label("sluice")
     a.movea_l_label("music_start", 0)
     a.tst_b(0)
     a.bcc("beq", "restart")
@@ -147,11 +159,12 @@ def _conductor(abi, ensemble, score=None):
     # Direct mode uses v6 packet encoding with the current board addresses.
     timing = {} if score is None else dict(notes=score["notes"], pulses=score["pulses"],
                                            duration_us=score["duration_us"])
-    emit_player(a, abi if ensemble else dict(abi, version=6), shared=False, **timing)
+    emit_player(a, abi if ensemble else dict(abi, version=6), shared=False,
+                second_score=second_score, **timing)
     return a.link()
 
 
-def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False):
+def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False, campaign=False):
     """Add the 68000 conductor and either six mailbox players or one BRR payload."""
     abi = contract["guest_abi"]
     if abi["version"] not in (8, 9, 10):
@@ -169,9 +182,17 @@ def add_music(directory: Path, manifest: dict, contract: dict, ensemble=False):
         with (directory / "score.json").open("x", encoding="utf-8") as output:
             json.dump(score, output, indent=2)
             output.write("\n")
+    second = None
+    if campaign:
+        from relay_music import arrange as relay_theme
+        second = relay_theme()
+        notes = notes + second["notes"]
+        with (directory / "relay-score.json").open("x", encoding="utf-8") as output:
+            json.dump(second, output, indent=2)
+            output.write("\n")
     mailbox_parts = score_ports(abi) if ensemble else {}
     direct = [part for part in DEVICE_IDS if part not in mailbox_parts]
-    add_image("play_music.rom", _conductor(abi, ensemble, score),
+    add_image("play_music.rom", _conductor(abi, ensemble, score, second),
               target_id="genesis.boot_rom_128k", extra_audio_ids=direct)
     if ensemble:
         from score_dsp import configure_dsp

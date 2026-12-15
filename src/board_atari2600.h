@@ -133,6 +133,7 @@ public:
     uint64_t tia_tick_acc = 0;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         vsync = vblank = colupf = colubk = ctrlpf = pf0 = pf1 = pf2 = 0;
@@ -272,7 +273,7 @@ public:
         pcm_acc += static_cast<uint64_t>(cpu_cycles) * out_rate;
         while (pcm_acc >= cpu_clock_hz) {
             pcm_acc -= cpu_clock_hz;
-            if (stem_pcm.size() < 44100 * 15) {
+            if (stem_pcm.size() < stem_limit) {
                 stem_pcm.push_back(current_sample());
             }
         }

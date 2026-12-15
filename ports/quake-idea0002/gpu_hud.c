@@ -45,13 +45,13 @@ void gpu_init(void)
 
     /* Four 8-bit indices per ARM word, two per VRAM word. Keep the
      * sheets at independent 64-word texture page boundaries. */
-    const uint32_t *src=(const uint32_t *)0x20400;
+    const uint32_t *src=(const uint32_t *)(0x20400+WORLD_OFFSET);
     for (unsigned id=0;id<10;++id) {
         GP0=0xa0000000; GP0=xy(id*64,256); GP0=xy(32,64);
         for (unsigned i=0;i<1024;++i) GP0=*src++;
     }
 
-    const uint32_t *palette=(const uint32_t *)0x20000;
+    const uint32_t *palette=(const uint32_t *)(0x20000+WORLD_OFFSET);
     for (unsigned row=0;row<2;++row) {
         GP0=0xa0000000; GP0=xy(0,240+row); GP0=xy(256,1);
         for (unsigned i=0;i<256;i+=2) {
@@ -60,6 +60,16 @@ void gpu_init(void)
         }
     }
 
+#ifdef TIDEWORKS_CAMPAIGN
+    if (player.stage) {
+        const uint32_t *tiles=(const uint32_t *)0xb0000;
+        for (int id=0;id<4;id++) {
+            /* Keep the pads to the right of the display. */
+            GP0=0xa0000000; GP0=xy(320+id*64,0); GP0=xy(64,64);
+            for (int i=0;i<2048;i++) GP0=*tiles++;
+        }
+    }
+#endif
     /* Direct-color hazard stripes repeat every sixteen pixels. */
     const unsigned dark=opaque(RGB(30,35,45)), gold=opaque(GOLD);
     GP0=0xa0000000; GP0=xy(640,256); GP0=xy(64,64);
@@ -169,6 +179,18 @@ static void instruments(const PlayState *p)
     text(213,226,p->kills ? "1" : "0",p->kills ? CYAN : WHITE);
     rect(223,229,18,1,RAIL);
 
+#ifdef TIDEWORKS_CAMPAIGN
+    if (p->stage) {
+        text(257,215,"CIRCUITS",PALE);
+        for (int i=0;i<2;++i) {
+            int x=257+i*29, lit=p->circuits&(1<<i);
+            text(x,226,i ? "B" : "A",lit ? CYAN : GOLD);
+            rect(x+8,226,13,7,lit ? CYAN : RAIL);
+            if (lit) rect(x+8,226,13,1,WHITE);
+        }
+        return;
+    }
+#endif
     text(257,215,"HEIGHT",PALE);
     number(257,226,p->z,0,WHITE);
     if (!p->grounded) text(280,226,"AIR",GOLD);
@@ -193,7 +215,19 @@ static void chart(const PlayState *p)
         }
     }
     rect(x+22,y-3,5,1,CYAN); rect(x+23,y-4,3,1,CYAN);
-    if (!p->key || !p->door || p->kills) {
+    int show_exit=p->kills;
+#ifdef TIDEWORKS_CAMPAIGN
+    if (p->stage && p->door) {
+        show_exit=show_exit && p->circuits==3;
+        unsigned grid=p->phase>=48 ? RED : p->phase>=36 ? GOLD : STEEL;
+        rect(x+24,y+25,21,1,grid);
+        for (int i=0;i<2;i++) {
+            int px=x+27+i*12;
+            rect(px,y+21,3,3,(p->circuits&(1<<i)) ? CYAN : GOLD);
+        }
+    }
+#endif
+    if (!p->key || !p->door || show_exit) {
         int i=!p->key ? KEY_X>>8 : !p->door ? DOOR_X : EXIT_X;
         int j=!p->key ? KEY_Y>>8 : !p->door ? DOOR_Y : EXIT_Y;
         rect(x+3*i-1,y+3*j,5,3,GOLD); rect(x+3*i,y+3*j-1,3,5,GOLD);
@@ -208,18 +242,90 @@ static void chart(const PlayState *p)
     rect(px+dx,py+dy,2,2,WHITE);
 }
 
+#ifdef TIDEWORKS_CAMPAIGN
+/* GP0 62h averages each channel with the underlying world. Restore
+ * the font page after each pass so later letters use the right sheet. */
+static void glass(int x,int y,int w,int h,unsigned color)
+{
+    GP0=0xe1000000;
+    GP0=0x62000000 | color; GP0=xy(x,y); GP0=xy(w,h);
+    page();
+}
+
+static void relay_signals(const PlayState *p)
+{
+    if (p->charge) {
+        unsigned alert=p->charge>=30 ? RED : GOLD;
+        glass(95,166,130,36,INK);
+        rect(97,168,126,32,INK);
+        text(104,173,"SENTRY",WHITE);
+        for (int i=0;i<4;i++)
+            rect(153+i*16,174,13,5,i<p->enemy_hp ? RED : RAIL);
+        text(104,187,"CHARGE",alert);
+        rect(153,188,62,5,RAIL);
+        rect(153,188,(p->charge*353)>>8,5,alert);
+    } else if (p->x>=7*256 && p->y>=6*256 && p->y<10*256) {
+        unsigned alert=p->phase>=48 ? RED : p->phase>=36 ? GOLD : CYAN;
+        glass(92,179,136,25,INK);
+        rect(94,181,132,21,INK);
+        text(100,185,p->phase>=48 ? "LIVE GRID   J TO JUMP" :
+             p->phase>=36 ? "GRID CHARGING" : "GRID SAFE",alert);
+        rect(100,196,120,2,CYAN); rect(172,196,24,2,GOLD); rect(196,196,24,2,RED);
+        rect(99+p->phase*2,194,3,6,WHITE);
+    }
+    if (p->pad_notice && !p->locked) {
+        rect(102,141,116,17,INK);
+        text(110,146,p->circuits==3 ? "POWER RESTORED" :
+             p->circuits==1 ? "CIRCUIT A ONLINE" : "CIRCUIT B ONLINE",CYAN);
+    }
+}
+
+static void score_card(const PlayState *p)
+{
+    unsigned color=p->won ? CYAN : RED;
+    glass(0,0,320,208,INK);
+    rect(57,64,206,80,INK); rect(57,64,206,2,color);
+    rect(59,68,202,23,DECK);
+    text(72,76,p->stage ? "02  RELAY" : "01  THE SLUICE",PALE);
+    text(186,76,p->won ? "CLEAR" : "SIGNAL LOST",color);
+    if (p->won) {
+        text(72,99,!p->stage ? "SPACE   ENTER RELAY" : p->first_ticks ?
+             "BOTH STAGES CLEAR" : "POWER RESTORED",p->stage ? WHITE : GOLD);
+        if (p->stage) text(72,112,"SPACE   NEW CAMPAIGN",GOLD);
+        else text(72,112,"NEXT   POWER BOTH CIRCUITS",PALE);
+    } else {
+        text(72,99,p->stage ? "TAKE COVER OR FIRE FIRST" : "KEEP MOVING AND HOLD F",PALE);
+    }
+    text(72,128,"R   RESTART STAGE",p->won ? PALE : GOLD);
+}
+#endif
+
 static void objective(const PlayState *p)
 {
     const char *task=!p->key ? "FIND THE KEY" : !p->door ? "SPACE  OPEN GATE" :
                      !p->kills ? "F  FIRE PULSE" : p->x<12*256 ? "MOVE EAST" :
                      p->y<7*256 ? "TURN SOUTH" : p->y<10*256 ? "J  JUMP THE LEDGE" :
                      "SPACE  USE EXIT";
+#ifdef TIDEWORKS_CAMPAIGN
+    if (p->stage && p->door)
+        task=!p->kills ? "HOLD F TO FIRE" : p->circuits!=3 ? "STEP ON GOLD PADS" :
+             p->y<9*256 ? "CROSS THE GRID" : p->y<11*256 ? "J  JUMP THE LEDGE" :
+             "SPACE  USE EXIT";
+    glass(5,5,118,29,INK); rect(6,6,116,13,DECK);
+    rect(6,20,116,13,INK);
+    text(13,9,p->stage ? "02 RELAY" : "01 SLUICE",CYAN);
+    int phase=p->key+p->door+p->kills+(p->circuits&1)+(p->circuits>>1);
+    for (int i=0;i<(p->stage ? 6 : 4);++i)
+        rect(74+i*8,11,5,3,i<phase ? CYAN : i==phase ? GOLD : RAIL);
+    if (p->stage) relay_signals(p);
+#else
     rect(5,5,118,29,INK); rect(6,6,116,13,DECK);
-    rect(5,5,2,29,GOLD);
     text(13,9,"TIDEWORKS",CYAN);
     int phase=p->key+p->door+p->kills;
     for (int i=0;i<4;++i)
         rect(80+i*10,11,7,3,i<phase ? CYAN : i==phase ? GOLD : RAIL);
+#endif
+    rect(5,5,2,29,GOLD);
     text(13,23,task,GOLD);
     if (p->ticks<75 && !p->key) {
         rect(5,188,149,15,INK);
@@ -237,12 +343,16 @@ void gpu_hud(const PlayState *p)
     instruments(p);
     chart(p);
     if (p->won || !p->hp) {
+#ifdef TIDEWORKS_CAMPAIGN
+        score_card(p);
+#else
         unsigned color=p->won ? CYAN : RED;
         rect(80,81,160,46,INK); rect(80,81,160,2,color);
         rect(82,85,156,20,DECK);
         if (p->won) text(107,92,"TIDEWORKS COMPLETE",WHITE);
         else text(128,92,"SIGNAL LOST",RED);
         text(125,113,"R TO RESTART",GOLD);
+#endif
         return;
     }
     objective(p);
@@ -267,6 +377,11 @@ void gpu_error(unsigned code)
     text(76,103,"TIDEWORKS",CYAN);
     text(76,117,"STARTUP ERROR",WHITE);
     number(210,103,code&255,1,GOLD);
-    text(76,135,code==30 ? "RENDER TIMEOUT" : code>=20 ? "INVALID SURFACES" :
+    text(76,135,
+#ifdef TIDEWORKS_CAMPAIGN
+         code==31 ? "PAD CPU TIMEOUT" : code==32 ? "GRID CPU TIMEOUT" :
+         code==33 ? "SENTRY CPU TIMEOUT" : code==34 ? "INVALID WORKER REPLY" :
+#endif
+         code==30 ? "RENDER TIMEOUT" : code>=20 ? "INVALID SURFACES" :
          code>=13 ? "INVALID GAME RULES" : "INVALID LEVEL DATA",RED);
 }

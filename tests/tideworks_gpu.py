@@ -248,9 +248,66 @@ class GpuTests(unittest.TestCase):
         self.assertEqual((gpu["uploads"], gpu["triangles"], gpu["pixels_written"]), (2, 2, 13))
         self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 8)
 
+    def test_flat_blend_modes_and_protected_destination(self):
+        arm = Guest()
+        arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+        # B=(9,28,3), F=(7,13,6) in 5-bit RGB. Both red values are
+        # odd, the green sum overflows and the blue difference is negative.
+        arm.write(0, 0xe3000000, 0xe407ffff, 0x0218e048, point(0, 0), pair(16, 3))
+        for i in range(4):
+            arm.write(0, 0xe1000000 | (i << 5), 0x62306838, point(i, 0), pair(1, 1))
+        # Force the mask on an additive draw. The subtract pass may
+        # change only the neighboring pixel. A fill always ignores E6.
+        arm.write(0, 0xe1000020, 0xe6000001, 0x62306838, point(8, 2), pair(1, 1),
+                  0xe1000040, 0xe6000002, 0x62306838, point(8, 2), pair(2, 1),
+                  0xe6000003, 0x020000ff, point(0, 1), pair(16, 1))
+        arm.code.extend((0xe3a03405, 0xe5831008))
+        programs = arm.image(), Guest(worker=True).image()
+        result, rgb = self.boot(programs)
+        self.assertEqual(rgb[:12], bytes((66, 165, 33, 132, 255, 74, 16, 123, 0, 82, 255, 33)))
+        self.assertEqual(rgb[960:1008], bytes(RED)*16)
+        mask = bytes.fromhex(result["inspections"][2]["bytes"])
+        self.assertEqual(struct.unpack("<4H", mask), (0xa7f0, 0x01e2, 0x0f89, 0x0f89))
+        gpu = result["devices"]["ps1.gpu"]
+        self.assertEqual((gpu["rectangles"], gpu["pixels_written"]), (6, 70))
+        self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 7)
+        replay, repeated = self.boot(programs)
+        self.assertEqual((rgb, gpu), (repeated, replay["devices"]["ps1.gpu"]))
+
+    def test_sprite_blend_uses_resolved_stp(self):
+        arm = Guest()
+        arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+        # The same four words serve as direct texels and CLUT entries.
+        # Red, STP red, transparent, STP black. Average over blue.
+        clut = ((256 << 6) | (512 >> 4)) << 16
+        arm.write(0, 0xe3000000, 0xe407ffff, 0x02ff0000, point(0, 0), pair(16, 3),
+                  0xa0000000, pair(512, 256), pair(4, 1), 0x801f001f, 0x80000000,
+                  0xe1000118, 0x67000000, point(0, 0), 0, pair(4, 1),
+                  # Opaque raw command leaves both red samples unchanged.
+                  0x65000000, point(0, 1), 0, pair(4, 1),
+                  # Halve red before blending. E6 forces bit 15 on the
+                  # first result without enabling blending on CLUT[0].
+                  0xa0000000, pair(640, 0), pair(1, 1), 0x3210,
+                  0xe100000a, 0xe6000001, 0x66404040, point(8, 2), clut, pair(4, 1))
+        arm.code.extend((0xe3a03405, 0xe5831008))
+        result, rgb = self.boot((arm.image(), Guest(worker=True).image()))
+        half_blue = (0, 0, 123)
+        self.assertEqual(rgb[:12], bytes(RED + (123, 0, 123) + BLUE + half_blue))
+        self.assertEqual(rgb[960:972], bytes(RED + RED + BLUE + (0, 0, 0)))
+        self.assertEqual(rgb[1944:1956], bytes((123, 0, 0, 57, 0, 123) + BLUE + half_blue))
+        self.assertEqual(result["inspections"][1]["bytes"], "1f000fbc")
+        mask = bytes.fromhex(result["inspections"][2]["bytes"])
+        self.assertEqual(struct.unpack("<4H", mask), (0x800f, 0xbc07, 0x7c00, 0xbc00))
+        gpu = result["devices"]["ps1.gpu"]
+        # Eight direct reads, eight index/CLUT reads and four blends.
+        self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 20)
+        self.assertEqual(gpu["pixels_written"], 48 + 5 + 9)
+
     def test_register_faults(self):
         for master, op, value, address, width, reason in (
             (ARM, 0xe5801000, 0xff000000, 0, 4, "ps1_gpu_command"),
+            (ARM, 0xe5801000, 0x22000000, 0, 4, "ps1_gpu_command"),  # translucent polygon
+            (WORKER, 0xe5801000, 0x6a000000, 0, 4, "ps1_gpu_command"),  # fixed-size rectangle
             (WORKER, 0xe5801004, 0x08000011, 4, 4, "ps1_gpu_command"),
             (ARM, 0xe5901000, 0, 0, 4, "invalid_register_access"),
             (WORKER, 0xe5c01000, 0, 0, 1, "illegal_access_width"),

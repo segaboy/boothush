@@ -35,6 +35,7 @@ public:
     uint64_t pcm_acc = 0;
     int16_t last_sample = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         regs.fill(0);
@@ -195,7 +196,7 @@ public:
         pcm_acc += static_cast<uint64_t>(spc_cycles) * out_rate;
         while (pcm_acc >= spc_clock_hz) {
             pcm_acc -= spc_clock_hz;
-            if (stem_pcm.size() < 44100 * 15) {
+            if (stem_pcm.size() < stem_limit) {
                 stem_pcm.push_back(muted ? 0 : last_sample);
             }
         }

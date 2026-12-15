@@ -4,7 +4,7 @@
  */
 #include "play_sim.h"
 
-#define GRID ((const char *)0x38000)
+#define GRID ((const char *)(0x38000+WORLD_OFFSET))
 
 enum { FORWARD = 1, BACK = 2, LEFT = 4, RIGHT = 8, TURN_L = 16, TURN_R = 32,
        USE = 64, PULSE = 128, RESTART = 256 };
@@ -40,6 +40,15 @@ void play_init(PlayState *s)
     s->z = s->max_z = floor_height(s->x, s->y);
     s->grounded = 1;
     s->vz = s->jumps = s->landings = s->blocked_step = 0;
+#endif
+#ifdef TIDEWORKS_CAMPAIGN
+    s->circuits=s->phase=s->charge=0;
+    s->on_grid=s->floor_hits=s->shots=s->pulse_hits=0;
+    s->transfers=s->pad_notice=0;
+    if (s->stage) {
+        s->enemy_hp=4;
+        relay_reset(s);
+    }
 #endif
 }
 
@@ -179,12 +188,18 @@ static void skimmer(PlayState *s, int c, int sn, int pulse)
     int side = magnitude(dy * c - dx * sn);
     if (pulse && visible && ahead > 0 && side <= 80 * 256 + ahead / 8) {
         s->enemy_flash = 3;
+#ifdef TIDEWORKS_CAMPAIGN
+        if (s->stage) ++s->pulse_hits;
+#endif
         if (--s->enemy_hp == 0) {
             s->kills = 1;
             s->locked = 0;
             return;
         }
     }
+#ifdef TIDEWORKS_CAMPAIGN
+    if (s->stage) return; /* The Relay sentry holds its position. */
+#endif
     if (!visible) {
         /* Guard the gate's sight line even if the player waits at spawn.
          * After a chase, reverse at a wall when the player leaves view. */
@@ -241,6 +256,13 @@ void play_step(PlayState *s, uint32_t keys)
     int pulse = (keys & PULSE) && !s->cooldown;
     if (pulse) { s->flash = 2; s->cooldown = 5; }
     if (s->enemy_hp) skimmer(s, c, sn, pulse);
+#ifdef TIDEWORKS_CAMPAIGN
+    if (s->stage) {
+        int tracking=s->enemy_hp && s->door && !trace(s,s->enemy_x-s->x,s->enemy_y-s->y);
+        relay_tick(s,tracking);
+        if (map_error) return;
+    }
+#endif
     if ((keys & USE) && s->hp) {
         int tile = trace(s, c + c / 4, sn + sn / 4);
         if (tile == 4 || tile == 5) {

@@ -82,6 +82,20 @@ class MixerReconstructionTests(unittest.TestCase):
         self.assertEqual(pcm_hash, digest(struct.pack("<hh", 32767, -32768)))
         self.assertEqual((peak, overs), (40000, 2))
 
+    def test_extended_stem_limit(self):
+        audio = self.run_doc["audio"]
+        audio["stem_limit_samples"] = 44100 * 30
+        save(self.manifest, self.run_doc)
+        check_mix(self.images, self.root)
+        audio["mix"]["samples"] = 44100 * 30 + 1
+        save(self.manifest, self.run_doc)
+        with self.assertRaisesRegex(ValueError, "invalid or truncated"):
+            check_mix(self.images, self.root)
+        audio["stem_limit_samples"] += 1
+        save(self.manifest, self.run_doc)
+        with self.assertRaisesRegex(ValueError, "invalid stem limit"):
+            check_mix(self.images, self.root)
+
     def test_rehashed_mix_cannot_hide_wrong_samples(self):
         wrong = wav_bytes(34, 64)
         (self.root / "mix.wav").write_bytes(wrong)

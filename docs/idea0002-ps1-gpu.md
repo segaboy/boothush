@@ -45,6 +45,7 @@ byte per channel in the same order.
 | `20`, `28` | Flat opaque triangle or quad. Quads split into vertices 1/2/3 and 2/3/4. |
 | `24`, `25`, `2C`, `2D` | Textured triangle or quad. Even opcodes modulate and odd opcodes use raw color. Alternate XY and UV words. UV1 carries CLUT in its high half and UV2 updates the low nine page bits in E1. |
 | `60`, `64`, `65` | Variable rectangles, respectively flat, modulated and raw. Textured sprites use E1 and a single UV/CLUT word after XY. Width and height use ten and nine bits respectively. |
+| `62`, `66`, `67` | Semi-transparent forms of the same variable rectangles. The packet layouts are unchanged. E1 bits 5–6 select the blend mode. |
 | `A0` | CPU upload. Destination XY and width/height precede the payload. A zero masked dimension means 1024 or 512. Consume each low halfword first, continuing across rows until the rectangle is full. Ignore the final high halfword for an odd area. Both axes wrap. |
 | `E1`, `E2` | Draw mode and UV window. E1 controls page, texture depth, polygon dither and sprite flips. `E2000318` tiles the first 64×64 texels in both directions. |
 | `E3`, `E4`, `E5` | Inclusive drawing limits and signed offset. Limits reset to (0,0). Decode each vertex component and each offset as signed 11-bit values before addition. |
@@ -58,7 +59,35 @@ written pixels and counters survive. Abort cancels only the stream in
 progress. Acknowledge has no effect because interrupt generation is absent.
 Other commands, DMA directions and display modes report a
 `ps1_gpu_command` bus fault with the offending word. This includes
-semi-transparent primitives, lines, Gouraud shading, VRAM blits and readback.
+semi-transparent polygons, fixed-size rectangles, lines, Gouraud shading,
+VRAM blits and readback.
+
+## Blending a rectangle
+
+Use `62` to overlay a flat color. Use `66` for a modulated sprite or
+`67` for a raw sprite. For either sprite, a zero texel leaves the frame
+untouched. The GPU blends a nonzero texel only when its bit 15 (STP)
+is set. Otherwise it writes the texel opaquely. Indexed textures take STP
+from the palette entry. Modulation precedes blending.
+
+The table shows the model's per-channel operations on the existing
+destination B and incoming color F. The GPU clamps to 0–31 after each
+operation. The five-bit rounding convention is deterministic and has
+not been checked against physical hardware.
+
+| E1 bits 6–5 | Effect | Result |
+|---|---|---|
+| 00 | Average | `(B + F) >> 1` |
+| 01 | Add | `B + F` |
+| 10 | Subtract | `B - F` |
+| 11 | Add at quarter strength | `B + (F >> 2)` |
+
+For instance, with drawing enabled and zero offset, send
+`E1000020 62000080 000A0008 00040010` to add red to a 16×4 area at
+(8,10). Restore E1 before drawing sprites that need a different page.
+The normal E6 mask check still protects the old destination. A successful
+draw writes bit 15 from the source texel (zero for flat colors) or forces
+it high with E6 bit 0. Forcing this output bit does not enable blending.
 
 ## Raster and timing limits
 
@@ -73,7 +102,8 @@ Texture coordinates wrap to eight bits before window substitution. A page
 starts on a 64-word X and 256-row Y boundary. Four- and eight-bit indices
 are packed low first and select a 16-word-aligned CLUT. Depths 2 and 3
 read direct 15-bit color. Only a resolved word of zero skips a pixel.
-`8000` is opaque black. For each modulated channel, multiply the five-bit
+`8000` is opaque black on opaque commands and blended black on
+semi-transparent sprites. For each modulated channel, multiply the five-bit
 texel by the command byte, discard four low bits, add any 4×4 dither
 adjustment and clamp to 0–255 before dropping the last three bits.
 `808080` preserves intensity without dithering. Only modulated polygons
@@ -100,7 +130,8 @@ an incomplete packet or upload at the stop point. `triangles` counts two
 per quad, including clipped or rejected triangles. `rectangles` excludes
 `fills`. `uploads` counts complete transfers. `pixels_written` counts
 successful VRAM word stores, including uploads and overwrites. `vram_reads`
-counts texture, palette, destination-mask and display word reads.
+counts texture, palette, destination and display word reads. Blending
+and the destination-mask check share one destination read per pixel.
 `display_reads` is the display subset. The bank tracks the exclusive byte
 high-water mark and a bit per 16-byte block touched.
 
@@ -121,7 +152,8 @@ packet descriptions, [rendering attributes](https://psx-spx.consoledev.net/graph
 [GP1 controls](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-display-control-commands-gp1),
 [status fields](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-status-register),
 [VRAM formats](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-video-memory-vram)
-and the sections on dithering and modulation. This is secondary hardware
+and the sections on dithering, [semi-transparency](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#semi-transparency)
+and modulation. This is secondary hardware
 documentation. No physical PS1 measurement or independent silicon
 comparison was made. The code and guest probes are original. No third-party
 emulator code, firmware or assets were imported.

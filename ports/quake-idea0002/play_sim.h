@@ -25,8 +25,29 @@ typedef struct PlayState {
     /* Preserve the 80-byte v8 telemetry prefix. z measures the feet in Q8
      * tiles. vz is displacement per tick, blocked_step is a one-poll flag. */
     int32_t z, vz, grounded, jumps, landings, blocked_step, max_z;
+#ifdef TIDEWORKS_CAMPAIGN
+    int32_t stage, circuits, phase, charge, on_grid, floor_hits, shots, pulse_hits;
+    uint32_t load_us, transfers, first_ticks, pad_notice;
+#endif
 #endif
 } PlayState;
+
+#ifdef TIDEWORKS_CAMPAIGN
+extern PlayState player;
+#define WORLD_OFFSET (player.stage ? 0x80000u : 0u)
+#define STAGE_NUMBER (*(volatile uint32_t *)0x1013c)
+void relay_reset(PlayState *s);
+void relay_tick(PlayState *s, int tracking);
+static inline int relay_tile(int x,int y)
+{
+    if (y==7 && x==9) return 1;
+    if (y==7 && x==13) return 2;
+    if (y==8 && x>=8 && x<=14) return 3;
+    return 0;
+}
+#else
+#define WORLD_OFFSET 0u
+#endif
 
 int load_map(void);
 #ifdef TIDEWORKS_3D

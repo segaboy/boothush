@@ -2700,7 +2700,7 @@ int wmain(int argc, wchar_t **argv)
              "Custom board: --board-resolve SELECTION.json --output LOCK.json\n"
              "              --board-validate LOCK.json [--report REPORT.json]\n"
              "              --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
-             "              --ticks N --timeout-ms N [--evidence DIR] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
+             "              --ticks N --timeout-ms N [--evidence DIR [--long-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
              "              [--video-fps 1..60] [--inspect-bank BANK:OFFSET:LENGTH] [--until-us N]\n"
              "              [--coalesce-polls] [--play-window | --check-stream]\n"
              "Inspect only: --verify-x64-media DISK [--expect-efi EFI_FILE] (no execution)\n"

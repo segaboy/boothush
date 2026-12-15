@@ -8,7 +8,7 @@ Coordinates are integer Q8 units stored as exactly representable binary32.
 from collections import defaultdict
 import struct
 
-from tideworks_map import LEVEL, TILE, build_bsp
+from tideworks_map import LEVEL, TILE, SITES, build_bsp
 
 CEILING = 384
 Z_PLANES = (0, 32, 64, 128, 160, CEILING)
@@ -38,27 +38,27 @@ def _rectangles(cells):
         yield x0, y0, x1, y1
 
 
-def _surfaces():
+def _surfaces(level=LEVEL, elevation=floor_z):
     """Yield leaf, normal axis, distance, side, material and local rectangle."""
     horizontal = defaultdict(set)
     vertical = defaultdict(set)
-    for y, row in enumerate(LEVEL):
+    for y, row in enumerate(level):
         for x, tile in enumerate(row):
             if tile not in ".4":
                 continue
             # The leaf splits in tideworks_map are X=6 and Y=9.
             leaf = 1 if x < 6 else 2 if y < 9 else 3
-            z = floor_z(x, y)
+            z = elevation(x, y)
             horizontal[leaf, z, 0, DECK].add((x, y))
             horizontal[leaf, CEILING, 1, ROOF].add((x, y))
             for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
                 nx, ny = x + dx, y + dy
-                neighbor = LEVEL[ny][nx]  # The outer ring is solid.
+                neighbor = level[ny][nx]  # The outer ring is solid.
                 high = CEILING
                 if neighbor == "4":
                     material = DOOR
                 elif neighbor == ".":
-                    high = floor_z(nx, ny)
+                    high = elevation(nx, ny)
                     if high <= z:
                         continue
                     material = RISER
@@ -102,8 +102,8 @@ def _texinfo(axis, material):
     return struct.pack("<8fii", *s, *t, material, 0)
 
 
-def build_world() -> bytes:
-    original = build_bsp()
+def build_world(level=LEVEL, sites=SITES, elevation=floor_z, title="Tideworks") -> bytes:
+    original = build_bsp(level, sites, title)
     lumps = []
     for offset, size in struct.iter_unpack("<II", original[4:124]):
         lumps.append(bytearray(original[offset:offset + size]))
@@ -116,7 +116,7 @@ def build_world() -> bytes:
     vertices, edges, textures = {}, {}, {}
     lumps[12].extend(bytes(4))  # Reserve edge zero so reversal is unambiguous.
     counts = [0] * 4
-    for index, (leaf, axis, dist, side, material, rect) in enumerate(sorted(_surfaces())):
+    for index, (leaf, axis, dist, side, material, rect) in enumerate(sorted(_surfaces(level, elevation))):
         plane = 30 + Z_PLANES.index(dist) if axis == 2 else 15 * axis + dist // TILE - 1
         if (axis, material) not in textures:
             textures[axis, material] = len(textures)

@@ -1,14 +1,19 @@
 # BootHush
 
-**Play [Tideworks GPU](docs/idea0002-tideworks.md)** on the v10 custom board.
-The world and instruments now render at 320×240 with 30 views per modeled
-second. Find the key, clear the pump hall and press **J** while moving to
-jump the striped barrier. The 3DO ARM60 handles gameplay and the HUD.
-The SNES ST018 projects the BSP surfaces and issues drawing commands to the
-[PS1 GPU](docs/idea0002-ps1-gpu.md), which uses its own 1 MiB of VRAM.
-Opening the gate brings in a louder section of [Grieg's Mountain King](docs/idea0002-music.md)
-arranged for 36 modeled sound sources. This is one original level of the
-ClasSICK port in development. The v8 and v9 builds remain available.
+**Play [Tideworks](docs/idea0002-tideworks.md)** on the v10 custom board.
+Start the two-stage campaign with `out\Tideworks-Campaign\Play-Tideworks.cmd`
+or jump straight to the new power station with `Play-Relay.cmd` in that folder.
+Hold **F** to stop the sentry, step on both gold pads and cross the electric
+floor. Jump the striped ledge with **J** and use **Space** at the exit.
+
+The campaign uses 12 processors. The Master System, Atari 5200 and Game Boy
+now run the circuit latches, electric floor timer and sentry charge.
+The 3DO ARM60 and SNES ST018 draw 320×240 views through the
+[PS1 GPU](docs/idea0002-ps1-gpu.md) at 30 modeled views per second.
+The Genesis 68000 directs [Grieg and Beethoven](docs/idea0002-music.md)
+across 36 modeled sound sources. Build with `--campaign` and capture up to
+30 seconds of the full ensemble with `--evidence DIR --long-audio`.
+The single-stage `--gpu`, `--3d` and v8 builds remain available.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with

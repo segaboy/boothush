@@ -342,8 +342,7 @@ static void level_error(void)
     for (;;) __asm__ volatile ("swi 0");
 }
 
-__attribute__((section(".text.entry"),noreturn))
-void boot(void)
+static void enter_world(void)
 {
 #ifdef TIDEWORKS_GPU
     gpu_init();
@@ -353,6 +352,7 @@ void boot(void)
     if (!map_error) map_error=(unsigned)load_progs();
     if (map_error) level_error();
     play_init(&player);
+    if (map_error) level_error();
     for (int i=0; i<5; ++i) nodes[i].parent_index=i==4 ? -1 : 4;
     level.nodes=nodes; level.numnodes=5; level.numleafs=3; level.oldviewleaf=-1;
 #ifndef TIDEWORKS_GPU
@@ -365,6 +365,16 @@ void boot(void)
         shades[3][i]=half-((color&0xfcfcfcu)>>2);
     }
 #endif
+}
+
+__attribute__((section(".text.entry"),noreturn))
+void boot(void)
+{
+#ifdef TIDEWORKS_CAMPAIGN
+    player.stage=STAGE_NUMBER==1;
+    *(volatile uint8_t *)(ARM60_GENESIS_RAM_BASE+0x600)=2*player.stage;
+#endif
+    enter_world();
     uint32_t frame=0, due=0;
 #ifdef TIDEWORKS_3D
     due=START_US;
@@ -379,17 +389,44 @@ void boot(void)
         if (frame) {
 #endif
             int hp=player.hp,key=player.key,won=player.won;
-            play_step(&player,PORT(ARM60_PLAY_CONTROLS));
+            uint32_t keys=PORT(ARM60_PLAY_CONTROLS);
+#ifdef TIDEWORKS_CAMPAIGN
+            /* Wait for a fresh Space, so holding Use on an exit leaves
+             * the score card up. Stop issuing jobs while replacing data.
+             * Three polls are reserved for the level change. */
+            if (won && (keys & ~player.last_keys & 64) && !(keys&256)) {
+                uint32_t start=PORT(ARM60_TIMER_US);
+                player.first_ticks=player.stage ? 0 : player.ticks;
+                player.stage^=1;
+                *(volatile uint8_t *)(ARM60_GENESIS_RAM_BASE+0x600)=2*player.stage;
+                enter_world();
+                player.last_keys=keys;
+                player.load_us=PORT(ARM60_TIMER_US)-start;
+                due+=3*66667;
+                while ((int32_t)(PORT(ARM60_TIMER_US)-due)<0)
+                    __asm__ volatile ("swi 0" ::: "memory");
+                hp=player.hp; key=player.key;
+                pose();
+            } else
+#endif
+            play_step(&player,keys);
             if (map_error) level_error();
 #ifdef TIDEWORKS_GPU
             halfway();
 #endif
             int effect=player.won&&!won ? 4 : player.hp<hp ? 3 : player.flash==2 ? 2 :
+#ifdef TIDEWORKS_CAMPAIGN
+                       player.pad_notice==18 ? 1 :
+#endif
                        player.key>key || (player.hp>hp && player.ticks) ? 1 : 0;
             volatile uint8_t *sound=(volatile uint8_t *)(ARM60_GENESIS_RAM_BASE+0x601);
             if (effect && !*sound) *sound=(uint8_t)effect;
         }
-        *(volatile uint8_t *)(ARM60_GENESIS_RAM_BASE+0x600)=player.door;
+        unsigned cue=player.door;
+#ifdef TIDEWORKS_CAMPAIGN
+        cue+=2*player.stage;
+#endif
+        *(volatile uint8_t *)(ARM60_GENESIS_RAM_BASE+0x600)=cue;
         render();
         __asm__ volatile ("" ::: "memory");
         PORT(ARM60_FRAME_PUBLISH)=++frame;

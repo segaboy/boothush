@@ -177,6 +177,7 @@ struct RationalClock {
     uint64_t hz = 1;
 
     uint64_t to_ns() const {
+        if (cycles <= UINT64_MAX / 1000000000ULL) return (cycles * 1000000000ULL) / hz;
         __uint128_t num = static_cast<__uint128_t>(cycles) * 1000000000ULL;
         return static_cast<uint64_t>(num / hz);
     }
@@ -335,6 +336,18 @@ struct ExtraCpu {
     std::unique_ptr<CpuSh4> sh;
     std::unique_ptr<CpuArm32> arm;
     FlatMemory ram;
+    // Only the first byte of a plain, readable worker latch can take
+    // this path. All writes still use the ordinary traced transaction.
+    SimpleMailbox *poll_port = nullptr;
+    uint32_t poll_address = 0, poll_wait = 0;
+    bool read_byte(uint32_t addr, uint32_t &value) {
+        if (ram.read(addr, 1, value)) return true;
+        if (!poll_port || addr != poll_address) return false;
+        clock.cycles += poll_wait;
+        ++poll_port->dev_reads;
+        value = poll_port->host_to_dev;
+        return true;
+    }
     std::unique_ptr<CpuZ80> z80;
     std::unique_ptr<Cpu6502> c6502;
     std::unique_ptr<CpuLr35902> lr35902;
@@ -2006,6 +2019,24 @@ public:
                     return false;
                 }
                 ExtraCpu *ec = it->second.get();
+                if (ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian)) {
+                    const auto &windows = master_windows[cid];
+                    ec->ram.init(windows, banks);
+                    for (const auto &w : windows) {
+                        if (w.base > UINT32_MAX || !w.allow_read || !(w.width_mask & 1) ||
+                            !w.via_id.empty() || !w.byte_lane.empty() || w.alias_mask || w.target_offset ||
+                            w.bank_register || w.bank_size || w.bank_count || w.master_endian_registers ||
+                            w.cartridge != CartridgeBus::Kind::None) continue;
+                        auto port = extra_mailboxes.find(w.target_id);
+                        if (port == extra_mailboxes.end()) continue;
+                        auto addr = static_cast<uint32_t>(w.base);
+                        if (find_window(cid, addr, 1) != &w) continue;
+                        ec->poll_address = addr;
+                        ec->poll_wait = w.wait_states;
+                        ec->poll_port = &port->second;
+                        break;
+                    }
+                }
                 uint32_t entry = static_cast<uint32_t>(img.at("entry_pc").as_u64(0));
                 uint32_t sp = static_cast<uint32_t>(img.at("init_sp").as_u64(0));
                 if (img.has("paired_audio_id")) {
@@ -2078,9 +2109,8 @@ public:
                     ec->sh->reset(entry, sp, /*hold_in_reset=*/false, /*sh2=*/true);
                     ec->active = true;
                 } else if (ec->z80) {
-                    ec->ram.init(master_windows[cid], banks);
                     ec->z80->mem_read = [this, ec](uint16_t a) -> uint8_t {
-                        uint32_t fast; if (ec->ram.read(a, 1, fast)) return static_cast<uint8_t>(fast);
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->z80->faulted = true; ec->z80->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2093,10 +2123,12 @@ public:
                     ec->active = true;
                 } else if (ec->lr35902) {
                     ec->lr35902->mem_read = [this, ec](uint16_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->lr35902->faulted = true; ec->lr35902->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->lr35902->mem_write = [this, ec](uint16_t a, uint8_t v) {
+                        if (ec->ram.write(a, 1, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 1, v, false, w);
                         ec->clock.cycles += w; if (fault.active) { ec->lr35902->faulted = true; ec->lr35902->fault_reason = fault.code.c_str(); }
                     };
@@ -2105,10 +2137,12 @@ public:
                 } else if (ec->c6502) {
                     ec->c6502->addr_mask = 0xFFFF;
                     ec->c6502->bus_read = [this, ec](uint16_t a) -> uint8_t {
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->c6502->faulted = true; ec->c6502->fault_reason = fault.code.c_str(); ec->c6502->fault_address = a; } return v;
                     };
                     ec->c6502->bus_write = [this, ec](uint16_t a, uint8_t v) {
+                        if (ec->ram.write(a, 1, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 1, v, false, w);
                         ec->clock.cycles += w; if (fault.active) { ec->c6502->faulted = true; ec->c6502->fault_reason = fault.code.c_str(); ec->c6502->fault_address = a; }
                     };
@@ -2123,9 +2157,8 @@ public:
                     ec->active = true;
                 } else if (ec->arm) {
                     bool be = ec->big_endian;
-                    if (!be && master_windows.count(cid)) ec->ram.init(master_windows.at(cid), banks);
                     ec->arm->read8 = [this, ec, be](uint32_t a) -> uint8_t {
-                        uint32_t fast; if (ec->ram.read(a, 1, fast)) return static_cast<uint8_t>(fast);
+                        uint32_t fast; if (ec->read_byte(a, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); } return v;
                     };
@@ -2746,6 +2779,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     bool strict_full = false;
     bool coalesce_polls = false;
     bool window_requested = false, check_stream = false;
+    bool long_audio = false;
     std::set<std::string> mute_audio;
     std::vector<std::string> overlays;
     std::vector<std::string> inspect_specs; // BANK_ID:OFFSET:LENGTH
@@ -2786,6 +2820,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--coalesce-polls") coalesce_polls = true;
         else if (arg == "--play-window") window_requested = true;
         else if (arg == "--check-stream") check_stream = true;
+        else if (arg == "--long-audio" && !long_audio) long_audio = true;
         else {
             print_error_json("invalid_arguments", "unknown or incomplete option for --machine custom: " + arg);
             return 2;
@@ -2798,10 +2833,10 @@ static int run_custom_board(int argc, const char *const *argv) {
         return 2;
     }
     if (board_path.empty() || images_path.empty() || ticks == 0 || timeout_ms == 0 ||
-        (video_fps && evidence_dir.empty()) || inspect_specs.size() > 128 || overlays.size() > 128) {
+        ((long_audio || video_fps) && evidence_dir.empty()) || inspect_specs.size() > 128 || overlays.size() > 128) {
         print_error_json("invalid_arguments",
                          "usage: --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json] "
-                         "--ticks N --timeout-ms N [--evidence DIR] [--mute-audio ID] [--overlay BANK:OFF:HEX]");
+                         "--ticks N --timeout-ms N [--evidence DIR [--long-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX]");
         return 2;
     }
 
@@ -2881,25 +2916,34 @@ static int run_custom_board(int argc, const char *const *argv) {
             return 2;
         }
     }
-    if (mute_audio.count("atari2600.tia_audio")) machine.tia.muted = true;
-    if (mute_audio.count("snes.dsp_sdsp")) machine.spc700.dsp.muted = true;
-    if (mute_audio.count("genesis.fm_ym2612")) machine.ym2612.muted = true;
-    if (mute_audio.count("genesis.psg_sn76489")) machine.psg.muted = true;
+    // The NES APU already retains up to 30 seconds. Opt in to matching
+    // that bound on the other devices for two-stage evidence captures.
+    auto configure_stem = [&](const std::string &id, auto &dev) {
+        if (long_audio) dev.stem_limit = kAudioSampleRate * 30;
+        if (mute_audio.count(id)) dev.muted = true;
+    };
+    configure_stem("atari2600.tia_audio", machine.tia);
+    configure_stem("snes.dsp_sdsp", machine.spc700.dsp);
+    configure_stem("genesis.fm_ym2612", machine.ym2612);
+    configure_stem("genesis.psg_sn76489", machine.psg);
     if (mute_audio.count("nes.apu_2a03")) machine.nes_apu_muted = true;
-    for (auto &[id, dev] : machine.extra_psgs) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.gb_apus) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.pokeys) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.pwms) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.ps1_spus) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.ay_psgs) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.wave_psgs) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.mikey_audios) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.o2_audios) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.dsp_audios) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.extra_tias) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.vrc6_audios) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.opll_audios) if (mute_audio.count(id)) dev.muted = true;
-    for (auto &[id, dev] : machine.dpc_audios) if (mute_audio.count(id)) dev.muted = true;
+    auto configure_pool = [&](auto &pool) {
+        for (auto &[id, dev] : pool) configure_stem(id, dev);
+    };
+    configure_pool(machine.extra_psgs);
+    configure_pool(machine.gb_apus);
+    configure_pool(machine.pokeys);
+    configure_pool(machine.pwms);
+    configure_pool(machine.ps1_spus);
+    configure_pool(machine.ay_psgs);
+    configure_pool(machine.wave_psgs);
+    configure_pool(machine.mikey_audios);
+    configure_pool(machine.o2_audios);
+    configure_pool(machine.dsp_audios);
+    configure_pool(machine.extra_tias);
+    configure_pool(machine.vrc6_audios);
+    configure_pool(machine.opll_audios);
+    configure_pool(machine.dpc_audios);
 
     if (!evidence_dir.empty()) {
         std::error_code ec;
@@ -3432,6 +3476,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             write_wav_file(ed / "stem_atari2600_tia_audio.wav", tia_aligned, kAudioSampleRate, st_tia);
             write_wav_file(ed / "stem_snes_dsp_sdsp.wav", dsp_aligned, kAudioSampleRate, st_dsp);
             manifest["audio"]["sample_rate_hz"] = static_cast<int64_t>(kAudioSampleRate);
+            if (long_audio) manifest["audio"]["stem_limit_samples"] = static_cast<int64_t>(kAudioSampleRate * 30);
             put_stem("atari2600.tia_audio", st_tia, n_tia);
             put_stem("snes.dsp_sdsp", st_dsp, n_dsp);
             if (machine.audio_clocks.count("genesis.fm_ym2612")) {

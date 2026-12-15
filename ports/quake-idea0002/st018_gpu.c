@@ -164,6 +164,19 @@ static void deck(const Surface *a,int x,int y,int d)
     if (d+184<(mag(eye-z)*3>>1) || (a->side ? eye>=z : eye<=z)) return;
     ++visible;
     unsigned light=tint((a->side ? 121 : 139)-(d>>4));
+    unsigned page=0x90+a->material;
+#ifdef TIDEWORKS_CAMPAIGN
+    if (P->stage && !a->side) {
+        int tile=relay_tile(x>>8,y>>8);
+        if (tile==1 || tile==2) {
+            page=0x105+((P->circuits&tile) ? 2 : tile-1);
+            light=0x909090;
+        } else if (tile==3) {
+            page=0x108;
+            light=P->phase>=48 ? 0x1010ff : P->phase>=36 ? 0x1370ef : 0x917142;
+        }
+    }
+#endif
     /* GP0 interpolates UV in screen space. Shorten edges that recede
      * toward the horizon, keeping long edges across constant depth. */
     int step=d<400 ? 64 : d<790 ? 128 : 256;
@@ -174,7 +187,7 @@ static void deck(const Surface *a,int x,int y,int d)
         setup(&p[1],x+u+du,y+v,z,u+du,v);
         setup(&p[2],x+u+du,y+v+dv,z,u+du,v+dv);
         setup(&p[3],x+u,y+v+dv,z,u,v+dv);
-        polygon(p,0x90+a->material,light,240);
+        polygon(p,page,light,240);
     }
 }
 
@@ -285,7 +298,11 @@ void boot(void)
             continue;
         }
         __asm__ volatile ("" ::: "memory");
+#ifdef TIDEWORKS_CAMPAIGN
+        if (indexed!=P->stage+1) { build_index(); indexed=P->stage+1; }
+#else
         if (!indexed) { build_index(); indexed=1; }
+#endif
         draw();
         __asm__ volatile ("" ::: "memory");
         JOB->complete=request;

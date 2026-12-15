@@ -1,6 +1,6 @@
 # IDEA-0002 Quake I Source Port Build & Verification
 
-Start with the [v9 playable level](idea0002-tideworks.md) and
+Start with the [two-stage v10 campaign](idea0002-tideworks.md) and
 [guest-only build](idea0002-operator-guide.md). The
 [v7 score and gate commands](idea0002-music.md) still exercise the 35-master Sluice
 guest with a compiled ST018 visibility worker that switches the original

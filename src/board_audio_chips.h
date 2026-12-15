@@ -25,6 +25,7 @@ public:
     uint64_t chip_hz = 0; // A paired CPU need not run at the PSG clock.
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         tone_period.fill(0);
@@ -118,7 +119,7 @@ public:
             pcm_acc += elapsed * out_rate;
             while (pcm_acc >= cpu_hz) {
                 pcm_acc -= cpu_hz;
-                if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(current_sample());
+                if (stem_pcm.size() < stem_limit) stem_pcm.push_back(current_sample());
             }
         }
     }
@@ -150,6 +151,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         for (auto &c : ch) c = Channel{};
@@ -246,7 +248,7 @@ public:
         while (pcm_acc >= z80_clock_hz) {
             pcm_acc -= z80_clock_hz;
             int16_t s = step_sample(static_cast<double>(out_rate));
-            if (stem_pcm.size() < 44100 * 15) {
+            if (stem_pcm.size() < stem_limit) {
                 stem_pcm.push_back(s);
             }
         }
@@ -268,6 +270,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         audf.fill(0);
@@ -338,7 +341,7 @@ public:
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
             int16_t s = step_sample(chip_hz ? chip_hz : clock_hz, out_rate);
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(s);
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(s);
         }
     }
 };
@@ -356,6 +359,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         ctrl = 0;
@@ -400,7 +404,7 @@ public:
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
             int16_t s = step_sample(static_cast<double>(out_rate));
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(s);
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(s);
         }
     }
 };
@@ -426,6 +430,7 @@ public:
     bool muted = false;
     uint64_t pcm_acc = 0;
     std::vector<int16_t> stem_pcm;
+    uint32_t stem_limit = 44100 * 15;
 
     void reset() {
         for (auto &v : voices) v = Voice{};
@@ -499,7 +504,7 @@ public:
         while (pcm_acc >= clock_hz) {
             pcm_acc -= clock_hz;
             int16_t s = step_sample(static_cast<double>(out_rate));
-            if (stem_pcm.size() < 44100 * 15) stem_pcm.push_back(s);
+            if (stem_pcm.size() < stem_limit) stem_pcm.push_back(s);
         }
     }
 };

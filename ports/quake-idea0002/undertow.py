@@ -86,7 +86,8 @@ def compose():
     return sorted(notes)
 
 
-def emit_player(a, abi, shared, *, notes=None, pulses=PULSES, duration_us=DURATION_US):
+def emit_player(a, abi, shared, *, notes=None, pulses=PULSES, duration_us=DURATION_US,
+                second_score=None):
     """68000 poll routine, clobbers D0-D5 and A0-A1. Each packet begins with a delta and DBRA count."""
     timer = abi["m68k_timer_us"]
     ports = abi["m68k_sound_ports"]
@@ -148,6 +149,13 @@ def emit_player(a, abi, shared, *, notes=None, pulses=PULSES, duration_us=DURATI
     a.label("music_return")
     a.rts()
 
+    _packets(a, ports, mailboxes, shared, notes, pulses, duration_us, "")
+    if second_score is not None:
+        _packets(a, ports, mailboxes, shared, second_score["notes"], second_score["pulses"],
+                 second_score["duration_us"], "relay_")
+
+
+def _packets(a, ports, mailboxes, shared, notes, pulses, duration_us, prefix):
     events = defaultdict(dict)
     ends = {}
     for pulse, part, note, hold, gain in compose() if notes is None else notes:
@@ -166,10 +174,10 @@ def emit_player(a, abi, shared, *, notes=None, pulses=PULSES, duration_us=DURATI
         return (pulse * duration_us + pulses // 2) // pulses
     for index, pulse in enumerate(times):
         if pulse == 0:
-            a.label("music_start")
+            a.label(prefix + "music_start")
         if pulse == pulses // 2:
-            a.label("music_gate")
-        a.label(f"packet_{index}")
+            a.label(prefix + "music_gate")
+        a.label(prefix + f"packet_{index}")
         frame = events[pulse]
         if pulse in (0, pulses // 2):
             # Reset stale notes on loop and the alternate entrance.
@@ -187,7 +195,7 @@ def emit_player(a, abi, shared, *, notes=None, pulses=PULSES, duration_us=DURATI
                 writes.append(struct.pack(">IH", address | ((width - 1) << 31), data))
         following = times[index + 1] if index + 1 < len(times) else pulses
         a.emit_bytes(struct.pack(">IH", us(following) - us(pulse), len(writes) - 1) + b"".join(writes))
-        a.fixups.append((len(a.buf), "abs32", f"packet_{(index + 1) % len(times)}", a.pc))
+        a.fixups.append((len(a.buf), "abs32", prefix + f"packet_{(index + 1) % len(times)}", a.pc))
         a.emit_bytes(bytes(4))
 
 

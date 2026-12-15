@@ -141,8 +141,8 @@ private:
         switch (op) {
         case 0x00: case 0x01: case 0xe1: case 0xe2: case 0xe3:
         case 0xe4: case 0xe5: case 0xe6: return 1;
-        case 0x02: case 0x60: case 0xa0: return 3;
-        case 0x20: case 0x64: case 0x65: return 4;
+        case 0x02: case 0x60: case 0x62: case 0xa0: return 3;
+        case 0x20: case 0x64: case 0x65: case 0x66: case 0x67: return 4;
         case 0x28: return 5;
         case 0x24: case 0x25: return 7;
         case 0x2c: case 0x2d: return 9;
@@ -161,7 +161,8 @@ private:
         case 0x02: fill(); break;
         case 0x20: case 0x28: case 0x24: case 0x25: case 0x2c: case 0x2d:
             polygon(); break;
-        case 0x60: case 0x64: case 0x65: rectangle(); break;
+        case 0x60: case 0x62: case 0x64: case 0x65: case 0x66: case 0x67:
+            rectangle(); break;
         case 0xa0:
             upload_x_ = packet_[1] & 1023;
             upload_y_ = (packet_[1] >> 16) & 511;
@@ -193,17 +194,41 @@ private:
         return static_cast<uint16_t>(vram_[a] | (vram_[a + 1] << 8));
     }
 
-    void store(unsigned x, unsigned y, uint16_t color, bool respect_mask = true) {
-        if (respect_mask) {
-            if ((mask_ & 2) && (read(x, y) & 0x8000)) return;
-            if (mask_ & 1) color |= 0x8000;
-        }
+    void write_vram(unsigned x, unsigned y, uint16_t color) {
         unsigned a = address(x, y);
         vram_[a] = static_cast<uint8_t>(color);
         vram_[a + 1] = static_cast<uint8_t>(color >> 8);
         if (bitmap_) bitmap_[a >> 7] |= static_cast<uint8_t>(1u << ((a >> 4) & 7));
         if (a + 2 > high_water_written_offset) high_water_written_offset = a + 2;
         ++pixels_written;
+    }
+
+    uint16_t blend(uint16_t back, uint16_t front) const {
+        // Treat each five-bit channel separately. Keep the source mask bit
+        // out of the arithmetic and round down once per channel.
+        unsigned result = front & 0x8000;
+        for (unsigned shift = 0; shift < 15; shift += 5) {
+            int b = (back >> shift) & 31, f = (front >> shift) & 31;
+            switch ((mode_ >> 5) & 3) {
+            case 0: b = (b + f) / 2; break;
+            case 1: b += f; break;
+            case 2: b -= f; break;
+            case 3: b += f / 4; break;
+            }
+            result |= static_cast<unsigned>(std::clamp(b, 0, 31)) << shift;
+        }
+        return static_cast<uint16_t>(result);
+    }
+
+    void store(unsigned x, unsigned y, uint16_t color, bool translucent = false) {
+        // Blending and mask protection share one destination fetch.
+        if (translucent || (mask_ & 2)) {
+            uint16_t back = read(x, y);
+            if ((mask_ & 2) && (back & 0x8000)) return;
+            if (translucent) color = blend(back, color);
+        }
+        if (mask_ & 1) color |= 0x8000;
+        write_vram(x, y, color);
     }
 
     void upload_pixel(uint16_t color) {
@@ -228,7 +253,7 @@ private:
         uint16_t color = solid(packet_[0]);
         for (unsigned y = 0; y < height; ++y)
             for (unsigned x = 0; x < width; ++x)
-                store(x0 + x, y0 + y, color, false);
+                write_vram(x0 + x, y0 + y, color);
     }
 
     // 4/8-bit pages use packed indices. Transparency is tested after the
@@ -272,7 +297,9 @@ private:
             color = static_cast<uint16_t>((color & 0x8000) | channel(0) |
                                           (channel(1) << 5) | (channel(2) << 10));
         }
-        store(x, y, color);
+        // A semi-transparent sprite may mix opaque and blended texels.
+        // E6 force-mask must not make an opaque texel blend.
+        store(x, y, color, (packet_[0] & 0x02000000) && (color & 0x8000));
     }
 
     void rectangle() {
@@ -292,7 +319,7 @@ private:
             int u = u0;
             for (int x = left; x < right; ++x, u += du) {
                 if (textured) textured_pixel(x, y, u, v, false);
-                else store(x, y, color);
+                else store(x, y, color, (packet_[0] & 0x02000000) != 0);
             }
         }
     }

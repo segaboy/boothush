@@ -1,4 +1,34 @@
-# Music for The Sluice
+# Music for Tideworks
+
+## Level two · Ode to Joy
+
+The [second score](../ports/quake-idea0002/relay_music.py) uses the
+opening two phrases of the *Ode to Joy* melody from the finale of Ludwig
+van Beethoven’s Symphony No. 9, Op. 125. The
+[IMSLP catalog](https://imslp.org/wiki/Symphony_No.9%2C_Op.125_%28Beethoven%2C_Ludwig_van%29)
+identifies the Schott first edition, Mainz, 1826, plate 2322, as public
+domain. The melody was entered as notes. The voicings, arpeggios and
+percussion were written for Tideworks. No recording, third-party
+arrangement or imported MIDI is used.
+
+The D major arrangement contains 437 note events at 128 BPM. The first
+four bars end on E. The gate cues the second phrase at pulse 256, where
+the SNES melody jumps up an octave against the VRC7 and the PlayStation
+kick joins the Atari percussion. The repeat resolves to D. The second
+half uses all 36 sound sources. The complete loop spans 512 pulses, or
+15 seconds. Both scores share the six workers’ pitch tables, so the
+same pitch on each worker must retain its gain across levels unless the
+command encodes gain separately, as the SPC700 does.
+
+The campaign uses the same 68000 to relay messages for three gameplay
+processors. A single byte at Genesis RAM offset `0x600` selects Grieg
+before or after the first gate (0 or 1) and Beethoven before or after
+the second (2 or 3). The conductor checks for a change before dispatching
+music. The two scores loop independently. The 3DO effects voice also
+plays the pickup cue when a pad first comes online. The six sound
+workers remain active across the transition. See the
+[campaign capture](idea0002-tideworks.md#reproduce-the-campaign) for
+the extended WAV and replay checks.
 
 ## Tideworks 3D • In the Hall of the Mountain King
 

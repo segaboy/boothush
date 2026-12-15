@@ -27,14 +27,16 @@ def main():
         fixture_wad(folder / "test.wad")
         v8 = build(folder / "guest", folder / "test.wad", ensemble=True)
 
-        def run(board, images, us, expected):
-            words = 20 if board == BOARD else 27
+        def run(board, images, us, expected, *, campaign=False):
+            words = 39 if campaign else 20 if board == BOARD else 27
             ticks = 100000000 if board == BOARD else 200000000
+            timeout = 80 if campaign else 30
             proc = subprocess.run([
-                exe, "--machine", "custom", "--board", board, "--images", images,
-                "--play-window", "--ticks", str(ticks), "--timeout-ms", "30000",
+                exe, *(["--test-campaign"] if campaign else []),
+                "--machine", "custom", "--board", board, "--images", images,
+                "--play-window", "--ticks", str(ticks), "--timeout-ms", str(timeout * 1000),
                 "--until-us", str(us), "--inspect-bank", f"3do.dram_2m:0x10000:{words * 4}",
-            ], capture_output=True, text=True, timeout=35,
+            ], capture_output=True, text=True, timeout=timeout + 5,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if proc.returncode:
                 raise RuntimeError((proc.stdout + proc.stderr)[:500])
@@ -46,11 +48,10 @@ def main():
                     result["input_accounting"]["scheduled"] or result["trace"]["dropped"]):
                 raise AssertionError((result["status"], play, result["input_accounting"]))
             if board == BOARD10 and expected == "window_closed":
-                # Escape is posted after the 115th script step, counting
-                # spawn as step 1. Only odd publications advance the script.
+                # Only odd publications advance the script.
                 video = result["video"]
                 gpu = result["devices"]["ps1.gpu"]
-                if (video["source"] != "ps1.gpu" or video["published_frames"] != 229 or
+                if (video["source"] != "ps1.gpu" or video["published_frames"] != (547 if campaign else 229) or
                         gpu["display_disabled"] or not gpu["gp0_st018"] or not gpu["gp0_arm60"]):
                     raise AssertionError((video, gpu))
             return struct.unpack(f"<{words}i", bytes.fromhex(result["inspections"][0]["bytes"]))
@@ -85,7 +86,12 @@ def main():
 
         check_jump_route(BOARD9, build(folder / "guest-3d", folder / "test.wad", ensemble=True, three_d=True))
         check_jump_route(BOARD10, build(folder / "guest-gpu", folder / "test.wad", ensemble=True, gpu=True))
-        print("Hidden Win32 messages verified J release, focus loss and all three Tideworks victories.")
+        images = build(folder / "campaign", folder / "test.wad", campaign=True)
+        both = run(BOARD10, images, 20000000, "window_closed", campaign=True)
+        if (both[:8] != (2944, 3440, 64, 100, 1, 1, 1, 1) or both[11] != 156 or
+                both[27:29] != (1, 3) or both[37] != 109 or both[19]):
+            raise AssertionError(both)
+        print("Hidden Win32 messages verified focus loss, J release and both campaign exits.")
     return 0
 
 

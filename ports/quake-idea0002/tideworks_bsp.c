@@ -5,8 +5,8 @@
  */
 #include "play_sim.h"
 
-#define MAP ((const uint32_t *)0x40000)
-#define SIZE (*(const uint32_t *)0x3fffc)
+#define MAP ((const uint32_t *)(0x40000+WORLD_OFFSET))
+#define SIZE (*(const uint32_t *)(0x3fffc+WORLD_OFFSET))
 #ifdef TIDEWORKS_3D
 #include "surface.h"
 #define MAX_PLANES 64
@@ -121,7 +121,7 @@ int load_map(void)
     if (!entities || !load_entities(entities,n,origins)) return 11;
     /* Objects must agree with the map used by the material renderer.
      * Keep collision independent so malformed hulls can be diagnosed. */
-    const char *grid=(const char *)0x38000;
+    const char *grid=(const char *)(0x38000+WORLD_OFFSET);
     for (int i=0; i<6; ++i) {
         int x=origins[2*i]>>8, y=origins[2*i+1]>>8;
         if (grid[16*y+x] != "....45"[i]) return 12;

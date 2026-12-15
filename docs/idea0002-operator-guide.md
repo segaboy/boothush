@@ -1,6 +1,6 @@
 # IDEA-0002 Operator Guide
 
-For the playable level, see [Tideworks](idea0002-tideworks.md).
+For the two-stage campaign and earlier builds, see [Tideworks](idea0002-tideworks.md).
 The v10, v9 and v8 launchers opt into a window and audio. The same images support
 headless replay, inspection, frame capture and stream verification.
 The v10 [PS1 GPU reference](idea0002-ps1-gpu.md) covers the shared
@@ -22,6 +22,19 @@ suite excludes these and adds a preflight to reject a stale host WAD helper.
 See [Linux build](linux-build.md) for the GNU Make equivalent.
 
 ## Custom machine evidence
+
+With `--machine custom --evidence DIR`, add `--long-audio` once to extend
+all 44,100 Hz mono stem buffers to 1,323,000 samples each (30 seconds).
+The default stays at 15 seconds for devices other than the NES APU,
+which already holds 30 seconds. Extended manifests add
+`audio.stem_limit_samples`. This flag increases memory and disk use.
+At capacity, 36 WAV stems and the mix take about 98 MB before video.
+Use `--until-us` to bound the run independently. Check
+`audio.truncated`, each stem's `expected_samples`, `source_samples`,
+`dropped_samples` and `padded_samples`. Use a deadline slightly below
+30 seconds to leave room for instruction-boundary overshoot.
+The flag requires evidence and is incompatible with both `--play-window`
+and `--check-stream`, which drain the audio buffers during execution.
 
 See [Undertow](idea0002-music.md) for the v7 board generation check,
 standalone music preview, `mix_q8` gains, individual mutes and paired
