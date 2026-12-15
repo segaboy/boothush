@@ -44,6 +44,7 @@ byte per channel in the same order.
 | `02` | Fill. Align X down and width up to multiples of 16 after masking to ten bits. Mask height to nine bits. Zero size skips drawing. Ignore clipping, offset and E6. |
 | `20`, `28` | Flat opaque triangle or quad. Quads split into vertices 1/2/3 and 2/3/4. |
 | `24`, `25`, `2C`, `2D` | Textured triangle or quad. Even opcodes modulate and odd opcodes use raw color. Alternate XY and UV words. UV1 carries CLUT in its high half and UV2 updates the low nine page bits in E1. |
+| `2E`, `2F` | Semi-transparent textured quads. Send nine words as for `2C` or `2D`. The first form modulates and the second takes raw texels. UV2 sets the blend mode as part of the page. |
 | `60`, `64`, `65` | Variable rectangles, respectively flat, modulated and raw. Textured sprites use E1 and a single UV/CLUT word after XY. Width and height use ten and nine bits respectively. |
 | `62`, `66`, `67` | Semi-transparent forms of the same variable rectangles. The packet layouts are unchanged. E1 bits 5–6 select the blend mode. |
 | `A0` | CPU upload. Destination XY and width/height precede the payload. A zero masked dimension means 1024 or 512. Consume each low halfword first, continuing across rows until the rectangle is full. Ignore the final high halfword for an odd area. Both axes wrap. |
@@ -59,16 +60,25 @@ written pixels and counters survive. Abort cancels only the stream in
 progress. Acknowledge has no effect because interrupt generation is absent.
 Other commands, DMA directions and display modes report a
 `ps1_gpu_command` bus fault with the offending word. This includes
-semi-transparent polygons, fixed-size rectangles, lines, Gouraud shading,
-VRAM blits and readback.
+semi-transparent triangles, semi-transparent untextured quads,
+fixed-size rectangles, lines, Gouraud shading, VRAM blits and readback.
 
-## Blending a rectangle
+## Blending rectangles and textured quads
 
 Use `62` to overlay a flat color. Use `66` for a modulated sprite or
-`67` for a raw sprite. For either sprite, a zero texel leaves the frame
+`67` for a raw sprite. Use `2E` and `2F` for the equivalent textured quads.
+On all four textured commands a zero texel leaves the frame
 untouched. The GPU blends a nonzero texel only when its bit 15 (STP)
 is set. Otherwise it writes the texel opaquely. Indexed textures take STP
 from the palette entry. Modulation precedes blending.
+
+For quads, follow the command and color with four XY and UV pairs.
+Place the CLUT selector in the upper half of word 3 and the texture
+page in the upper half of word 5, counting the command as word 1.
+The page's bits 6–5 override the previous blend mode. For example, the
+guest probe uses page `000A` to average raw colors and page `006A` to
+add modulated colors at quarter strength. It verifies both triangles
+share a diagonal without applying the blend twice.
 
 The table shows the model's per-channel operations on the existing
 destination B and incoming color F. The GPU clamps to 0–31 after each
@@ -103,7 +113,7 @@ starts on a 64-word X and 256-row Y boundary. Four- and eight-bit indices
 are packed low first and select a 16-word-aligned CLUT. Depths 2 and 3
 read direct 15-bit color. Only a resolved word of zero skips a pixel.
 `8000` is opaque black on opaque commands and blended black on
-semi-transparent sprites. For each modulated channel, multiply the five-bit
+semi-transparent sprites and textured quads. For each modulated channel, multiply the five-bit
 texel by the command byte, discard four low bits, add any 4×4 dither
 adjustment and clamp to 0–255 before dropping the last three bits.
 `808080` preserves intensity without dithering. Only modulated polygons
@@ -142,6 +152,15 @@ each segment's exact byte range and retains the word counts above. Textured
 triangles compute one rounded-up 48-bit fractional reciprocal per triangle
 to reproduce the integer UV divisions. The guest probes check both axes
 wrapping, overlapping writes, UV half ties and maximum triangle extents.
+
+With both E6 bits clear, eight-bit indexed triangles intersect each row
+with the three inclusive or exclusive edge limits. The inner loop steps
+the same rounded UV numerators by addition. It reads the packed index,
+palette and any blend destination in raster order so overlapping VRAM
+remains live. Activity records one span per uninterrupted run of stores.
+Transparent gaps split the run. The read count includes two halfwords
+per covered sample and one extra per blended destination. A guest probe
+compares this path with the scalar four-bit path using identical texels.
 
 Run the [headless guest probes](../tests/tideworks_gpu.py) from a checkout
 with `BOOTHUSH_EXE` pointing to the v10-capable executable.

@@ -172,7 +172,7 @@ private:
         case 0x20: case 0x64: case 0x65: case 0x66: case 0x67: return 4;
         case 0x28: return 5;
         case 0x24: case 0x25: return 7;
-        case 0x2c: case 0x2d: return 9;
+        case 0x2c: case 0x2d: case 0x2e: case 0x2f: return 9;
         default: return 0;
         }
     }
@@ -186,7 +186,7 @@ private:
         switch (word >> 24) {
         case 0x00: case 0x01: break; // No texture cache to flush.
         case 0x02: fill(); break;
-        case 0x20: case 0x28: case 0x24: case 0x25: case 0x2c: case 0x2d:
+        case 0x20: case 0x28: case 0x24: case 0x25: case 0x2c: case 0x2d: case 0x2e: case 0x2f:
             polygon(); break;
         case 0x60: case 0x62: case 0x64: case 0x65: case 0x66: case 0x67:
             rectangle(); break;
@@ -299,6 +299,10 @@ private:
             dst[2*i] = static_cast<uint8_t>(color);
             dst[2*i + 1] = static_cast<uint8_t>(color >> 8);
         }
+        mark_span(a, count);
+    }
+
+    void mark_span(unsigned a, unsigned count) {
         const unsigned end = a + count * 2;
         if (bitmap_) {
             for (unsigned block = a >> 4; block <= ((end - 1) >> 4); ++block)
@@ -347,25 +351,28 @@ private:
         return read((clut & 63) * 16 + index, clut >> 6);
     }
 
+    static uint16_t modulate(uint16_t color, uint32_t command, int x, int y, bool dither) {
+        // Modulated polygons may dither before the final 8-to-5-bit
+        // conversion. Neither raw textures nor sprites do so.
+        static constexpr int adjustment[4][4] = {
+            {-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}
+        };
+        int bias = dither ? adjustment[y & 3][x & 3] : 0;
+        auto channel = [&](unsigned index) {
+            int component = (color >> (index * 5)) & 31;
+            int factor = (command >> (index * 8)) & 255;
+            int value = ((component * factor) >> 4) + bias;
+            return std::clamp(value, 0, 255) >> 3;
+        };
+        return static_cast<uint16_t>((color & 0x8000) | channel(0) |
+                                     (channel(1) << 5) | (channel(2) << 10));
+    }
+
     void textured_pixel(int x, int y, unsigned u, unsigned v, bool dither) {
         uint16_t color = texel(u, v);
         if (!color) return;
-        if (!(packet_[0] & 0x01000000)) {
-            // Modulated polygons may dither before the final 8-to-5-bit
-            // conversion. Neither raw textures nor sprites do so.
-            static constexpr int adjustment[4][4] = {
-                {-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}
-            };
-            int bias = dither ? adjustment[y & 3][x & 3] : 0;
-            auto channel = [&](unsigned index) {
-                int component = (color >> (index * 5)) & 31;
-                int factor = (packet_[0] >> (index * 8)) & 255;
-                int value = ((component * factor) >> 4) + bias;
-                return std::clamp(value, 0, 255) >> 3;
-            };
-            color = static_cast<uint16_t>((color & 0x8000) | channel(0) |
-                                          (channel(1) << 5) | (channel(2) << 10));
-        }
+        if (!(packet_[0] & 0x01000000))
+            color = modulate(color, packet_[0], x, y, dither);
         // A semi-transparent sprite may mix opaque and blended texels.
         // E6 force-mask must not make an opaque texel blend.
         store(x, y, color, (packet_[0] & 0x02000000) && (color & 0x8000));
@@ -414,7 +421,82 @@ private:
         int at(Vertex a, int x, int y) const {
             return (x - a.x) * step_x + (y - a.y) * step_y;
         }
+        // Intersect [lo, hi) with w + x*step_x >= threshold. Distances
+        // are relative to the leftmost column of the drawing box.
+        void clip(int w, int &lo, int &hi) const {
+            const int d = w - threshold;
+            if (d < 0) {
+                if (step_x <= 0) hi = 0;
+                else lo = (std::max)(lo, 1 + (-1 - d) / step_x);
+            } else if (step_x < 0) {
+                hi = (std::min)(hi, 1 + d / -step_x);
+            }
+        }
     };
+
+    // The biased UV numerators are affine in X and Y. Multiplication by the
+    // common reciprocal distributes across additions modulo 2^64. Values
+    // outside coverage may wrap. Every covered sample fits exactly.
+    template<bool Track>
+    void indexed_triangle(Vertex a, Vertex b, Vertex c, int left, int right, int top, int bottom,
+                          int area, uint64_t reciprocal) {
+        const Edge ea(b, c), eb(c, a), ec(a, b);
+        int wa = ea.at(b, left, top), wb = eb.at(c, left, top), wc = ec.at(a, left, top);
+        const uint64_t du = (ea.step_x * a.u + eb.step_x * b.u + ec.step_x * c.u) * reciprocal;
+        const uint64_t dv = (ea.step_x * a.v + eb.step_x * b.v + ec.step_x * c.v) * reciprocal;
+        const unsigned command = packet_[0], clut = packet_[2] >> 16;
+        const unsigned palette = address(0, clut >> 6), base = (clut & 63) * 32;
+        const unsigned page_x = (mode_ & 15) * 128, page_y = (mode_ & 16) * 16;
+        const bool raw = command & 0x01000000, semi = command & 0x02000000;
+        const bool dither = mode_ & 0x200;
+        const auto uw = u_window_, vw = v_window_;
+        unsigned samples = 0, blends = 0, last = 0;
+        auto *ram = vram_;
+        for (int y = top; y < bottom; ++y, wa += ea.step_y, wb += eb.step_y, wc += ec.step_y) {
+            int lo = 0, hi = right - left;
+            ea.clip(wa, lo, hi);
+            eb.clip(wb, lo, hi);
+            ec.clip(wc, lo, hi);
+            if (lo >= hi) continue;
+            samples += hi - lo;
+            uint64_t u = (wa * a.u + wb * b.u + wc * c.u + area / 2) * reciprocal + lo * du;
+            uint64_t v = (wa * a.v + wb * b.v + wc * c.v + area / 2) * reciprocal + lo * dv;
+            unsigned dst = address(left + lo, y), start = dst;
+            for (int x = left + lo; x < left + hi; ++x, dst += 2, u += du, v += dv) {
+                // Select the byte lane directly. Texture and palette reads
+                // stay live in raster order even when the target overlaps.
+                const unsigned byte = ((page_y + vw.apply(unsigned(v >> 48))) << 11) |
+                                      ((page_x + uw.apply(unsigned(u >> 48))) & 2047);
+                const unsigned p = palette | ((base + 2 * ram[byte]) & 2047);
+                uint16_t color = uint16_t(ram[p] | (ram[p + 1] << 8));
+                if constexpr (Track) last = (std::max)({last, byte & ~1u, p});
+                if (!color) {
+                    if (start < dst) mark_span(start, (dst - start) / 2);
+                    start = dst + 2;
+                    continue;
+                }
+                if (!raw) color = modulate(color, command, x, y, dither);
+                if (semi && (color & 0x8000)) {
+                    color = blend(uint16_t(ram[dst] | (ram[dst + 1] << 8)), color);
+                    ++blends;
+                    if constexpr (Track) last = (std::max)(last, dst);
+                }
+                ram[dst] = uint8_t(color);
+                ram[dst + 1] = uint8_t(color >> 8);
+            }
+            if (start < dst) mark_span(start, (dst - start) / 2);
+        }
+        texture_words += 2 * samples;
+        vram_reads += 2 * samples + blends;
+        if constexpr (Track) {
+            // ByteFootprint stores a total and a high-water mark for reads.
+            // Both index and CLUT accesses are physical halfword transfers.
+            if (samples) {
+                activity_->read_bytes += 2 * (2 * samples + blends);
+                activity_->read_end = (std::max)(activity_->read_end, uint64_t(last + 2));
+            }
+        }
+    }
 
     void triangle(Vertex a, Vertex b, Vertex c, bool textured) {
         ++triangles;
@@ -444,6 +526,12 @@ private:
         // than the minimum gap 1/area to the next integer. Products fit in
         // 64 bits since the true coordinate is at most 255.5.
         const uint64_t reciprocal = textured ? ((UINT64_C(1) << 48) + area - 1) / area : 0;
+        if (textured && (mode_ & 0x180) == 0x80 && !mask_) {
+            if (!activity_)
+                return indexed_triangle<false>(a, b, c, left, right, top, bottom, area, reciprocal);
+            if (activity_->capacity >= kVramBytes)
+                return indexed_triangle<true>(a, b, c, left, right, top, bottom, area, reciprocal);
+        }
         for (int y = top; y < bottom; ++y) {
             int wa = row_a, wb = row_b, wc = row_c;
             for (int x = left; x < right; ++x,

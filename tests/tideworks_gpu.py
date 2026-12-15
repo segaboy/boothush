@@ -299,6 +299,69 @@ class GpuTests(unittest.TestCase):
         self.assertEqual((gpu["uploads"], gpu["triangles"], gpu["pixels_written"]), (2, 2, 13))
         self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 8)
 
+    def test_translucent_quads_use_clut_stp_and_packet_blend_mode(self):
+        arm = Guest()
+        arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+        # Blue destination. The two 4bpp rows run in opposite directions.
+        # CLUT entries are STP red, opaque green, transparent and STP black.
+        arm.write(0, 0xe3000000, 0xe407ffff, 0x02ff0000, point(0, 0), pair(16, 4),
+                  0xa0000000, pair(512, 256), pair(4, 1), 0x03e0801f, 0x80000000,
+                  0xa0000000, pair(640, 0), pair(1, 2), 0x01233210,
+                  # Raw with zero command color. Average only STP entries.
+                  0x2f000000, point(0, 0), 0x40200000, point(4, 0), 0x000a0004,
+                  point(0, 2), 0x0200, point(4, 2), 0x0204,
+                  # Modulate by half, then add at quarter strength. Force
+                  # the mask on writes without blending the green entry.
+                  0xe6000001,
+                  0x2e404040, point(8, 2), 0x40200000, point(12, 2), 0x006a0004,
+                  point(8, 4), 0x0200, point(12, 4), 0x0204)
+        arm.code.extend((0xe3a03405, 0xe5831008))
+        result, rgb = self.boot((arm.image(), Guest(worker=True).image()))
+        raw = [(123, 0, 123), GREEN, BLUE, (0, 0, 123)]
+        modulated = [(24, 0, 255), (0, 123, 0), BLUE, BLUE]
+        for offset, row in ((0, raw), (1944, modulated)):
+            self.assertEqual(rgb[offset:offset + 12], b"".join(map(bytes, row)))
+            self.assertEqual(rgb[offset + 960:offset + 972], b"".join(map(bytes, reversed(row))))
+        self.assertEqual(result["inspections"][1]["bytes"], "0fbce003")
+        mask = bytes.fromhex(result["inspections"][2]["bytes"])
+        self.assertEqual(struct.unpack("<4H", mask), (0xfc03, 0x81e0, 0x7c00, 0xfc00))
+        gpu = result["devices"]["ps1.gpu"]
+        self.assertFalse(gpu["pending"])
+        self.assertEqual((gpu["gp0_words"], gpu["triangles"], gpu["uploads"]), (33, 4, 2))
+        # A shared diagonal must never blend twice. Each covered pixel
+        # reads an index and a CLUT word. Only eight read the destination.
+        self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 16 * 2 + 8)
+        self.assertEqual(gpu["pixels_written"], 64 + 6 + 12)
+
+    def test_indexed_triangle_spans_match_scalar_coverage_and_traffic(self):
+        # Load the same image in both 4bpp and 8bpp formats. Only the
+        # texture page changes. Exercise clipped, dithered draws with
+        # negative UV slopes, transparent gaps, and mixed STP entries.
+        def draw(page, track):
+            arm = Guest()
+            arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+            arm.write(0, 0xe3000000 | X | (Y << 10),
+                      0xe4000000 | (X + 29) | ((Y + 22) << 10), 0xe1000200,
+                      0x02ff0000, point(0, 0), pair(32, 24),
+                      0xa0000000, pair(512, 256), pair(4, 1), 0x03e0801f, 0x80000000,
+                      0xa0000000, pair(640, 0), pair(1, 2), 0x01233210,
+                      0xa0000000, pair(704, 0), pair(2, 2), 0x03020100, 0x00010203)
+            for i, cmd in enumerate((0x2c, 0x2d, 0x2e, 0x2f)):
+                y = 6 * i
+                arm.write(0, (cmd << 24) | 0x808155,
+                          point(-3, y - 2), 0x40200103, point(25, y + 1), (page | (i << 5)) << 16,
+                          point(7, y + 7), 3, point(36, y + 9), 0x0100)
+            arm.code.extend((0xe3a03405, 0xe5831008))
+            return self.boot((arm.image(), Guest(worker=True).image()), activity=track)
+
+        reference, expected = draw(0x0a, True)
+        for track in (False, True):
+            result, rgb = draw(0x8b, track)
+            self.assertEqual(rgb, expected)
+            self.assertEqual(result["devices"]["ps1.gpu"], reference["devices"]["ps1.gpu"])
+            if track:
+                self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
+
     def test_flat_blend_modes_and_protected_destination(self):
         arm = Guest()
         arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
