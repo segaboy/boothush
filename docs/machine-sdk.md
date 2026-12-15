@@ -1,0 +1,105 @@
+# Generating and testing a custom machine
+
+Use [sdk/boothush.py](../sdk/boothush.py) from Python 3.9 or later. It uses
+the standard library and the BootHush executable. Every run is headless.
+For a player that feeds controls and displays the guest one step at a time,
+use the [C interface](board-api.md).
+
+Use UTF-8 for the JSON files. The Windows tests exercise spaces and
+non-ASCII names in machine, lock, image and evidence paths.
+
+## From checkboxes to a running guest
+
+Run this example from the repository root with the path to your build's
+`boothush` executable as the first script argument. It creates temporary
+files only. The Atari 7800 CPU executes a short original 6502 program
+loaded into Dreamcast main RAM. The observed byte is a guest store.
+
+```python
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, "sdk")
+from boothush import BootHush
+
+bh = BootHush(sys.argv[1])
+base = Path("boards/idea0002-full-v17.lock.json")
+catalog = bh.catalog(base)
+chips = {row["instance_id"]: row for row in catalog["instances"]}
+cpu, ram = "atari7800.cpu_6502c", "dreamcast.main_ram_16m"
+for chip in (cpu, ram):
+    assert chips[chip]["implemented"]
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    machine, guest, images = root / "sally.bhm", root / "guest.bin", root / "images.json"
+    report = bh.write_machine(machine, base, [cpu, ram], boot_cpu=cpu,
+                              base_sha256=catalog["lock_sha256"])
+    lock = bh.resolve(machine, root / "sally.lock.json")
+    assert report["lock_sha256"] == lock["lock_sha256"]
+    # LDA #$5a, STA $0321, JMP $0205
+    guest.write_bytes(bytes.fromhex("a9 5a 8d 21 03 4c 05 02"))
+    bh.write_images(images, machine, [
+        dict(target_id=ram, cpu_id=cpu, path=guest, offset=512, entry_pc=512)
+    ])
+    result = bh.run(machine, images, ticks=100, inspect=[(ram, 0x321, 1)])
+    assert result["inspections"][0]["bytes"] == "5a"
+    print(result["status"], result["lock_sha256"])
+```
+
+## Contract for a separate machine editor
+
+1. Pick a trusted base lock. Call `catalog(lock)` and group instances by
+   `donor_id` and `role`. Keep `instance_id` as the checkbox value.
+   `implemented` describes backend availability. Filter on
+   `implemented` and `programmable` for boot CPU candidates. Guest code,
+   mappings and dependencies still determine what actually runs.
+2. Pass the selected IDs as a list or use `"all"`. Pass additional fields
+   from the [machine JSON Schema](boothush.machine.v1.schema.json) as
+   keyword arguments to `write_machine(destination, base, hardware, **options)`.
+   Pass the catalog's `lock_sha256` as `base_sha256` to detect changes
+   since the form loaded. If omitted, the SDK obtains the digest at save time.
+   The SDK stores paths relative to each output file where possible.
+3. `write_machine` runs BootHush validation on a temporary sibling before
+   creating the destination, then returns the validation report. Paths
+   passed to the SDK use the calling process's working directory. Create
+   the parent directory beforehand. `validate(machine)` accepts an existing
+   machine or lock. `resolve(machine, destination)` saves the expanded lock
+   for review or packaging. Its digest identifies the effective board.
+   For a machine document, show `summary.auto_added` and
+   `summary.address_maps` after validation so the user can review extra
+   dependencies and the actual memory layout before generating guest code.
+4. `write_images(destination, machine, images, *, mix_q8=None)` accepts an iterable of
+   image descriptor dictionaries and returns the saved manifest. Use
+   `target_id`, `path` and the existing guest-specific loader fields.
+   A supplied `sha256` must match the image. The SDK records a SHA-256
+   per file and binds the manifest to the effective board. The emulator
+   checks both when loading. It also checks segment ranges and guest entry
+   requirements, which cannot be verified by the form alone. The optional
+   `mix_q8` dictionary takes integer gains for `master` and clocked sound
+   device IDs. A value of 256 means unity gain.
+5. `run(machine, images, *, ticks, timeout_ms=10000, until_us=None,
+   replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False)`
+   returns the run report. Set a positive tick ceiling. With `until_us`,
+   reaching the tick ceiling first is an unsuccessful run. To save evidence,
+   supply a new directory path. `video_fps` requires evidence. Pass a
+   scheduled input JSON path as `replay` and up to 128
+   `(bank_id, byte_offset, byte_count)` inspections of 1–4096 bytes each.
+   `strict_full=True` requests the CLI's full backend check.
+
+The SDK refuses to overwrite existing destinations. Catch `BoardError`
+for CLI failures and inspect its `returncode`, `report` and `stderr`.
+Present `report.get("error_code")`, `dependency_chain` and `remedies`
+when supplied. A guest fault or timeout may carry a full run report.
+Local file errors, invalid Python arguments and outer process timeouts
+raise standard Python exceptions. The process timeout is 30 seconds for
+metadata commands, or the guest wall budget plus 30 seconds for runs.
+Only load trusted local descriptions and manifests, which can reference
+other files on your computer.
+
+To repeat the checks, run
+`python -B tests/test_machine_sdk.py PATH_TO_BOOTHUSH`. It includes
+individual resolution checks for each implemented programmable CPU in
+the v17 catalog. The guest execution tests cover the Atari CPU paired
+with Dreamcast RAM and an NES guest on the existing v10 lock.

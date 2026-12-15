@@ -1,5 +1,45 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-15 Runtime mainboards and host API
+
+The [machine specification](machines.md) and [editor SDK](machine-sdk.md)
+use existing, hash-checked board locks as expandable inventories. The v17
+reference fingerprint is
+`ccd62e0b46571c147eb3a003a2752845d5a98f9e26393ccba72623d0a9082c54`.
+All 26 donor selections and each of the 39 implemented processors exposing
+a toolchain contract resolved independently. These are structural tests.
+The reference reports 229 implemented entries of 254. The separate v10
+campaign results below apply to that older board.
+
+In the [guest examples](../examples/machine_guests.py), the Atari guest
+reached physical offset `0xffffff`. The NES guest drove an SN76489 and
+YM2612 without the donor CPUs, producing 3,695 samples per captured stem.
+No listening test was performed. The six-CPU example returned `46` and
+`66` hex for initial bytes `41` and `61`. Physical inspections show the
+intermediate requests and responses. The [ship example](machine-player.md)
+produced identical final RGB bytes through CLI replay and C host input.
+These checks used model time and synthetic input.
+
+Windows Release with LLVM-MinGW, Ninja, guest-only mode and the optional
+music-loop test passed all 46 CTest targets. Python discovery inside that
+run reported 462 tests including 31 skips for optional inputs, host-specific
+paths and separately registered checks. The suite exposed a v15 regression
+in reuse of Saturn low RAM. The older PS1 transplant fixture passes again.
+The [installed C API](board-api.md) was also checked with a standalone CMake
+consumer. At 300,000 µs two v10 guest sessions agreed on 13,230 PCM samples
+and 230,400 RGB bytes. The full test pass used the following commands with
+the local optional test inputs and toolchain on PATH.
+
+```powershell
+cmake -S . -B out/idea0002-audit-v6 -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBOOTHUSH_GUEST_ONLY=ON -DBOOTHUSH_TEST_MUSIC_LOOP=ON
+cmake --build out/idea0002-audit-v6 -j 5
+ctest --test-dir out/idea0002-audit-v6 -j 3 --output-on-failure --output-log out/machine-final.log
+```
+
+The new [host build jobs](../.github/workflows/build.yml) run a smaller
+board-focused suite for each platform. Keep that result distinct from
+the full local regression above.
+
 ## 2026-12-15 Tideworks campaign on v10
 
 The [play guide](idea0002-tideworks.md) covers The Sluice and Relay,

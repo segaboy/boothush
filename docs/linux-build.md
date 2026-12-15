@@ -12,9 +12,7 @@ The headless Tideworks video replay uses generated artwork. It returns
 skip code 77 if Clang or ld.lld is unavailable, unless an explicit
 `BOOTHUSH_ARM_LLVM_BIN` override was supplied.
 
-BootHush's Windows build is unchanged. This page covers a second, headless build for Linux hosts, so that
-developers and automation can run the Mac 128K, 286 PC and NES profiles on a Linux workstation, VM or CI
-runner without Windows or Wine.
+Linux and Windows build from the same branch. The native Linux CLI includes custom boards and the fixed Mac 128K, PC/AT and NES profiles. Use `make -f Makefile.linux -j4 all board-api` for the CLI, `out/linux/libboothush_board.so` and the C host fixture. Link a host with `-Iinclude -Lout/linux -lboothush_board` and make the shared library available to the runtime loader. See the [C API](board-api.md) and [machine examples](../README.md#try-a-board). The host supplies graphics and audio presentation for an embedded session.
 
 ## What it is
 
@@ -22,22 +20,21 @@ runner without Windows or Wine.
 CMake is not required. A small Win32 compatibility layer in `platform/linux/shim/` supplies the Windows APIs
 that `src/main.c`, `src/video_capture.c` and the SHA-256 code in `src/x64_media.cpp` call: file I/O, timers,
 the Ctrl+C handler and SHA-256. The `wmain` entry point is wrapped by a UTF-8 `main`. The CLI, option set and
-JSON output are the Windows ones. No emulator source changed. Outside `platform/linux/`, only
-`scripts/run_human_session.py` (a file hash that also works on Python 3.10) and the Windows-only test skips differ: two tests
-skip on Linux for Windows named events, and two run on both hosts through the headless test window below.
+JSON output use the same guest contracts. Tests for Windows host features are platform-specific.
 
 ```sh
-make -f Makefile.linux -j4          # writes out/linux/boothush (set OUT=DIR to build elsewhere)
-out/linux/boothush --version
-make -f Makefile.linux -j4 check    # 15 C++ unit tests, then the Python suite against that binary
+make -f Makefile.linux -j4
+out/linux/boothush --board-validate boards/atari-dreamcast.bhm
+make -f Makefile.linux -j4 BOOTHUSH_GUEST_ONLY=ON PYTHON_TEST_TIMEOUT=600 check
 ```
 
-Needs GCC 11 or later with C++20, GNU Make and Python 3.10 or later for the tests. Use a writable
-`BOOTHUSH_TEST_TMP`.
+Use a fresh build directory, GNU Make, a C++20 compiler and Python 3.10+.
+The ARM guest fixture needs Clang and ld.lld. The automated Linux job uses
+Ubuntu 24.04 and packages the emulator, shared library and examples.
 
-## Tested state
+## Earlier fixed-profile verification
 
-On Ubuntu 22.04 with GCC 11.4 and Python 3.10, `make check` passed: 15 C++ unit tests (device, x64
+Before custom-board integration, on Ubuntu 22.04 with GCC 11.4 and Python 3.10, `make check` passed: 15 C++ unit tests (device, x64
 model, NES CPU and the public NES C API) and 253 Python tests, 35 of them skipped (2 are the Windows-only
 tests below). It built the working tree that included the x64 firmware-model sources. The NES reference
 test (which needs `third_party/agnes`) is not wired into `Makefile.linux`. Guest results from this build are

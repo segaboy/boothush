@@ -8,14 +8,14 @@ CXX ?= g++
 OUT ?= out/linux
 OPT ?= -O2
 SHIM := platform/linux/shim
-INC := -I$(SHIM) -Isrc -Ithird_party/moira -Ithird_party/mame-i286
+INC := -I$(SHIM) -Isrc -Iinclude -Ithird_party/moira -Ithird_party/mame-i286
 CFLAGS := -std=gnu11 $(OPT) -Wall -Wextra -MMD -MP $(INC)
 CXXFLAGS := -std=gnu++20 $(OPT) -Wall -Wextra -Wno-unused-parameter -MMD -MP $(INC)
 MOIRA := $(addprefix third_party/moira/,Moira.cpp MoiraCore68000.cpp MoiraCore68010.cpp MoiraCore68020.cpp MoiraDebugger.cpp)
 I286 := $(addprefix third_party/mame-i286/,i286.cpp i86.cpp)
 DEVICES := $(addprefix src/,ega.cpp iwm.cpp mac_keyboard.cpp mac_mouse.cpp mac_mouse_trace.cpp mac_rtc.cpp pc_at_devices.cpp pcat_floppy.cpp pcat_hard_disk.cpp pcat_keyboard.cpp)
 X64 := $(addprefix src/,x64_media.cpp x64_pe_loader.cpp x64_soft_probe.cpp x64_boot_services.cpp x64_efi_memory.cpp x64_efi_guest.cpp)
-BOARD := src/board_resolver.cpp src/custom_board.cpp
+BOARD := src/board_resolver.cpp src/board_machine.cpp src/custom_board.cpp
 CORE_CXX := $(MOIRA) $(I286) $(DEVICES) $(X64) src/mac128k.cpp src/nes.cpp src/pc286.cpp $(BOARD)
 C_SRC := src/main.c src/video_capture.c platform/linux/live_stub.c platform/linux/media_convert_linux.c platform/linux/shim/shim.c platform/linux/shim/shim_main.c
 OBJ := $(patsubst %,$(OUT)/obj/%.o,$(CORE_CXX) $(C_SRC))
@@ -30,7 +30,10 @@ LIB_NES := $(OUT)/libnes.a
 obj = $(patsubst %,$(OUT)/obj/%.o,$(1))
 # Match the CMake board target. Retain dependency tracking for Moira's
 # headers even though they are third-party system includes for warnings.
-$(call obj,$(BOARD)): private CXXFLAGS := -std=gnu++20 $(OPT) -Wall -Wextra -Wpedantic -MD -MP -I$(SHIM) -Isrc -isystem third_party/moira
+$(call obj,$(BOARD)): private CXXFLAGS := -std=gnu++20 $(OPT) -Wall -Wextra -Wpedantic -MD -MP -I$(SHIM) -Isrc -Iinclude -isystem third_party/moira
+BOARD_API_OBJECTS := $(call obj,$(BOARD) $(MOIRA) platform/linux/shim/shim.c)
+$(BOARD_API_OBJECTS): private CXXFLAGS += -fPIC
+$(BOARD_API_OBJECTS): private CFLAGS += -fPIC
 $(LIB_DEVICES): $(call obj,$(DEVICES))
 $(LIB_X64MEDIA): $(call obj,src/x64_media.cpp src/x64_pe_loader.cpp src/x64_soft_probe.cpp)
 $(LIB_X64FW): $(call obj,src/x64_boot_services.cpp src/x64_efi_memory.cpp src/x64_efi_guest.cpp)
@@ -39,6 +42,13 @@ $(OUT)/lib%.a:
 	rm -f $@ && ar rcs $@ $^
 DEVICE_TESTS := ega mac_keyboard mac_mouse mac_rtc pc_at_devices pcat_floppy pcat_keyboard pcat_mouse
 TESTBIN := $(OUT)/tests
+.PHONY: board-api
+board-api: $(TESTBIN)/board_api_test
+$(OUT)/libboothush_board.so: $(BOARD_API_OBJECTS)
+	$(CXX) -shared -Wl,-z,defs -o $@ $^
+$(TESTBIN)/board_api_test: $(OUT)/obj/tests/board_api.c.o $(OUT)/libboothush_board.so
+	@mkdir -p $(TESTBIN)
+	$(CC) $< -L$(OUT) -lboothush_board -Wl,-rpath,'$$ORIGIN/..' -o $@
 $(TESTBIN)/%_test: tests/test_%.cpp $(LIB_DEVICES)
 	@mkdir -p $(TESTBIN)
 	$(CXX) $(CXXFLAGS) $< $(LIB_DEVICES) -o $@
@@ -81,13 +91,14 @@ CXX_TESTS := $(addprefix $(TESTBIN)/,$(addsuffix _test,$(DEVICE_TESTS)) x64_boot
 PYTHON ?= python3
 PYTHON_TEST_TIMEOUT ?= 300
 .PHONY: check
-check: all $(CXX_TESTS)
+check: all board-api $(CXX_TESTS)
 ifeq ($(BOOTHUSH_GUEST_ONLY),ON)
 	@test ! -f "$(OUT)/boothush_quake_wad_loader_test.exe" || { echo "Host WAD helper found beside BootHush. Use a fresh OUT directory."; exit 1; }
 endif
 	@set -e; for t in $(CXX_TESTS); do echo "== $$t"; timeout 60 $$t; done
 	@mkdir -p $(OUT)/tmp
-	BOOTHUSH_EXE="$(abspath $(OUT))/boothush" BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout $(PYTHON_TEST_TIMEOUT) $(PYTHON) -B -m unittest discover -v -s tests
+	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 90 $(PYTHON) -B tests/board_api_fixture.py "$(abspath $(TESTBIN))/board_api_test" || test $$? -eq 77
+	BOOTHUSH_EXE="$(abspath $(OUT))/boothush" BOOTHUSH_BOARD_LIBRARY="$(abspath $(OUT))/libboothush_board.so" BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout $(PYTHON_TEST_TIMEOUT) $(PYTHON) -B -m unittest discover -v -s tests
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 90 $(PYTHON) -B tests/tideworks_gpu.py "$(abspath $(OUT))/boothush"
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 210 $(PYTHON) -B tests/tideworks_video.py "$(abspath $(OUT))/boothush" || test $$? -eq 77
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 420 $(PYTHON) -B tests/tideworks_relay.py "$(abspath $(OUT))/boothush" || test $$? -eq 77

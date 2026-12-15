@@ -26,6 +26,10 @@ bool backend_is_implemented(const std::string &backend_kind);
 // Resolve a selection JSON file (and its referenced catalog) into a canonical lock document.
 ResolveReport resolve_board_from_file(const std::string &selection_path);
 
+// Accept a portable machine description or an already frozen board lock.
+ResolveReport resolve_machine_file(const std::string &path);
+ResolveReport resolve_machine_document(const JsonValue &doc, const std::string &path);
+
 // Validate an existing lock JSON file, checking canonical SHA-256 integrity and all hardware invariants.
 ResolveReport validate_board_lock_file(const std::string &lock_path);
 

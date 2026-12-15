@@ -2639,6 +2639,10 @@ static int dispatch_utf8_cli(int argc, wchar_t **argv, int (*fn)(int, const char
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc >= 2 && wcscmp(argv[1], L"--board-catalog") == 0) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return dispatch_utf8_cli(argc, argv, boothush_board_catalog_cli);
+    }
     if (argc >= 2 && wcscmp(argv[1], L"--board-resolve") == 0) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
         return dispatch_utf8_cli(argc, argv, boothush_board_resolve_cli);
@@ -2697,9 +2701,10 @@ int wmain(int argc, wchar_t **argv)
     }
     if (argc == 2 && wcscmp(argv[1], L"--help") == 0) {
         puts("BootHush Windows emulator\n"
-             "Custom board: --board-resolve SELECTION.json --output LOCK.json\n"
-             "              --board-validate LOCK.json [--report REPORT.json]\n"
-             "              --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
+             "Custom board: --board-catalog LOCK.json\n"
+             "              --board-resolve MACHINE.bhm|SELECTION.json --output LOCK.json\n"
+             "              --board-validate MACHINE.bhm|LOCK.json [--report REPORT.json]\n"
+             "              --machine custom --board MACHINE.bhm|LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
              "              --ticks N --timeout-ms N [--evidence DIR [--long-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
              "              [--video-fps 1..60] [--inspect-bank BANK:OFFSET:LENGTH] [--until-us N]\n"
              "              [--coalesce-polls] [--look-controls] [--play-window | --check-stream]\n"

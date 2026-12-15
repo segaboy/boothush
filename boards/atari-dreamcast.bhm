@@ -1,0 +1,11 @@
+{
+  "schema_version": "boothush.machine.v1",
+  "base": "idea0002-full-v17.lock.json",
+  "base_sha256": "ccd62e0b46571c147eb3a003a2752845d5a98f9e26393ccba72623d0a9082c54",
+  "board_id": "atari-dreamcast",
+  "boot_cpu": "atari7800.cpu_6502c",
+  "hardware": [
+    "atari7800.cpu_6502c",
+    "dreamcast.main_ram_16m"
+  ]
+}

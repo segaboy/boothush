@@ -1,0 +1,12 @@
+{
+  "schema_version": "boothush.machine.v1",
+  "base": "idea0002-full-v17.lock.json",
+  "base_sha256": "ccd62e0b46571c147eb3a003a2752845d5a98f9e26393ccba72623d0a9082c54",
+  "board_id": "nes-genesis",
+  "boot_cpu": "nes.cpu_2a03",
+  "hardware": [
+    "nes.cpu_2a03",
+    "genesis.psg_sn76489",
+    "genesis.fm_ym2612"
+  ]
+}

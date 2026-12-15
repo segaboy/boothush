@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BootHush machine v1",
+  "description": "A .bhm document. Get selectable IDs from --board-catalog on the base lock. Use --board-validate for semantic checks and the final lock digest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "base", "hardware"],
+  "properties": {
+    "schema_version": { "const": "boothush.machine.v1" },
+    "base": {
+      "description": "Path to a trusted board lock, absolute or relative to this machine file.",
+      "type": "string", "minLength": 1
+    },
+    "base_sha256": {
+      "description": "The base catalog's lock_sha256, computed over canonical content.",
+      "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64
+    },
+    "board_id": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,96}$" },
+    "boot_cpu": { "$ref": "#/$defs/id" },
+    "hardware": {
+      "description": "Instance IDs or the literal string all. An empty array requires a donor selection.",
+      "oneOf": [{ "const": "all" }, { "$ref": "#/$defs/ids" }]
+    },
+    "donors": { "$ref": "#/$defs/ids" },
+    "memory": {
+      "type": "array", "maxItems": 1024, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "bytes"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 134217728 }
+        }
+      }
+    },
+    "wiring": { "enum": ["auto", "explicit"], "default": "auto" },
+    "windows": {
+      "type": "array", "maxItems": 1024, "uniqueItems": true,
+      "items": { "$ref": "#/$defs/window" }
+    },
+    "player": {
+      "description": "Optional 320 x 240 RGB332 buffer and four-byte input and publish port.",
+      "type": "object", "additionalProperties": false,
+      "required": ["cpu", "memory", "offset", "port"],
+      "properties": {
+        "cpu": { "$ref": "#/$defs/id" },
+        "memory": { "$ref": "#/$defs/id" },
+        "offset": { "$ref": "#/$defs/uint32" },
+        "port": { "type": "integer", "minimum": 0, "maximum": 4294967292 }
+      }
+    }
+  },
+  "if": { "properties": { "hardware": { "const": [] } } },
+  "then": { "required": ["donors"], "properties": { "donors": { "minItems": 1 } } },
+  "else": {
+    "if": { "properties": { "hardware": { "const": "all" } } },
+    "then": { "properties": { "donors": { "maxItems": 0 } } }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1 },
+    "ids": {
+      "type": "array", "maxItems": 1024, "uniqueItems": true,
+      "items": { "$ref": "#/$defs/id" }
+    },
+    "uint32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "window": {
+      "type": "object", "additionalProperties": false,
+      "required": ["cpu", "target", "base", "size"],
+      "properties": {
+        "cpu": { "$ref": "#/$defs/id" },
+        "target": { "$ref": "#/$defs/id" },
+        "base": { "$ref": "#/$defs/uint32" },
+        "size": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "offset": { "$ref": "#/$defs/uint32", "default": 0 },
+        "access": { "enum": ["r", "rw", "rx", "rwx", "w"], "default": "rw" },
+        "widths": {
+          "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+          "items": { "enum": [1, 2, 4] }, "default": [1]
+        },
+        "wait": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 },
+        "selector": {
+          "description": "Optional address of a two-byte bank selector. The window size is the page size.",
+          "type": "integer", "minimum": 0, "maximum": 4294967294
+        }
+      }
+    }
+  }
+}

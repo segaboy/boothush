@@ -128,7 +128,7 @@ The snapshot is reported only when scancodes were scheduled.
 
 The `--hard-disk` input is loaded into a private memory copy. Guest fixed-disk writes affect that copy, not the input file. `--disk-out NEW_PATH` writes the copy only if the run succeeds and the output path does not exist. Supply that new file as `--hard-disk` on the next run to test persistence. Failure, timeout, cancellation or an unmet condition does not save the disk copy. A snapshot or a successful boot of an original fixture is not a ClasSICK installation. Keep input disks and generated outputs outside Git.
 
-With a fixed emulator build, ROM, media, cycle-scheduled input and stop condition, guest output can be compared between runs; a wall-clock timeout, changed build or external host input can change the outcome. The bounded 286 witness records steps, filtered byte memory and port events, IRQ acknowledgements and changes to the last exception; it can drop rows after 65,536 events, and firmware-shim operations are not independently traced. See the [README witness contract](../README.md#local-process-api).
+With a fixed emulator build, ROM, media, cycle-scheduled input and stop condition, guest output can be compared between runs; a wall-clock timeout, changed build or external host input can change the outcome. The bounded 286 witness records steps, filtered byte memory and port events, IRQ acknowledgements and changes to the last exception; it can drop rows after 65,536 events, and firmware-shim operations are not independently traced. See the [CLI witness contract](cli-reference.md#local-process-api).
 
 ClasSICK's generated fixed-disk diagnostic additionally exercised a bitwise
 CRC-16 payload check and read-failure controls on the 286 model. Its full

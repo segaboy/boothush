@@ -86,7 +86,7 @@ $live.memory.bytes -ceq $replay.memory.bytes
 (Get-FileHash (Join-Path $capture 'live.pbm')).Hash -eq (Get-FileHash (Join-Path $capture 'replay.pbm')).Hash
 ```
 
-A replay to the recorded end reports `cycle_limit`. Inspect the input cycles near the failed gesture in `live.bhmouse`, then add `--mouse-witness PATH --mouse-witness-range FIRST:LAST` to a replay using a new output path. Use the [device trace fields](../README.md#device-trace) to compare pin changes with the guest's SCC/VIA reads and IRQ transitions.
+A replay to the recorded end reports `cycle_limit`. Inspect the input cycles near the failed gesture in `live.bhmouse`, then add `--mouse-witness PATH --mouse-witness-range FIRST:LAST` to a replay using a new output path. Use the [device trace fields](cli-reference.md#device-trace) to compare pin changes with the guest's SCC/VIA reads and IRQ transitions.
 
 ## Read the candidate's diagnostic RAM
 

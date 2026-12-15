@@ -20,6 +20,7 @@
 #include "board_rsp.h"
 #include "board_jag_gpu.h"
 #include "board_model.h"
+#include "board_path.h"
 #include "board_ps1_gpu.h"
 #include "board_pvr2.h"
 #include "board_pvr_ta.h"
@@ -476,7 +477,6 @@ public:
     JsonValue lock_doc;
     std::string lock_sha256;
     std::string board_id;
-    std::string boot_cpu;
 
     std::map<std::string, MemoryBank> banks;
     CartridgeBus cartridges;
@@ -629,8 +629,8 @@ public:
         v["bank1_reads"] = vdp32x.bank_reads[1];
         return v;
     }
-    unsigned screen_width() const { return pvr_present ? 640 : 320; }
-    unsigned screen_height() const { return pvr_present ? 480 : 240; }
+    unsigned screen_width() const { return pvr_present && !player_ram ? 640 : 320; }
+    unsigned screen_height() const { return pvr_present && !player_ram ? 480 : 240; }
     JsonValue pvr_report() const {
         JsonValue device;
         device["frames"] = pvr.frames;
@@ -668,6 +668,11 @@ public:
     size_t next_input = 0;
     bool play_bus = false;
     uint32_t play_mask = 511;
+    MemoryBank *player_ram = nullptr;
+    size_t player_offset = 0;
+    uint32_t player_latch = 0;
+    uint32_t player_last_byte[2] = {UINT32_MAX, UINT32_MAX};
+    bool player_high_pending = false;
     BoardPlayWindow *play_window = nullptr;
     // Display sampling is deliberately independent of live input and pacing.
     BoardPlayWindow *activity_view = nullptr;
@@ -973,11 +978,34 @@ public:
     JsonValue::Array applied_overlays;
     std::string input_sha256;
 
+    // Use the same logical buttons for a standalone byte port and for the
+    // original ARM play controller. Connect only after image loading.
+    bool player_active() const {
+        const std::string cpu = player_ram ? lock_doc.at("guest_abi").at("player_io").at("cpu").as_string()
+                                           : "3do.cpu_arm60";
+        if (cpu == m68k_id) return m68k_active;
+        if (cpu == cpu_6507_id) return cpu_6507_active;
+        if (cpu == cpu_nes_id) return cpu_nes_active;
+        if (cpu == sh4_id) return sh4_active;
+        if (cpu == z80_id) return z80_active;
+        auto other = extra_cpus.find(cpu);
+        return other != extra_cpus.end() && other->second->active;
+    }
+
+    void connect_player() {
+        if (player_ram) {
+            play_bus = player_active();
+            play_mask = 1023;
+            return;
+        }
+        for (const auto &w : master_windows["3do.cpu_arm60"])
+            if (w.target_id == "board.play_controls" && w.allow_read) play_bus = true;
+    }
+
     bool init_from_lock(const JsonValue &lock, std::string &err) {
         lock_doc = lock;
         lock_sha256 = lock.at("lock_sha256").as_string();
         board_id = lock.at("board_id").as_string();
-        boot_cpu = lock.at("boot_cpu").as_string();
         const auto &abi = lock.at("guest_abi");
         if (abi.at("version").as_int() >= 9 && abi.at("play_jump_mask").as_int() == 512)
             play_mask |= 512;
@@ -1005,7 +1033,10 @@ public:
                 b.live_written_bitmap.assign((static_cast<size_t>(b.usable_bytes) + 127) / 128, 0);
                 banks.emplace(id, std::move(b));
             } else if (bk == "m68000_moira") {
-                if (id == boot_cpu || (m68k_id.empty() && id == "genesis.cpu_m68000")) {
+                // The fixed reset/ROM path below belongs to the Genesis socket.
+                // Other 68000s use their own image and reset vectors even when
+                // selected as the board's boot CPU.
+                if (id == "genesis.cpu_m68000") {
                     m68k_id = id;
                     m68k_clock = {0, inst.at("clock_hz").as_u64(7670454)};
                 } else {
@@ -1209,6 +1240,18 @@ public:
         }
 
         if (!cartridges.init(lock, banks, err)) return false;
+        if (abi.has("player_io")) {
+            const auto &port = abi.at("player_io");
+            auto bank = banks.find(port.at("memory").as_string());
+            const auto offset = port.at("offset").as_u64();
+            if (bank == banks.end() || bank->second.read_only ||
+                offset > bank->second.data.size() || 320 * 240 > bank->second.data.size() - offset) {
+                err = "player_io requires a complete 320x240 RGB332 surface in writable RAM";
+                return false;
+            }
+            player_ram = &bank->second;
+            player_offset = static_cast<size_t>(offset);
+        }
 
         // 2. Parse address maps.
         for (const auto &am : lock.at("address_maps").as_array()) {
@@ -1520,6 +1563,26 @@ public:
             record_trace(now_ns, master, w->target_id, "gpustat", pc, addr, value, width, waits_out);
             return value;
         }
+        if (player_ram && w->target_id == "board.player_io") {
+            const auto off = addr - w->base;
+            if (!play_bus || width != 1 || off > 1) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "read player buttons at +0 or +1", pc, addr, width, now_ns);
+                return 0;
+            }
+            // Low then high reads form one coherent poll even across a
+            // scheduled transition. A high-only poll samples fresh input.
+            if (!off || !player_high_pending)
+                player_latch = play_window ? play_window->keys() : play_keys;
+            player_high_pending = !off;
+            ++key_reads;
+            const uint32_t value = (player_latch >> (8 * off)) & 255;
+            if (value != player_last_byte[off]) {
+                record_trace(now_ns, master, w->target_id, "controls_read", pc, addr, value, width, waits_out);
+                player_last_byte[off] = value;
+            }
+            return value;
+        }
         if (w->target_id == "board.play_controls") {
             auto off = w->target_offset + addr - w->base;
             if (width == 4 && off == 4) return static_cast<uint32_t>(now_ns / 1000);
@@ -1709,6 +1772,18 @@ public:
         return 0;
     }
 
+    void publish_frame(const AddrWindow &w, uint64_t now_ns, uint32_t pc, uint32_t addr,
+                       uint32_t val, uint8_t width, uint32_t waits) {
+        if (detailed && play_frames) last_interval_ns = now_ns - last_publish_ns;
+        ++play_frames;
+        last_publish_ns = now_ns;
+        record_trace(now_ns, w.master_id, w.target_id, "present", pc, addr, val, width, waits);
+        for (auto &probe : probes) probe.second.sample();
+        for (auto &job : jobs) job.second.sample(now_ns);
+        if (activity_view) activity_view->activity(activity_frame(now_ns));
+        if (play_window) play_window->present(play_rgb, screen_width(), screen_height());
+    }
+
     void bus_write(const std::string &master, uint32_t addr, uint8_t width, uint32_t val, bool big_endian, uint32_t &waits_out) {
         if (track_activity) ++store_counts[master];
         waits_out = 0;
@@ -1845,6 +1920,26 @@ public:
             else ++gp0_st018;
             return;
         }
+        if (player_ram && w->target_id == "board.player_io") {
+            constexpr size_t pixels = 320 * 240;
+            const auto &ram = player_ram->data;
+            if (!play_bus || width != 1 || addr - w->base != 2 ||
+                player_offset > ram.size() || pixels > ram.size() - player_offset) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "publish the RGB332 surface with a byte write at +2", pc, addr, width, now_ns);
+                return;
+            }
+            mark_bank_read(*player_ram, player_offset, pixels);
+            play_rgb.resize(pixels * 3);
+            for (size_t i = 0; i < pixels; ++i) {
+                const auto pixel = ram[player_offset + i];
+                play_rgb[3*i]     = uint8_t((pixel >> 5) * 255 / 7);
+                play_rgb[3*i + 1] = uint8_t(((pixel >> 2) & 7) * 255 / 7);
+                play_rgb[3*i + 2] = uint8_t((pixel & 3) * 85);
+            }
+            publish_frame(*w, now_ns, pc, addr, val, width, waits_out);
+            return;
+        }
         if (w->target_id == "board.play_controls") {
             // A release strobe publishes the completed surface, including its HUD.
             // The guest may start overwriting VRAM immediately after this write.
@@ -1905,14 +2000,7 @@ public:
                     std::memcpy(dst + 320 * 3, dst, 320 * 3);
                 }
             }
-            if (detailed && play_frames) last_interval_ns = now_ns - last_publish_ns;
-            ++play_frames;
-            last_publish_ns = now_ns;
-            record_trace(now_ns, master, w->target_id, "present", pc, addr, val, width, waits_out);
-            for (auto &probe : probes) probe.second.sample();
-            for (auto &job : jobs) job.second.sample(now_ns);
-            if (activity_view) activity_view->activity(activity_frame(now_ns));
-            if (play_window) play_window->present(play_rgb, screen_width(), screen_height());
+            publish_frame(*w, now_ns, pc, addr, val, width, waits_out);
             return;
         }
 
@@ -2237,8 +2325,10 @@ public:
     bool bind_audio(const std::string &master, const std::string &id, const RationalClock &clock,
                     AudioTicks &ticks, std::string &err) {
         const auto &windows = master_windows[master];
+        const bool genesis_byte_port = master != m68k_id &&
+            (id == "genesis.fm_ym2612" || id == "genesis.psg_sn76489");
         if (std::none_of(windows.begin(), windows.end(), [&](const AddrWindow &w) {
-                return w.target_id == id && w.allow_write;
+                return w.target_id == id && w.allow_write && (!genesis_byte_port || (w.width_mask & 1));
             })) {
             err = "no writable audio route from " + master + " to " + id;
             return false;
@@ -2250,18 +2340,20 @@ public:
             err = "duplicate audio clock binding: " + id;
             return false;
         }
+        // The donor's CPU need not be installed. Advance these devices from
+        // the designated writer's elapsed cycles, including bus wait states.
+        const auto hz = clock.hz;
+        if (id == "genesis.fm_ym2612") {
+            ticks.emplace_back([this, hz](unsigned n) { ym2612.tick(n, hz, kAudioSampleRate); });
+            return true;
+        }
+        if (id == "genesis.psg_sn76489") {
+            ticks.emplace_back([this, hz](unsigned n) { psg.tick(n, hz, kAudioSampleRate); });
+            return true;
+        }
         if (master == m68k_id) {
-            const auto hz = clock.hz;
             if (id == "atari2600.tia_audio") {
                 ticks.emplace_back([this, hz](unsigned n) { tia.tick_audio(n, hz, kAudioSampleRate); });
-                return true;
-            }
-            if (id == "genesis.fm_ym2612") {
-                ticks.emplace_back([this, hz](unsigned n) { ym2612.tick(n, hz, kAudioSampleRate); });
-                return true;
-            }
-            if (id == "genesis.psg_sn76489") {
-                ticks.emplace_back([this, hz](unsigned n) { psg.tick(n, hz, kAudioSampleRate); });
                 return true;
             }
             if (id == "snes.dsp_sdsp") {
@@ -2329,12 +2421,12 @@ public:
             return false;
         }
 
-        fs::path base_dir = fs::path(images_manifest_path).parent_path();
+        fs::path base_dir = board_path_utf8(images_manifest_path).parent_path();
         if (!man.at("images").is_array() || man.at("images").as_array().size() > 1024) {
             err = "images must be an array of at most 1024 segments";
             return false;
         }
-        std::set<std::string> direct_audio;
+        std::set<std::string> direct_audio, nes_audio;
         for (const auto &img : man.at("images").as_array()) {
             const std::string target = img.at("target_id").as_string();
             if (img.has("poll_wait_cycles")) {
@@ -2375,19 +2467,23 @@ public:
                 err = "data_only requires SNES ARAM, v11 video memory, v15 Saturn RAM or v17 bitmap RAM without a processor entry";
                 return false;
             }
-            if (img.has("extra_audio_ids") && target == "genesis.boot_rom_128k" && !m68k_id.empty()) {
+            const bool nes_boot = target == "nes.boot_rom_32k" && !cpu_nes_id.empty();
+            if (img.has("extra_audio_ids") &&
+                (nes_boot || (target == "genesis.boot_rom_128k" && !m68k_id.empty()))) {
+                auto &bindings = nes_boot ? nes_audio : direct_audio;
+                const std::string owner = nes_boot ? "NES" : "68000";
                 if (img.has("cpu_id") || img.has("paired_audio_id") || !img.at("extra_audio_ids").is_array()) {
-                    err = "68000 boot image requires an extra_audio_ids array without cpu_id or paired_audio_id";
+                    err = owner + " boot image requires an extra_audio_ids array without cpu_id or paired_audio_id";
                     return false;
                 }
                 for (const auto &aid : img.at("extra_audio_ids").as_array()) {
-                    if (aid.as_string().empty() || !direct_audio.insert(aid.as_string()).second) {
-                        err = "empty or duplicate 68000 audio binding";
+                    if (aid.as_string().empty() || !bindings.insert(aid.as_string()).second) {
+                        err = "empty or duplicate " + owner + " audio binding";
                         return false;
                     }
                 }
             } else if ((img.has("paired_audio_id") || img.has("extra_audio_ids")) && !img.has("cpu_id")) {
-                err = "audio bindings require an extra cpu_id or 68000 boot image";
+                err = "audio bindings require an extra cpu_id or a 68000 or NES boot image";
                 return false;
             }
             const std::string rel_path = img.at("path").as_string();
@@ -2403,15 +2499,15 @@ public:
                 err = "image manifest targets unknown or disabled bank: " + target;
                 return false;
             }
-            fs::path img_path = fs::path(rel_path).is_absolute() ? fs::path(rel_path) : (base_dir / rel_path);
+            fs::path img_path = base_dir / board_path_utf8(rel_path);
             std::ifstream in(img_path, std::ios::binary | std::ios::ate);
             if (!in) {
-                err = "cannot open guest image: " + img_path.string();
+                err = "cannot open guest image: " + board_path_text(img_path);
                 return false;
             }
             const auto end = in.tellg();
             if (end <= 0) {
-                err = "guest image is empty/truncated: " + img_path.string();
+                err = "guest image is empty/truncated: " + board_path_text(img_path);
                 return false;
             }
             MemoryBank &bank = bit->second;
@@ -2569,7 +2665,8 @@ public:
                 };
                 cpu_nes.reset();
                 cpu_nes_active = true;
-                if (nes_apu_present && find_window(cpu_nes_id, 0x4015, 1) != nullptr) {
+                const auto *apu_window = find_window(cpu_nes_id, 0x4015, 1);
+                if (nes_apu_present && apu_window && apu_window->target_id == "nes.apu_2a03") {
                     if (!nes_apu.capture(extended_audio)) {
                         err = "cannot allocate NES audio capture";
                         return false;
@@ -2990,6 +3087,9 @@ public:
             !bind_audio(cpu_6507_id, "atari2600.addon_dpc", cpu_6507_clock, atari_audio_ticks, err))
             return false;
         if (cpu_nes_active) {
+            for (const auto &id : nes_audio) {
+                if (!bind_audio(cpu_nes_id, id, cpu_nes_clock, nes_audio_ticks, err)) return false;
+            }
             for (const auto &w : master_windows[cpu_nes_id]) {
                 if (!w.allow_write || (!vrc6_audios.count(w.target_id) && !opll_audios.count(w.target_id) &&
                     !ay_psgs.count(w.target_id) && !wave_psgs.count(w.target_id) && !dsp_audios.count(w.target_id)))
@@ -3002,8 +3102,12 @@ public:
         if (spc700_active) audio_clocks.emplace("snes.dsp_sdsp", &spc700_clock);
         if (nes_apu_active) audio_clocks.emplace("nes.apu_2a03", &cpu_nes_clock);
         if (z80_active) {
-            audio_clocks.emplace("genesis.fm_ym2612", &z80_clock);
-            audio_clocks.emplace("genesis.psg_sn76489", &z80_clock);
+            for (const char *id : {"genesis.fm_ym2612", "genesis.psg_sn76489"}) {
+                if (!audio_clocks.emplace(id, &z80_clock).second) {
+                    err = std::string("duplicate audio clock binding: ") + id;
+                    return false;
+                }
+            }
         }
         for (const auto &id : direct_audio) {
             if (!bind_audio(m68k_id, id, m68k_clock, m68k_audio_ticks, err)) return false;
@@ -3039,8 +3143,9 @@ public:
             return false;
         }
         for (const auto &ev : doc.at("events").as_array()) {
-            const bool pad = play_bus && ev.at("device_id").as_string() == "board.play_controls" &&
-                             ev.at("pin").as_string() == "buttons";
+            const auto &device = ev.at("device_id").as_string();
+            const bool pad = play_bus && (device == "board.play_controls" ||
+                             (player_ram && device == "board.player_io")) && ev.at("pin").as_string() == "buttons";
             const bool swcha = ev.at("device_id").as_string() == "atari2600.riot_6532" && ev.at("pin").as_string() == "swcha";
             const uint32_t allowed = pad ? play_mask | ((play_mask & 4096u) ? 0xffff0000u : 0u) : 255u;
             if ((!pad && !swcha) ||
@@ -3112,7 +3217,7 @@ public:
                 riot.swcha_input = static_cast<uint8_t>(ev.value);
                 ev.delivered = true;
                 record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0x0280, ev.value, 1, 0, "SWCHA");
-            } else if (ev.device_id == "board.play_controls") {
+            } else if (ev.device_id == "board.play_controls" || ev.device_id == "board.player_io") {
                 play_keys = ev.value;
                 ev.delivered = true;
                 record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0, ev.value, 4, 0, "buttons");
@@ -3122,7 +3227,7 @@ public:
 
     std::vector<uint8_t> render_composited_rgb() {
         if (!play_rgb.empty()) return play_rgb;
-        if (ps1_gpu_present) return std::vector<uint8_t>(screen_width() * screen_height() * 3, 0);
+        if (ps1_gpu_present || player_ram) return std::vector<uint8_t>(screen_width() * screen_height() * 3, 0);
         auto vdp_rgb = vdp.render_rgb24();
         bool has_sh4_vram = sh4_active && banks.count("dreamcast.vram_8m") &&
                             banks["dreamcast.vram_8m"].write_count > 0;
@@ -3152,13 +3257,12 @@ public:
             std::snprintf(name, sizeof(name), "frame_%04u.ppm", captured_video_frames++);
             auto comp_rgb = render_composited_rgb();
             std::string dummy_sha;
-            write_ppm_file(video_frames_dir / name, pvr_present ? 640 : BoardCompositor::kWidth,
-                           pvr_present ? 480 : BoardCompositor::kHeight, comp_rgb, dummy_sha);
+            write_ppm_file(video_frames_dir / name, screen_width(), screen_height(), comp_rgb, dummy_sha);
             JsonValue sample;
             sample["file"] = name;
             sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
             sample["observed_ns"] = static_cast<int64_t>(now_ns);
-            if (ps1_gpu_present) sample["publication"] = play_frames;
+            if (ps1_gpu_present || player_ram) sample["publication"] = play_frames;
             sample["sha256"] = dummy_sha;
             video_samples.push_back(std::move(sample));
             if (!panel_frames_dir.empty()) {
@@ -3506,7 +3610,7 @@ extern "C" int boothush_board_validate_cli(int argc, const char *const *argv) {
         print_error_json("invalid_arguments", "usage: --board-validate LOCK.json [--report REPORT.json]");
         return 2;
     }
-    ResolveReport r = validate_board_lock_file(lock_path);
+    ResolveReport r = resolve_machine_file(lock_path);
     JsonValue report;
     if (r.ok) {
         report["status"] = "valid";
@@ -3651,7 +3755,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     // Validate locked board first.
-    ResolveReport vr = validate_board_lock_file(board_path);
+    ResolveReport vr = resolve_machine_file(board_path);
     if (!vr.ok) {
         print_error_json(vr.error_code, vr.error_message, vr.dependency_chain, vr.remedies);
         return 2;
@@ -3670,7 +3774,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     // Ensure fresh evidence directory if requested.
     if (!evidence_dir.empty()) {
         std::error_code ec;
-        if (fs::exists(evidence_dir, ec)) {
+        if (fs::exists(board_path_utf8(evidence_dir), ec)) {
             print_error_json("existing_evidence_dir", "refusing to overwrite existing evidence directory: " + evidence_dir);
             return 2;
         }
@@ -3732,10 +3836,10 @@ static int run_custom_board(int argc, const char *const *argv) {
             return 2;
         }
     }
-    for (const auto &w : machine.master_windows["3do.cpu_arm60"])
-        if (w.target_id == "board.play_controls" && w.allow_read) machine.play_bus = true;
+    machine.connect_player();
     if (look_controls) {
-        if (!machine.play_bus || vr.lock_doc.at("guest_abi").at("version").as_int() != 10 || machine.play_mask != 1023) {
+        if (!machine.play_bus || machine.player_ram ||
+            vr.lock_doc.at("guest_abi").at("version").as_int() != 10 || machine.play_mask != 1023) {
             print_error_json("unsupported_play_profile", "--look-controls requires the v10 play port");
             return 2;
         }
@@ -3785,14 +3889,14 @@ static int run_custom_board(int argc, const char *const *argv) {
 
     if (!evidence_dir.empty()) {
         std::error_code ec;
-        if (!fs::create_directories(evidence_dir, ec)) {
+        if (!fs::create_directories(board_path_utf8(evidence_dir), ec)) {
             print_error_json("output_error", "cannot create a fresh evidence directory: " + evidence_dir);
             return 2;
         }
     }
     if (video_fps > 0) {
         std::error_code ec;
-        fs::path fdir = fs::path(evidence_dir) / "frames";
+        fs::path fdir = board_path_utf8(evidence_dir) / "frames";
         if (!fs::create_directory(fdir, ec)) throw EvidenceWriteFailure{fdir};
         machine.video_capture_fps = video_fps;
         machine.video_frames_dir = fdir;
@@ -3816,10 +3920,9 @@ static int run_custom_board(int argc, const char *const *argv) {
         }
     }
     if (window_requested || check_stream) {
-        auto cpu = machine.extra_cpus.find("3do.cpu_arm60");
-        if (!machine.play_bus || cpu == machine.extra_cpus.end() || !cpu->second->active ||
-            (check_stream && machine.audio_clocks.empty())) {
-            print_error_json("unsupported_play_profile", "expected an active ARM play guest and audio for stream checks");
+        if ((window_requested && (!machine.play_bus || !machine.player_active())) ||
+            (check_stream && machine.audio_clocks.empty() && !(machine.player_ram && machine.play_bus))) {
+            print_error_json("unsupported_play_profile", "expected an active player for windowed play or a clocked audio source or player_io for stream checks");
             return 2;
         }
         if (window_requested) {
@@ -3924,6 +4027,12 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["input_accounting"]["riot_io_reads"] = static_cast<int64_t>(machine.riot.io_reads);
     if (machine.play_bus) {
         manifest["input_accounting"]["controls_reads"] = static_cast<int64_t>(machine.key_reads);
+        if (machine.player_ram) {
+            manifest["video"]["player_io"] = vr.lock_doc.at("guest_abi").at("player_io");
+            manifest["video"]["source_format"] = "RGB332";
+            manifest["video"]["width"] = int64_t(machine.screen_width());
+            manifest["video"]["height"] = int64_t(machine.screen_height());
+        }
         if (look_controls) manifest["input_accounting"]["look_controls"] = true;
         manifest["video"]["published_frames"] = static_cast<int64_t>(machine.play_frames);
         manifest["video"]["last_publish_ns"] = static_cast<int64_t>(machine.last_publish_ns);
@@ -4203,7 +4312,7 @@ static int run_custom_board(int argc, const char *const *argv) {
 
     // Write full evidence directory if requested.
     if (!evidence_dir.empty()) {
-        fs::path ed(evidence_dir);
+        const auto ed = board_path_utf8(evidence_dir);
 
         // 1. Trace JSONL
         {
@@ -4234,7 +4343,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             std::string tstr = toss.str();
             manifest["artifacts"]["trace_sha256"] = Sha256::hex(tstr);
             std::string io_err;
-            if (!write_text_file((ed / "trace.jsonl").string(), tstr, false, io_err))
+            if (!write_text_file(board_path_text(ed / "trace.jsonl"), tstr, false, io_err))
                 throw EvidenceWriteFailure{ed / "trace.jsonl"};
         }
 
@@ -4247,7 +4356,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             manifest["video"]["width"] = int64_t(machine.screen_width());
             manifest["video"]["height"] = int64_t(machine.screen_height());
             manifest["video"]["frame_ppm_sha256"] = sha;
-        } else if (has_sh4_vram || machine.vdp.data_writes > 0 || machine.tia.scanlines_rendered > 0) {
+        } else if (!machine.player_ram && (has_sh4_vram || machine.vdp.data_writes > 0 || machine.tia.scanlines_rendered > 0)) {
             auto vdp_rgb = machine.vdp.render_rgb24();
             std::vector<uint8_t> comp_rgb;
             std::string sh4_sha;
@@ -4364,6 +4473,15 @@ static int run_custom_board(int argc, const char *const *argv) {
                     stem["clock_hz"] = static_cast<int64_t>(clock->hz);
                     stem["clock_cycles"] = static_cast<int64_t>(clock->cycles);
                     stem["clocked_by_68000"] = clock == &machine.m68k_clock || clock == &machine.direct_nes_clock;
+                    if (clock == &machine.cpu_nes_clock) stem["clock_master_id"] = machine.cpu_nes_id;
+                    else if (clock == &machine.cpu_6507_clock) stem["clock_master_id"] = machine.cpu_6507_id;
+                    else if (clock == &machine.spc700_clock) stem["clock_master_id"] = machine.spc700_id;
+                    else if (clock == &machine.z80_clock) stem["clock_master_id"] = machine.z80_id;
+                    else if (clock == &machine.m68k_clock || clock == &machine.direct_nes_clock)
+                        stem["clock_master_id"] = machine.m68k_id;
+                    else for (const auto &[cpu_id, ec] : machine.extra_cpus) {
+                        if (clock == &ec->clock) stem["clock_master_id"] = cpu_id;
+                    }
                 }
                 stem["source_samples"] = static_cast<int64_t>(source_samples);
                 stem["expected_samples"] = static_cast<int64_t>(due);
@@ -4374,12 +4492,24 @@ static int run_custom_board(int argc, const char *const *argv) {
                 truncated = truncated || missing != 0;
             };
             AudioStats st_tia, st_dsp, st_ym, st_psg, st_nes, st_mix;
-            write_wav_file(ed / "stem_atari2600_tia_audio.wav", tia_aligned, kAudioSampleRate, st_tia);
-            write_wav_file(ed / "stem_snes_dsp_sdsp.wav", dsp_aligned, kAudioSampleRate, st_dsp);
             manifest["audio"]["sample_rate_hz"] = static_cast<int64_t>(kAudioSampleRate);
             if (stem_seconds) manifest["audio"]["stem_limit_samples"] = static_cast<int64_t>(kAudioSampleRate * stem_seconds);
-            put_stem("atari2600.tia_audio", st_tia, n_tia);
-            put_stem("snes.dsp_sdsp", st_dsp, n_dsp);
+            // Preserve legacy silent tracks on boards that install these
+            // devices, without inventing TIA and S-DSP stems on small boards.
+            const auto &instances = machine.lock_doc.at("instances").as_array();
+            auto installed = [&](const char *id) {
+                return std::any_of(instances.begin(), instances.end(), [&](const JsonValue &inst) {
+                    return inst.at("instance_id").as_string() == id && !inst.at("disabled").as_bool();
+                });
+            };
+            if (installed("atari2600.tia_audio")) {
+                write_wav_file(ed / "stem_atari2600_tia_audio.wav", tia_aligned, kAudioSampleRate, st_tia);
+                put_stem("atari2600.tia_audio", st_tia, n_tia);
+            }
+            if (installed("snes.dsp_sdsp")) {
+                write_wav_file(ed / "stem_snes_dsp_sdsp.wav", dsp_aligned, kAudioSampleRate, st_dsp);
+                put_stem("snes.dsp_sdsp", st_dsp, n_dsp);
+            }
             if (machine.audio_clocks.count("genesis.fm_ym2612")) {
                 write_wav_file(ed / "stem_genesis_fm_ym2612.wav", ym_aligned, kAudioSampleRate, st_ym);
                 put_stem("genesis.fm_ym2612", st_ym, n_ym);
@@ -4427,7 +4557,7 @@ static int run_custom_board(int argc, const char *const *argv) {
 
         // 4. Write run_manifest.json
         std::string io_err;
-        if (!write_text_file((ed / "run_manifest.json").string(), json_pretty(manifest), false, io_err))
+        if (!write_text_file(board_path_text(ed / "run_manifest.json"), json_pretty(manifest), false, io_err))
             throw EvidenceWriteFailure{ed / "run_manifest.json"};
     }
 
@@ -4445,7 +4575,7 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     try {
         return run_custom_board(argc, argv);
     } catch (const EvidenceWriteFailure &failure) {
-        print_error_json("output_error", "incomplete evidence: " + failure.path.string());
+        print_error_json("output_error", "incomplete evidence: " + board_path_text(failure.path));
     } catch (const BoardAccessFaultException &) {
         print_error_json("image_load_error", "bus fault during processor reset");
     } catch (const std::exception &error) {
@@ -4453,3 +4583,7 @@ extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     }
     return 2;
 }
+
+#ifndef BOOTHUSH_BOARD_WINDOW_TEST
+#include "board_api.inl"
+#endif

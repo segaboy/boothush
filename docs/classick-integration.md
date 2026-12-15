@@ -10,9 +10,11 @@ For human sessions, the [local launch investigation](human-launch-20261117.md)
 records the interrupted M1R6 run and a wrapper that disables PowerShell
 telemetry and update checks before startup. Guest input qualification is separate.
 
-ClasSICK is BootHush's immediate integration priority. BootHush's broader goal is headless development and testing of portable software across platforms; see the [project direction](project-direction.md).
+The [custom board format](machines.md), [Python SDK](machine-sdk.md) and [board C API](board-api.md) use the custom machine. Keep existing ClasSICK jobs on their named fixed profiles. See the [CLI reference](cli-reference.md) for the original local process API.
 
-BootHush is a Windows command-line test runner. The local checkout contains the current interface and tests. The usual built executable on this machine is `C:\Repos\boothush\out\windows\boothush.exe`. A checkout and an executable are separate artifacts. Check the source revision with `git -C C:\Repos\boothush rev-parse HEAD`, inspect the executable with `--help` and `--version`, and use `Get-FileHash` to identify its bytes. Rebuild it from the checkout when the source or build provenance is uncertain. Build instructions and the complete command reference are in the [README](../README.md).
+ClasSICK is a fixed-profile integration partner. See [project direction](project-direction.md) for the broader platform goals.
+
+The commands below use the Windows build of the BootHush test runner. The local checkout contains the current interface and tests. The usual built executable on this machine is `C:\Repos\boothush\out\windows\boothush.exe`. A checkout and an executable are separate artifacts. Check the source revision with `git -C C:\Repos\boothush rev-parse HEAD`, inspect the executable with `--help` and `--version`, and use `Get-FileHash` to identify its bytes. Rebuild it from the checkout when the source or build provenance is uncertain. See the [build instructions](../README.md#build-and-test) and [complete command reference](cli-reference.md).
 
 For a Macintosh ROM with shared exception handlers, pass
 `--until-pc $handler --mac-exception-vector 1` to distinguish a delivered
@@ -211,7 +213,7 @@ The `--fail-hard-disk-read-once` variant injects one matching failure so an
 original guest can exercise a subsequent reset and retry; see the [PC/AT
 guide](pc-at.md). It models no physical media recovery behavior.
 
-The optional witness records CPU steps and hardware interrupt acknowledgements. Supply memory and port filters to include bus accesses, and use a cycle range to limit volume. The file header reports the stop cycle, saved event count and dropped event count. At most 65,536 events are retained. See the [README witness description](../README.md#local-process-api) for timing granularity and exception limitations.
+The optional witness records CPU steps and hardware interrupt acknowledgements. Supply memory and port filters to include bus accesses, and use a cycle range to limit volume. The file header reports the stop cycle, saved event count and dropped event count. At most 65,536 events are retained. See the [CLI witness description](cli-reference.md#local-process-api) for timing granularity and exception limitations.
 
 ```powershell
 $exe = 'C:\Repos\boothush\out\windows\boothush.exe'

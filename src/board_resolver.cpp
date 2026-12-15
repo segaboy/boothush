@@ -1,4 +1,5 @@
 #include "board_model.h"
+#include "board_path.h"
 #include "board_cartridges.h"
 
 #include <algorithm>
@@ -81,7 +82,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
 }
 
 bool read_text_file(const std::string &path, std::string &out, std::string &error) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(board_path_utf8(path), std::ios::binary);
     if (!in) {
         error = "cannot open file: " + path;
         return false;
@@ -98,7 +99,7 @@ bool read_text_file(const std::string &path, std::string &out, std::string &erro
 
 bool write_text_file(const std::string &path, const std::string &content, bool allow_overwrite, std::string &error) {
     std::error_code ec;
-    fs::path p(path);
+    const auto p = board_path_utf8(path);
     if (!allow_overwrite && fs::exists(p, ec)) {
         error = "refusing to overwrite existing output file: " + path;
         return false;
@@ -164,6 +165,66 @@ void make_error(ResolveReport &r, const std::string &code, const std::string &ms
     r.error_message = msg;
     r.dependency_chain = std::move(chain);
     r.remedies = std::move(remedies);
+}
+
+// Byte-oriented console port. The same checks apply to a generated machine
+// and a hand-authored lock, before the runner allocates physical banks.
+bool validate_player_io(ResolveReport &r, const JsonValue &lock,
+                        const std::map<std::string, const JsonValue *> &instances) {
+    constexpr auto id = "board.player_io";
+    const auto &abi = lock.at("guest_abi");
+    if (!abi.has("player_io") && !instances.count(id)) return true;
+    const auto &player = abi.at("player_io");
+    const auto &cpu = player.at("cpu").as_string();
+    const auto &memory = player.at("memory").as_string();
+    auto reject = [&](const char *msg) {
+        make_error(r, "invalid_player_io", msg, {cpu, id, memory});
+        return false;
+    };
+    auto enabled = [&](const std::string &key) {
+        return instances.count(key) && !instances.at(key)->at("disabled").as_bool();
+    };
+    if (!enabled(id) || instances.at(id)->at("backend_kind").as_string() != "helper_bridge" ||
+        !enabled(cpu) || !is_cpu_role(instances.at(cpu)->at("role").as_string()) ||
+        !enabled(memory) || instances.at(memory)->at("backend_kind").as_string() != "memory_bank")
+        return reject("player_io requires an enabled CPU, byte bridge and writable memory bank");
+    const auto &ram = *instances.at(memory);
+    const auto bytes = ram.at("usable_bytes").as_u64(ram.at("capacity_bytes").as_u64());
+    if (!unsigned_field(player, "offset", bytes) || bytes - player.at("offset").as_u64() < 320 * 240)
+        return reject("player_io requires 76800 bytes of usable RAM starting at offset");
+
+    // Only cores whose data paths expose byte loads and stores may drive
+    // this bridge. The modeled 8048 reaches external data via MOVX only.
+    const auto &bk = instances.at(cpu)->at("backend_kind").as_string();
+    const uint64_t base = player.at("port").as_u64();
+    uint64_t limit = UINT32_MAX;
+    if (bk == "cpu_6507") limit = 0x1fff;
+    else if (bk == "cpu_8048") {
+        if (base < 0x100) return reject("8048 player_io must use the MOVX aperture");
+        limit = 0x1ff;
+    } else if (bk == "cpu_6502" || bk == "cpu_z80" || bk == "cpu_lr35902" ||
+               bk == "cpu_v30mz" || bk == "cpu_tlcs900h") limit = UINT16_MAX;
+    else if (bk == "m68000_moira") limit = 0xffffff;
+    else if (bk != "sh4_core" && bk != "sh2_core" && bk != "cpu_arm32" &&
+             bk != "mips_vr4300" && bk != "mips_r3000a")
+        return reject("player_io needs a processor with modeled byte loads and stores");
+    if (!unsigned_field(player, "port", limit - 3, true))
+        return reject("player_io exceeds the processor's byte address range");
+    unsigned mapped = 0;
+    for (const auto &w : lock.at("address_maps").as_array()) {
+        if (w.at("target_id").as_string() == "board.play_controls")
+            return reject("player_io and the ARM play controller cannot share a display");
+        if (w.at("target_id").as_string() != id) continue;
+        const auto &widths = w.at("allowed_widths").as_array();
+        if (w.at("master_id").as_string() != cpu || w.at("base").as_u64() != base ||
+            w.at("size").as_u64() != 4 || w.at("target_offset").as_u64() ||
+            !w.at("read").as_bool() || !w.at("write").as_bool() || w.at("exec").as_bool() ||
+            w.has("byte_lane") || w.has("bank_count") || w.has("bank_size") || w.has("alias_mask") ||
+            widths.size() != 1 || widths[0].as_int() != 1)
+            return reject("player_io requires a four-byte read/write port with byte-only accesses");
+        ++mapped;
+    }
+    return mapped == 1 || reject("player_io requires exactly one address window");
 }
 
 // GP0/GP1 always use PS1 VRAM. V11 adds a second physical bank and a keyed
@@ -423,7 +484,12 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         make_error(r, "invalid_sega32x_vdp", "32X video wiring requires the v14 display contract", {vdp});
         return false;
     }
-    const auto saturn_part = [&](const std::string &id) { return id == vdp1 || id == sprites || id == low; };
+    // Low work RAM is an independent bank. Older boards can lend it to
+    // another CPU without installing a VDP1. Only the v15+ sprite ABI
+    // reserves its exact pair of ARM apertures.
+    const auto saturn_part = [&](const std::string &id) {
+        return id == vdp1 || id == sprites || (version >= 15 && id == low);
+    };
     const auto saturn_windows = std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
         return saturn_part(w.at("master_id").as_string()) || saturn_part(w.at("target_id").as_string());
     });
@@ -858,7 +924,8 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
         }
     }
 
-    if (!validate_play_video(r, lock_doc, instances) || !validate_auxiliary(r, lock_doc, instances)) return r;
+    if (!validate_player_io(r, lock_doc, instances) || !validate_play_video(r, lock_doc, instances) ||
+        !validate_auxiliary(r, lock_doc, instances)) return r;
 
     // A capped bank must never invalidate the backing pointers used by a cartridge.
     for (const auto &b : CartridgeBus::stores) {
@@ -1242,15 +1309,17 @@ ResolveReport resolve_board_from_file(const std::string &selection_path) {
         make_error(r, "malformed_selection", err);
         return r;
     }
+    if (sel.at("schema_version").as_string() == "boothush.machine.v1")
+        return resolve_machine_document(sel, selection_path);
     if (sel.at("schema_version").as_string() != "boothush.selection.v1") {
         make_error(r, "malformed_selection", "expected schema_version 'boothush.selection.v1'");
         return r;
     }
 
-    fs::path sel_p(selection_path);
-    fs::path cat_p = sel_p.parent_path() / sel.at("catalog_path").as_string();
+    const auto sel_p = board_path_utf8(selection_path);
+    fs::path cat_p = sel_p.parent_path() / board_path_utf8(sel.at("catalog_path").as_string());
     std::string cat_text;
-    if (!read_text_file(cat_p.string(), cat_text, err)) {
+    if (!read_text_file(board_path_text(cat_p), cat_text, err)) {
         make_error(r, "missing_catalog", err);
         return r;
     }
@@ -1404,7 +1473,7 @@ ResolveReport resolve_board_from_file(const std::string &selection_path) {
     return validate_board_lock(lock, false);
 }
 
-ResolveReport validate_board_lock_file(const std::string &lock_path) {
+static ResolveReport read_board(const std::string &lock_path, bool allow_machine) {
     ResolveReport r;
     std::string text, err;
     if (!read_text_file(lock_path, text, err)) {
@@ -1416,7 +1485,17 @@ ResolveReport validate_board_lock_file(const std::string &lock_path) {
         make_error(r, "malformed_lock", err);
         return r;
     }
+    if (allow_machine && doc.at("schema_version").as_string() == "boothush.machine.v1")
+        return resolve_machine_document(doc, lock_path);
     return validate_board_lock(doc, true);
+}
+
+ResolveReport validate_board_lock_file(const std::string &path) {
+    return read_board(path, false);
+}
+
+ResolveReport resolve_machine_file(const std::string &path) {
+    return read_board(path, true);
 }
 
 } // namespace boothush::board

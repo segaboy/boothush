@@ -1,0 +1,89 @@
+#ifndef BOOTHUSH_PUBLIC_BOARD_H
+#define BOOTHUSH_PUBLIC_BOARD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_WIN32) && defined(BOOTHUSH_BOARD_BUILD)
+# define BH_BOARD_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(BOOTHUSH_BOARD_SHARED)
+# define BH_BOARD_API __declspec(dllimport)
+#else
+# define BH_BOARD_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define BH_BOARD_API_VERSION 1u
+#define BH_BOARD_MAX_STEP_US 1000000u
+#define BH_BOARD_MAX_TICKS 1000000000u
+#define BH_BOARD_MAX_TIMEOUT_MS 60000u
+#define BH_BOARD_AUDIO_RATE 44100u
+#define BH_BOARD_AUDIO_CAPACITY (BH_BOARD_AUDIO_RATE * 2u)
+
+typedef struct bh_board bh_board;
+typedef enum bh_board_result {
+    BH_BOARD_OK = 0,
+    BH_BOARD_INVALID_ARGUMENT = 1,
+    BH_BOARD_INVALID_MACHINE = 2,
+    BH_BOARD_INVALID_IMAGES = 3,
+    BH_BOARD_UNSUPPORTED = 4,
+    BH_BOARD_OUT_OF_RANGE = 5,
+    BH_BOARD_NO_FRAME = 6,
+    BH_BOARD_BUFFER_TOO_SMALL = 7,
+    BH_BOARD_DRAIN_AUDIO = 8,
+    BH_BOARD_TICK_LIMIT = 9,
+    BH_BOARD_TIMEOUT = 10,
+    BH_BOARD_GUEST_FAULT = 11,
+    BH_BOARD_AUDIO_FAULT = 12,
+    BH_BOARD_INTERNAL_ERROR = 13
+} bh_board_result;
+
+enum bh_board_buttons {
+    BH_BOARD_FORWARD = 1, BH_BOARD_BACK = 2,
+    BH_BOARD_LEFT = 4, BH_BOARD_RIGHT = 8,
+    BH_BOARD_TURN_LEFT = 16, BH_BOARD_TURN_RIGHT = 32,
+    BH_BOARD_USE = 64, BH_BOARD_FIRE = 128,
+    BH_BOARD_RESTART = 256, BH_BOARD_JUMP = 512
+};
+
+typedef struct bh_board_state {
+    uint32_t size; /* Set to sizeof(bh_board_state) before calling. */
+    uint32_t button_mask, buttons;
+    uint32_t width, height; /* RGB24 publication size, or zero. */
+    uint32_t audio_rate, audio_pending; /* Mono samples. */
+    uint32_t terminal_result; /* Zero while runnable. */
+    uint64_t deadline_us, boundary_ns; /* Last successful stop. */
+    uint64_t ticks, controls_reads, publications, last_publication_ns;
+    uint64_t trace_dropped;
+    char lock_sha256[65];
+} bh_board_state;
+
+BH_BOARD_API uint32_t bh_board_api_version(void);
+/* Resolve a .bhm or validate a lock, then load its bound guest images.
+   error may be NULL with capacity zero. On failure *out is NULL. */
+BH_BOARD_API bh_board_result bh_board_open(const char *machine_path, const char *images_path,
+                                          bh_board **out, char *error, size_t capacity);
+BH_BOARD_API void bh_board_close(bh_board *board);
+BH_BOARD_API bh_board_result bh_board_get_state(const bh_board *board, bh_board_state *state);
+BH_BOARD_API const char *bh_board_last_error(const bh_board *board);
+BH_BOARD_API bh_board_result bh_board_set_buttons(bh_board *board, uint32_t buttons);
+/* Execute dispatches strictly before this absolute guest time. */
+BH_BOARD_API bh_board_result bh_board_run_until(bh_board *board, uint64_t deadline_us,
+                                               uint64_t max_ticks, uint32_t timeout_ms);
+/* Read physical bytes without bus activity or device side effects. */
+BH_BOARD_API bh_board_result bh_board_read_bank(const bh_board *board, const char *bank_id,
+                                               uint64_t offset, uint8_t *bytes, size_t length);
+/* Query either size with NULL, 0. Short buffers never consume data.
+   RGB is the latest publication. A successful PCM copy drains pending samples. */
+BH_BOARD_API bh_board_result bh_board_read_rgb24(const bh_board *board, uint8_t *rgb,
+                                                size_t capacity, size_t *bytes);
+BH_BOARD_API bh_board_result bh_board_read_pcm(bh_board *board, int16_t *pcm,
+                                              size_t capacity, size_t *samples);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

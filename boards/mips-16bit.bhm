@@ -1,0 +1,63 @@
+{
+  "schema_version": "boothush.machine.v1",
+  "base": "idea0002-full-v17.lock.json",
+  "base_sha256": "ccd62e0b46571c147eb3a003a2752845d5a98f9e26393ccba72623d0a9082c54",
+  "board_id": "mips-16bit",
+  "boot_cpu": "n64.cpu_vr4300",
+  "hardware": [
+    "n64.cpu_vr4300",
+    "snes.cpu_5a22",
+    "genesis.cpu_m68000",
+    "segacd.cpu_m68000_sub",
+    "neogeo.cpu_m68000",
+    "sega32x.cpu_sh2_master",
+    "genesis.boot_rom_128k",
+    "snes.wram_128k",
+    "genesis.work_ram_64k",
+    "segacd.prg_ram_512k",
+    "neogeo.work_ram_64k",
+    "sega32x.sdram_256k"
+  ],
+  "windows": [
+    {
+      "cpu": "n64.cpu_vr4300",
+      "target": "snes.wram_128k",
+      "base": 16777216,
+      "size": 131072,
+      "access": "rw",
+      "widths": [1, 2, 4]
+    },
+    {
+      "cpu": "n64.cpu_vr4300",
+      "target": "genesis.work_ram_64k",
+      "base": 17825792,
+      "size": 65536,
+      "access": "rw",
+      "widths": [1, 2, 4]
+    },
+    {
+      "cpu": "n64.cpu_vr4300",
+      "target": "segacd.prg_ram_512k",
+      "base": 18874368,
+      "size": 524288,
+      "access": "rw",
+      "widths": [1, 2, 4]
+    },
+    {
+      "cpu": "n64.cpu_vr4300",
+      "target": "neogeo.work_ram_64k",
+      "base": 19922944,
+      "size": 65536,
+      "access": "rw",
+      "widths": [1, 2, 4]
+    },
+    {
+      "cpu": "n64.cpu_vr4300",
+      "target": "sega32x.sdram_256k",
+      "base": 20971520,
+      "size": 262144,
+      "access": "rw",
+      "widths": [1, 2, 4]
+    }
+  ]
+}

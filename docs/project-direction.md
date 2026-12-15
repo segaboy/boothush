@@ -1,8 +1,15 @@
 # BootHush project direction
 
-BootHush aims to be a headless development and testing platform for software that must run across different machines, operating systems, or hardware generations. It should help a developer observe how a program behaves on one supported platform, adapt it for another, and run repeatable checks of the resulting port. ClasSICK is the immediate project driving development and remains a priority; BootHush is intended to serve other projects too.
+BootHush is a headless emulator and development platform for fixed machines and custom mainboards. Two developers can run different combinations of CPUs, memory, graphics and sound from the same build. An automated test supplies inputs and checks guest behavior. A console shell can use the same machine and program while owning presentation, sound output and player controls.
 
-For example, a future developer might use BootHush to investigate software written for a Super Nintendo and test a port targeting a Panasonic 3DO. **Neither machine is currently implemented.** This example defines the breadth of the goal, not a promise that BootHush currently translates binaries, builds a 3DO port, or verifies either machine's behavior. A port can require changes to source, graphics, sound, timing, controls, storage, and platform-specific interfaces. BootHush's job is to make that work observable and testable; automatic conversion is not assumed.
+## Mainboard development
+
+- **One inventory per reference revision.** A project can select the full board, whole donors or individual components. Keep previous locks reproducible. New parts belong in a new reference revision, with executable backends, documented limits and tests. A future 486 can enter the catalog when its implementation is ready. No donor list belongs in a form or game.
+- **One runtime for both uses.** Keep bounded headless runs available on Windows and Linux. Preserve explicit opt-in Windows playtesting. The [C interface](board-api.md) allows another application to supply buttons and consume video and PCM without creating a BootHush window.
+- **An independent designer.** The future graphical editor can read the live catalog, emit the [machine file](machines.md) using the [Python SDK](machine-sdk.md), and display resolved connections and missing backends. Design time, image generation and guest execution stay separate.
+- **Evidence for every claim.** Verify a chip's work through guest results, traffic, timing or output. A model may be partial. A programmer still writes the target code and decides how to divide the work. A multi-console custom board does not automatically run arbitrary software from each donor console.
+
+ClasSICK, the port projects and [custom board games](board-projects.md) exercise different parts of this platform. Preserve their existing run and capture contracts.
 
 ## Intended development workflow
 
@@ -28,10 +35,10 @@ This is the intended direction, not a description of all current commands. Suppo
 
 ## Current implementation and immediate work
 
-The current Windows implementation provides `mac128k` and `pc286` machine profiles and an experimental [NES target](nes.md), along with profile-specific bounded runs, scheduled input, inspections, witnesses, headless screenshots and video capture, and selected record/replay. The NES target now has approximate PPU, input and audio models but is not a complete console. The [README](../README.md) and individual profile guides define their actual scope. Observed timing and replay results do not establish physical-hardware fidelity.
+The fixed profiles include Macintosh 128K, PC/AT 286 and an experimental [NES target](nes.md). The separate custom profile accepts both portable machine descriptions and resolved locks. See the [README](../README.md) for runnable guest examples, [CLI reference](cli-reference.md) for the fixed profiles and [integration guide](classick-integration.md) for ClasSICK. Timing and replay results characterize a particular emulator model and build.
 
 As of the owner's 2026-11-14 direction, ClasSICK's immediate paired target is Mac128K and native 286, with x64 work paused. Investigate Mac mouse behavior and support the 286 PC/AT boot, EGA, input and storage work needed to test that pair headlessly. The x64 software probe and other partial foundations remain preserved, but they do not boot a guest and are not the current workstream. See the [ClasSICK integration guide](classick-integration.md).
 
 The owner's 2026-11-16 direction also requires human testing where needed or requested. The [human session workflow](human-testing.md) provides an explicitly selected native Mac mouse/keyboard window or 286 keyboard/EGA window, with bounded execution and retained evidence. Automated tests remain hidden. A human session complements scripted checks; its observations and disposition must be recorded separately before it can support release qualification.
 
-Future support for additional source and target platforms, including the Super Nintendo and 3DO example, will need its own scoped machine profiles, test fixtures, toolchain integration, and comparison rules. Windows is the current host; support for other host operating systems is a future goal rather than a current capability.
+The [Windows and Linux builds](../README.md#build-and-test) share board definitions. Platform-specific host features and optional verification media are documented separately. A full standalone SNES or 3DO profile would require further device work and qualification beyond the individual components present on a custom board.

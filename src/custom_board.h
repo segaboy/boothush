@@ -7,6 +7,7 @@ extern "C" {
 
 /* Narrow UTF-8 C entry points invoked from src/main.c before legacy Mac/PC dispatch. */
 int boothush_board_resolve_cli(int argc, const char *const *argv);
+int boothush_board_catalog_cli(int argc, const char *const *argv);
 int boothush_board_validate_cli(int argc, const char *const *argv);
 int boothush_custom_board_cli(int argc, const char *const *argv);
 
