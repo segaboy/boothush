@@ -1,5 +1,47 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-15 v8 Tideworks
+
+Run [the playable level](idea0002-tideworks.md) for the current port.
+The new lock is `e9c56bafb8274e3813445859cd2b8088bee9d8e4788184ceb7477b1bd6aa0a23`.
+The existing ARM60 runs the freestanding C guest, including Quake PVS,
+axial BSP collision, entity loading and an interpreter for the level's
+two original interaction functions. A separate 68000 and six music CPUs
+drive the 36-source score and effects. This guest uses eight of the 35
+masters exercised by the v7 scene. The other masters remain available
+in v7. Keep that qualification separate.
+
+The two 12-second local ClasSICK runs produced the same manifest SHA-256
+`8e5b888a7f4cb542024b8a49fb6660c778f4a0f5c118ca0ec024b680a9486622`.
+Both reached the exit after 161 simulation ticks and 847 interpreted
+statements. All 13 control changes arrived. The guest published 180 frames
+and the sampler stored 179 with 122 distinct images. There were 4,452
+retained trace records and no trace or video drops. The mix contained
+529,200 samples with no clipping. See the play guide for exact commands,
+artwork identity, limitations and failure tests.
+
+The mixed WAV SHA-256 was
+`f69b875fd10d23411e48c47fd544bcbd42a54e138810e0104850c5a8a317296c`.
+The streaming hash matched the WAV payload. Each of 36 independent
+source mutes changed that hash with identical CPU results, sampled
+banks, input accounting and stop reason. The 31-second headless idle
+stream produced 465 frames and 1,367,100 samples in 19.76 wall seconds on
+the test machine. This measurement excludes display and audio devices.
+The 12-second mix was reviewed from a resampled capture. Physical input,
+speaker playback and silicon accuracy remain unverified.
+
+Windows Release passed all 24 guest-only CTest targets including the
+long music test. Discovery ran 372 Python tests with 28 optional skips.
+The two board translation units passed a warning-enabled Clang syntax
+check. The non-Windows paths also passed a syntax check using the
+installed C++ library. Native Linux verification remains open because
+WSL returned access denied on this host.
+
+The additional bridge is board glue. The ledger records 221 backend
+registrations among 254 entries, including helpers, and 33 absent video
+backends. No new `game_proven` promotions. Full engine rendering, physics,
+general QuakeC support, chip fidelity and full-board qualification remain open.
+
 ## 2026-12-14 v7 complete scene loop
 
 The [long run](idea0002-music.md#run-through-the-loop) reproduced two

@@ -1,0 +1,141 @@
+"""Build The Sluice / Tideworks as a freestanding guest for the v8 custom board."""
+import argparse
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+
+from build_classick_wad import build_wad, DEFAULT_ASSETS_REPO
+from build_st018_pvs import llvm_tools
+from play_assets import build_assets
+from play_music import add_music
+from tideworks_map import LEVEL, build_bsp
+from tideworks_rules import build_progs
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BOARD = ROOT / "boards/idea0002-full-v8.lock.json"
+ROUTE = [(1, 16), (64, 1), (129, 43), (32, 16), (1, 32), (64, 1)]
+WALKTHROUGH = [(0, 15), (1, 16), (0, 6), (64, 1), (0, 14), (128, 7),
+               (1, 43), (0, 3), (32, 16), (1, 32), (0, 7), (64, 1)]
+TICK_US = 66667
+
+
+def schedule(steps):
+    events = []
+    ticks = 0
+    for buttons, count in [*steps, (0, 1)]:
+        # Apply between two 15 Hz input polls. First poll is at 66667 us.
+        events.append(dict(device_id="board.play_controls", pin="buttons",
+                           time_ns=(ticks * TICK_US + TICK_US // 2) * 1000, value=buttons))
+        ticks += count
+    return dict(schema_version="boothush.input_replay.v1", events=events)
+
+
+def write_json(path, doc):
+    with path.open("x", encoding="utf-8") as output:
+        json.dump(doc, output, indent=2)
+        output.write("\n")
+
+
+def build(directory, wad=None, music=True, ensemble=False):
+    clang, lld = llvm_tools()
+    board = json.loads(BOARD.read_bytes())
+    contract = json.loads(BOARD.with_name("idea0002-full-v8.generated.json").read_bytes())
+    if (board["lock_sha256"] != contract["board_lock_sha256"] or board["guest_abi"] != contract["guest_abi"]
+            or board["guest_abi"]["version"] != 8):
+        raise ValueError("inconsistent v8 contract")
+    directory = directory.resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    if wad is None:
+        wad = directory / "classick_quake.wad"
+        build_wad(DEFAULT_ASSETS_REPO, wad)
+    assets = build_assets(wad)
+    if len(assets) != 41984:
+        raise ValueError("unexpected texture layout")
+    abi = contract["guest_abi"]
+    defines = ["-D" + key.upper() + "=" + str(abi[key]) for key in
+               ("arm60_vram_base", "arm60_play_controls", "arm60_timer_us",
+                "arm60_frame_publish", "arm60_genesis_ram_base")]
+    def tool(*args):
+        subprocess.run(args, cwd=directory, check=True, timeout=30,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    tool(clang, "--target=arm-none-eabi", "-march=armv4", "-marm", "-O2", "-ffreestanding",
+         "-fno-builtin", "-fomit-frame-pointer", "-fno-unwind-tables", "-std=c11",
+         "-Wall", "-Wextra", "-Werror", *defines, "-c", HERE / "tideworks.c",
+         HERE / "sluice_play_sim.c", HERE / "pvs_worker.c", HERE / "tideworks_bsp.c",
+         HERE / "tideworks_entities.c", HERE / "tideworks_vm.c")
+    tool(lld, "-m", "armelf", "-T", HERE / "tideworks.ld", "--oformat=binary",
+         "-Map=tideworks.map", "-o", "play.bin", "tideworks.o", "sluice_play_sim.o",
+         "pvs_worker.o", "tideworks_bsp.o", "tideworks_entities.o", "tideworks_vm.o")
+    program = (directory / "play.bin").read_bytes()
+    if len(program) > 0x20000:
+        raise ValueError("guest code overlaps graphics")
+    sine = [round(256 * math.sin(i * math.pi / 128)) for i in range(256)]
+    # Fixed point reciprocals implement perspective division on the guest ARM.
+    inv = [0] + [(1 << 20) // d for d in range(1, 8192)]
+    image = program.ljust(0x20000, b"\0") + assets + struct.pack("<256i8192I", *sine, *inv)
+    bsp = build_bsp()
+    progs = build_progs()
+    if len(bsp)>65532 or len(image)>0x38000 or len(progs)>4096:
+        raise ValueError("level data exceeds the guest layout")
+    (directory / "tideworks.bsp").write_bytes(bsp)
+    (directory / "progs.dat").write_bytes(progs)
+    image = image.ljust(0x38000,b"\0") + "".join(LEVEL).encode("ascii")
+    image = image.ljust(0x3fffc,b"\0") + struct.pack("<I",len(bsp)) + bsp
+    image = image.ljust(0x4fffc,b"\0") + struct.pack("<I",len(progs)) + progs
+    (directory / "tideworks.arm").write_bytes(image)
+    manifest = dict(schema_version="boothush.guest_images.v1", board_id=board["board_id"],
+                    board_lock_sha256=board["lock_sha256"],
+                    images=[dict(target_id="3do.dram_2m", cpu_id="3do.cpu_arm60", path="tideworks.arm",
+                                 entry_pc=0, init_sp=0x1ffff0, sha256=sha256(image).hexdigest())])
+    if music:
+        add_music(directory, manifest, contract, ensemble=ensemble)
+    write_json(directory / "route.json", schedule(ROUTE))
+    write_json(directory / "walkthrough.json", schedule(WALKTHROUGH))
+    path = directory / "tideworks.images.json"
+    write_json(path, manifest)
+    return path
+
+
+def package(directory, boothush, wad=None):
+    """Create a self-contained local Windows play folder in a new directory."""
+    exe = boothush.resolve(strict=True)
+    images = build(directory, wad, ensemble=True)
+    shutil.copyfile(exe, directory / "boothush.exe")
+    shutil.copyfile(BOARD, directory / BOARD.name)
+    launcher = directory / "Play-Tideworks.cmd"
+    with launcher.open("x", encoding="ascii", newline="\r\n") as output:
+        output.write(f"""@echo off
+setlocal
+pushd "%~dp0" || exit /b 1
+echo Tideworks  /  The Sluice
+echo Click the game to focus. WASD to move, arrows to turn, F to pulse.
+echo Space to use, R to restart, Escape to close. Gold marks your objective.
+echo.
+".\\boothush.exe" --machine custom --board "{BOARD.name}" --images "{images.name}" --ticks 15000000000 --until-us 1800000000 --timeout-ms 2100000 --play-window
+set "result=%errorlevel%"
+if not "%result%"=="0" pause
+popd
+exit /b %result%
+""")
+    return launcher
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--wad", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--silent", action="store_true")
+    mode.add_argument("--ensemble", action="store_true")
+    mode.add_argument("--package", type=Path, metavar="BOOTHUSH.EXE",
+                      help="include the Windows emulator, ensemble and interactive launcher")
+    args = parser.parse_args()
+    if args.package:
+        print(package(args.out_dir, args.package, args.wad))
+    else:
+        print(build(args.out_dir, args.wad, not args.silent, args.ensemble))

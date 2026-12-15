@@ -2,6 +2,7 @@
 
 #include "board_addons.h"
 #include "board_arm.h"
+#include "board_flat_memory.h"
 #include "board_atari2600.h"
 #include "board_audio_chips.h"
 #include "board_audio_extra.h"
@@ -38,6 +39,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <thread>
+#include "board_play_window.h"
+#include "board_play_sound.h"
+#include "board_stream_mix.h"
 
 namespace fs = std::filesystem;
 
@@ -145,7 +150,7 @@ struct InputEvent {
     uint64_t time_ns = 0;
     std::string device_id;
     std::string pin;
-    uint8_t value = 0;
+    uint32_t value = 0;
     bool delivered = false;
 };
 
@@ -298,6 +303,7 @@ public:
 private:
     CustomBoardMachine &board_;
     std::string master_id_;
+    FlatMemory ram_;
     int last_sync_cycles_ = 0;
 
     void sync(int cycles) override {
@@ -327,6 +333,7 @@ struct ExtraCpu {
     std::unique_ptr<CpuMips> mips;
     std::unique_ptr<CpuSh4> sh;
     std::unique_ptr<CpuArm32> arm;
+    FlatMemory ram;
     std::unique_ptr<CpuZ80> z80;
     std::unique_ptr<Cpu6502> c6502;
     std::unique_ptr<CpuLr35902> lr35902;
@@ -471,6 +478,7 @@ public:
     uint64_t tmu0_reads = 0;
 
     CpuZ80 z80;
+    FlatMemory z80_ram;
     std::string z80_id;
     RationalClock z80_clock{0, 3579545};
     bool z80_active = false;
@@ -522,6 +530,41 @@ public:
     // Input schedule & trace
     std::vector<InputEvent> inputs;
     size_t next_input = 0;
+    bool play_bus = false;
+    BoardPlayWindow *play_window = nullptr;
+    struct Monitor {
+        BoardPlaySound *device = nullptr;
+        uint64_t samples = 0;
+        Sha256 hash;
+        std::string error;
+        bool push(const int16_t *pcm, size_t n) {
+            samples += n;
+            hash.update(reinterpret_cast<const uint8_t *>(pcm), n * sizeof(*pcm));
+            if (device) {
+                // A full host queue loses this block only. Keep the stream
+                // clock running and try again at the next guest boundary.
+                const auto full = device->queue_full;
+                if (!device->push(pcm, n) && device->queue_full == full) {
+                    error = "Board audio output failed. Continuing silently.";
+                    device = nullptr;
+                }
+            }
+            return true;
+        }
+        std::string digest() {
+            std::string out;
+            for (auto byte : hash.finish()) {
+                constexpr char digits[] = "0123456789abcdef";
+                out += digits[byte >> 4];
+                out += digits[byte & 15];
+            }
+            return out;
+        }
+    } monitor;
+    bool streaming = false;
+    uint32_t play_keys = 0, last_keys = UINT32_MAX;
+    uint64_t key_reads = 0, play_frames = 0, last_publish_ns = 0;
+    std::vector<uint8_t> play_rgb;
     std::vector<TraceEvent> trace;
     uint64_t trace_next_id = 1;
     uint64_t trace_dropped = 0;
@@ -967,6 +1010,27 @@ public:
             return value;
         }
 
+        if (w->target_id == "board.play_controls") {
+            auto off = w->target_offset + addr - w->base;
+            if (width == 4 && off == 4) return static_cast<uint32_t>(now_ns / 1000);
+            if ((width == 4 && off == 0) || (width == 2 && (off == 0 || off == 2))) {
+                ++key_reads;
+                uint32_t keys = play_keys;
+                // The 68000 sees high then low halves. All live buttons fit
+                // in the low half, so a high read must not consume a tap.
+                if (play_window && (width == 4 || off == 2)) keys = play_window->keys(width == 2);
+                if (width == 2) keys = (keys >> ((off == 0) ? 16 : 0)) & 0xffff;
+                if (keys != last_keys) {
+                    record_trace(now_ns, master, w->target_id, "controls_read", pc, addr, keys, width, waits_out);
+                    last_keys = keys;
+                }
+                return keys;
+            }
+            trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                          "invalid controls offset", pc, addr, width, now_ns);
+            return 0;
+        }
+
         // Physical memory bank read
         auto bit = banks.find(w->target_id);
         if (bit != banks.end()) {
@@ -1185,6 +1249,34 @@ public:
                 return;
             }
             record_trace(now_ns, master, w->target_id, "cart_write", pc, addr, value, width, waits_out);
+            return;
+        }
+
+        if (w->target_id == "board.play_controls") {
+            // A release strobe publishes the completed surface, including its HUD.
+            // The guest may start overwriting VRAM immediately after this write.
+            auto bank = banks.find("dreamcast.vram_8m");
+            constexpr size_t pixels = 160 * 120;
+            if (width != 4 || w->target_offset + addr - w->base != 8 || !play_bus ||
+                bank == banks.end() || bank->second.data.size() < pixels * 4) {
+                trigger_fault("invalid_display_route", master, w->target_id, w->via_id, "write",
+                              "expected a 160x120 RGBX surface", pc, addr, width, now_ns);
+                return;
+            }
+            const auto &data = bank->second.data;
+            play_rgb.resize(pixels * 4 * 3);
+            for (size_t y = 0; y < 120; ++y) {
+                auto *dst = play_rgb.data() + 2 * y * 320 * 3;
+                for (size_t x = 0; x < 160; ++x) {
+                    const auto *rgb = data.data() + (y * 160 + x) * 4;
+                    for (size_t j = 0; j < 3; ++j) dst[6*x+j] = dst[6*x+3+j] = rgb[j];
+                }
+                std::memcpy(dst + 320 * 3, dst, 320 * 3);
+            }
+            ++play_frames;
+            last_publish_ns = now_ns;
+            record_trace(now_ns, master, w->target_id, "present", pc, addr, val, width, waits_out);
+            if (play_window) play_window->present(play_rgb, 320, 240);
             return;
         }
 
@@ -1833,7 +1925,9 @@ public:
                 sh4_active = true;
             } else if (target == "genesis.z80_sram_8k" && img.has("entry_pc") && !z80_id.empty()) {
                 uint16_t entry = static_cast<uint16_t>(img.at("entry_pc").as_u64(0x0000));
+                z80_ram.init(master_windows[z80_id], banks);
                 z80.mem_read = [this](uint16_t a) -> uint8_t {
+                    uint32_t fast; if (z80_ram.read(a, 1, fast)) return static_cast<uint8_t>(fast);
                     uint32_t w = 0;
                     uint8_t v = static_cast<uint8_t>(bus_read(z80_id, a, 1, false, w));
                     z80_clock.cycles += w;
@@ -1841,6 +1935,7 @@ public:
                     return v;
                 };
                 z80.mem_write = [this](uint16_t a, uint8_t v) {
+                    if (z80_ram.write(a, 1, v)) return;
                     uint32_t w = 0;
                     bus_write(z80_id, a, 1, v, false, w);
                     z80_clock.cycles += w;
@@ -1929,11 +2024,14 @@ public:
                     ec->sh->reset(entry, sp, /*hold_in_reset=*/false, /*sh2=*/true);
                     ec->active = true;
                 } else if (ec->z80) {
+                    ec->ram.init(master_windows[cid], banks);
                     ec->z80->mem_read = [this, ec](uint16_t a) -> uint8_t {
+                        uint32_t fast; if (ec->ram.read(a, 1, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, false, w));
                         ec->clock.cycles += w; if (fault.active) { ec->z80->faulted = true; ec->z80->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->z80->mem_write = [this, ec](uint16_t a, uint8_t v) {
+                        if (ec->ram.write(a, 1, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 1, v, false, w);
                         ec->clock.cycles += w; if (fault.active) { ec->z80->faulted = true; ec->z80->fault_reason = fault.code.c_str(); }
                     };
@@ -1971,27 +2069,34 @@ public:
                     ec->active = true;
                 } else if (ec->arm) {
                     bool be = ec->big_endian;
+                    if (!be && master_windows.count(cid)) ec->ram.init(master_windows.at(cid), banks);
                     ec->arm->read8 = [this, ec, be](uint32_t a) -> uint8_t {
+                        uint32_t fast; if (ec->ram.read(a, 1, fast)) return static_cast<uint8_t>(fast);
                         uint32_t w = 0; uint8_t v = static_cast<uint8_t>(bus_read(ec->instance_id, a, 1, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->arm->read16 = [this, ec, be](uint32_t a) -> uint16_t {
+                        uint32_t fast; if (ec->ram.read(a, 2, fast)) return static_cast<uint16_t>(fast);
                         uint32_t w = 0; uint16_t v = static_cast<uint16_t>(bus_read(ec->instance_id, a, 2, be, w));
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->arm->read32 = [this, ec, be](uint32_t a) -> uint32_t {
+                        uint32_t fast; if (ec->ram.read(a, 4, fast)) return fast;
                         uint32_t w = 0; uint32_t v = bus_read(ec->instance_id, a, 4, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); } return v;
                     };
                     ec->arm->write8 = [this, ec, be](uint32_t a, uint8_t v) {
+                        if (ec->ram.write(a, 1, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 1, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
                     };
                     ec->arm->write16 = [this, ec, be](uint32_t a, uint16_t v) {
+                        if (ec->ram.write(a, 2, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 2, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
                     };
                     ec->arm->write32 = [this, ec, be](uint32_t a, uint32_t v) {
+                        if (ec->ram.write(a, 4, v)) return;
                         uint32_t w = 0; bus_write(ec->instance_id, a, 4, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
                     };
@@ -2110,17 +2215,20 @@ public:
             return false;
         }
         for (const auto &ev : doc.at("events").as_array()) {
-            if (ev.at("device_id").as_string() != "atari2600.riot_6532" || ev.at("pin").as_string() != "swcha" ||
+            const bool pad = play_bus && ev.at("device_id").as_string() == "board.play_controls" &&
+                             ev.at("pin").as_string() == "buttons";
+            const bool swcha = ev.at("device_id").as_string() == "atari2600.riot_6532" && ev.at("pin").as_string() == "swcha";
+            if ((!pad && !swcha) ||
                 !ev.at("time_ns").is_int() || ev.at("time_ns").as_int() < 0 ||
-                !ev.at("value").is_int() || ev.at("value").as_int() < 0 || ev.at("value").as_int() > 255) {
-                err = "expected RIOT swcha input with nonnegative time_ns and byte value";
+                !ev.at("value").is_int() || ev.at("value").as_int() < 0 || ev.at("value").as_int() > (pad ? 511 : 255)) {
+                err = "expected nonnegative time_ns and RIOT swcha byte or routed play buttons 0..511";
                 return false;
             }
             InputEvent ie;
             ie.time_ns = ev.at("time_ns").as_u64(0);
             ie.device_id = ev.at("device_id").as_string();
             ie.pin = ev.at("pin").as_string();
-            ie.value = static_cast<uint8_t>(ev.at("value").as_u64(0xFF) & 0xFF);
+            ie.value = static_cast<uint32_t>(ev.at("value").as_u64());
             inputs.push_back(std::move(ie));
         }
         std::stable_sort(inputs.begin(), inputs.end(),
@@ -2172,14 +2280,19 @@ public:
         while (next_input < inputs.size() && inputs[next_input].time_ns <= now_ns) {
             auto &ev = inputs[next_input++];
             if (ev.device_id == "atari2600.riot_6532" && ev.pin == "swcha") {
-                riot.swcha_input = ev.value;
+                riot.swcha_input = static_cast<uint8_t>(ev.value);
                 ev.delivered = true;
                 record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0x0280, ev.value, 1, 0, "SWCHA");
+            } else if (ev.device_id == "board.play_controls") {
+                play_keys = ev.value;
+                ev.delivered = true;
+                record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0, ev.value, 4, 0, "buttons");
             }
         }
     }
 
     std::vector<uint8_t> render_composited_rgb() {
+        if (!play_rgb.empty()) return play_rgb;
         auto vdp_rgb = vdp.render_rgb24();
         bool has_sh4_vram = sh4_active && banks.count("dreamcast.vram_8m") &&
                             banks["dreamcast.vram_8m"].write_count > 0;
@@ -2224,7 +2337,12 @@ public:
     // Deterministic exact rational multi-clock execution loop.
     uint64_t steps_completed = 0, boundary_ns = 0;
     std::string run(uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
+        std::vector<ExtraCpu *> active;
+        for (auto *cpu : extra_cpu_order) if (cpu->active) active.push_back(cpu);
         const auto start = std::chrono::steady_clock::now();
+        const auto deadline = start + std::chrono::milliseconds(timeout_ms);
+        auto epoch = start;
+        uint64_t next_pump = 0, next_audio = 33333333;
         for (uint64_t step = 0; step < max_ticks; ++step) {
             if ((step & 0x3FF) == 0) {
                 auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2250,8 +2368,8 @@ public:
             consider(3, cpu_nes_active, cpu_nes_clock);
             consider(4, sh4_active && !sh4.reset_held, sh4_clock);
             consider(5, z80_active, z80_clock);
-            for (size_t ei = 0; ei < extra_cpu_order.size(); ++ei) {
-                ExtraCpu *ec = extra_cpu_order[ei];
+            for (size_t ei = 0; ei < active.size(); ++ei) {
+                ExtraCpu *ec = active[ei];
                 consider(6 + static_cast<int>(ei), ec->active, ec->clock);
             }
 
@@ -2263,7 +2381,31 @@ public:
                 boundary_ns = best.to_ns();
                 return "guest_time_limit";
             }
-            deliver_due_inputs(best.to_ns());
+            if (play_window && best.to_ns() >= next_pump) {
+                const auto ns = best.to_ns();
+                // A slow board clock can advance seconds in one instruction.
+                // Keep waiting responsive and honor the wall-clock budget.
+                using Clock = std::chrono::steady_clock;
+                const auto target = ns >= uint64_t{timeout_ms} * 1000000 ? deadline :
+                    std::min(deadline, epoch + std::chrono::duration_cast<Clock::duration>(
+                        std::chrono::nanoseconds(ns)));
+                auto now = Clock::now();
+                do {
+                    if (now >= deadline) return "timeout";
+                    if (now < target)
+                        std::this_thread::sleep_until(std::min(target, now + std::chrono::milliseconds(8)));
+                    if (!play_window->pump()) return "window_closed";
+                    now = Clock::now();
+                } while (now < target);
+                if (now >= deadline) return "timeout";
+                if (now - target > std::chrono::milliseconds(40)) epoch += now - target;
+                next_pump = ns + 8000000;
+            }
+            if (streaming && best.to_ns() >= next_audio) {
+                if (!stream_board_audio(*this, monitor, monitor.error)) return "stream_fault";
+                next_audio += 33333333;
+            }
+            if (next_input < inputs.size()) deliver_due_inputs(best.to_ns());
             if (video_capture_fps > 0 && best.to_ns() >= next_video_capture_ns) {
                 maybe_capture_video_frame(best.to_ns());
             }
@@ -2302,7 +2444,7 @@ public:
                 ym2612.tick(elapsed, z80_clock.hz, kAudioSampleRate);
                 psg.tick(elapsed, z80_clock.hz, kAudioSampleRate);
             } else if (chosen >= 6) {
-                ExtraCpu *ec = extra_cpu_order[static_cast<size_t>(chosen - 6)];
+                ExtraCpu *ec = active[static_cast<size_t>(chosen - 6)];
                 const auto cpu_cycles = ec->step();
                 ec->clock.cycles += cpu_cycles;
                 const auto elapsed = static_cast<unsigned>(ec->clock.cycles - best.cycles);
@@ -2353,6 +2495,7 @@ public:
 };
 
 void BoardM68k::reset_cpu() {
+    ram_.init(board_.master_windows[master_id_], board_.banks);
     setModel(moira::Model::M68000);
     clock = 0;
     instructions = 0;
@@ -2374,6 +2517,8 @@ unsigned BoardM68k::step_one() {
 }
 
 moira::u8 BoardM68k::read8(moira::u32 addr) const {
+    uint32_t fast;
+    if (!board_.fault.active && ram_.read(addr & 0xffffffu, 1, fast)) return static_cast<moira::u8>(fast);
     uint32_t waits = 0;
     uint32_t v = board_.bus_read(master_id_, addr & 0xFFFFFFu, 1, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
@@ -2382,6 +2527,9 @@ moira::u8 BoardM68k::read8(moira::u32 addr) const {
     return static_cast<moira::u8>(v & 0xFFu);
 }
 moira::u16 BoardM68k::read16(moira::u32 addr) const {
+    uint32_t fast;
+    if (!board_.fault.active && ram_.read(addr & 0xffffffu, 2, fast))
+        return static_cast<moira::u16>((fast << 8) | (fast >> 8));
     uint32_t waits = 0;
     uint32_t v = board_.bus_read(master_id_, addr & 0xFFFFFFu, 2, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
@@ -2398,6 +2546,7 @@ moira::u32 BoardM68k::read32(moira::u32 addr) const {
     return v;
 }
 void BoardM68k::write8(moira::u32 addr, moira::u8 val) const {
+    if (!board_.fault.active && ram_.write(addr & 0xffffffu, 1, val)) return;
     uint32_t waits = 0;
     board_.bus_write(master_id_, addr & 0xFFFFFFu, 1, val, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
@@ -2405,6 +2554,7 @@ void BoardM68k::write8(moira::u32 addr, moira::u8 val) const {
     if (board_.fault.active) throw BoardAccessFaultException{};
 }
 void BoardM68k::write16(moira::u32 addr, moira::u16 val) const {
+    if (!board_.fault.active && ram_.write(addr & 0xffffffu, 2, (val << 8) | (val >> 8))) return;
     uint32_t waits = 0;
     board_.bus_write(master_id_, addr & 0xFFFFFFu, 2, val, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
@@ -2537,6 +2687,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t video_fps = 0;
     bool strict_full = false;
     bool coalesce_polls = false;
+    bool window_requested = false, check_stream = false;
     std::set<std::string> mute_audio;
     std::vector<std::string> overlays;
     std::vector<std::string> inspect_specs; // BANK_ID:OFFSET:LENGTH
@@ -2575,12 +2726,19 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--inspect-bank" && i + 1 < argc) inspect_specs.push_back(argv[++i]);
         else if (arg == "--strict-full") strict_full = true;
         else if (arg == "--coalesce-polls") coalesce_polls = true;
+        else if (arg == "--play-window") window_requested = true;
+        else if (arg == "--check-stream") check_stream = true;
         else {
             print_error_json("invalid_arguments", "unknown or incomplete option for --machine custom: " + arg);
             return 2;
         }
     }
 
+    if ((window_requested && (check_stream || !input_path.empty())) ||
+        ((window_requested || check_stream) && !evidence_dir.empty())) {
+        print_error_json("invalid_arguments", "live play excludes replay and evidence, stream checks exclude evidence");
+        return 2;
+    }
     if (board_path.empty() || images_path.empty() || ticks == 0 || timeout_ms == 0 ||
         (video_fps && evidence_dir.empty()) || inspect_specs.size() > 128 || overlays.size() > 128) {
         print_error_json("invalid_arguments",
@@ -2653,6 +2811,8 @@ static int run_custom_board(int argc, const char *const *argv) {
         print_error_json("image_load_error", err);
         return 2;
     }
+    for (const auto &w : machine.master_windows["3do.cpu_arm60"])
+        if (w.target_id == "board.play_controls" && w.allow_read) machine.play_bus = true;
     if (!input_path.empty() && !machine.load_inputs(input_path, err)) {
         print_error_json("input_load_error", err);
         return 2;
@@ -2699,13 +2859,50 @@ static int run_custom_board(int argc, const char *const *argv) {
         machine.next_video_capture_ns = (1000000000ULL + video_fps - 1) / video_fps;
     }
 
+    BoardPlayWindow window;
+    BoardPlaySound sound;
+    if (window_requested || check_stream) {
+        auto cpu = machine.extra_cpus.find("3do.cpu_arm60");
+        if (!machine.play_bus || cpu == machine.extra_cpus.end() || !cpu->second->active ||
+            (check_stream && machine.audio_clocks.empty())) {
+            print_error_json("unsupported_play_profile", "expected an active ARM play guest and audio for stream checks");
+            return 2;
+        }
+        if (window_requested) {
+            if (!window.open(err)) {
+                print_error_json("play_window_error", err);
+                return 2;
+            }
+            machine.play_window = &window;
+        }
+        machine.streaming = !machine.audio_clocks.empty();
+        if (window_requested && machine.streaming) {
+            if (sound.open(machine.monitor.error)) machine.monitor.device = &sound;
+            else std::cerr << machine.monitor.error << ". Continuing silently.\n";
+        }
+    }
     std::string stop_status = machine.run(ticks, timeout_ms, until_us);
-    int exit_code = (stop_status == (until_us ? "guest_time_limit" : "tick_limit")) ? 0 : 1;
+    if (machine.streaming && !stream_board_audio(machine, machine.monitor, machine.monitor.error, true))
+        stop_status = "stream_fault";
+    int exit_code = (stop_status == (until_us ? "guest_time_limit" : "tick_limit") ||
+                     stop_status == "window_closed") ? 0 : 1;
 
     // Build deterministic run summary & evidence artifacts.
     JsonValue manifest;
     manifest["schema_version"] = "boothush.custom_run.v1";
     manifest["status"] = stop_status;
+    if (window_requested || check_stream) {
+        manifest["play"]["input"] = window_requested ? "window_messages" : "headless";
+        manifest["play"]["mixed_samples"] = machine.monitor.samples;
+        manifest["play"]["pcm_sha256"] = machine.monitor.digest();
+        manifest["play"]["submitted_samples"] = sound.queued_frames;
+        manifest["play"]["rejected_samples"] = sound.dropped_frames;
+        manifest["play"]["queue_full_blocks"] = sound.queue_full;
+        manifest["play"]["suppressed_samples"] = window_requested ?
+            machine.monitor.samples - sound.queued_frames - sound.dropped_frames : uint64_t{0};
+        manifest["play"]["output_failures"] = sound.failures;
+        if (!machine.monitor.error.empty()) manifest["play"]["audio_error"] = machine.monitor.error;
+    }
     manifest["board_id"] = machine.board_id;
     manifest["lock_sha256"] = machine.lock_sha256;
     manifest["ticks_limit"] = static_cast<int64_t>(ticks);
@@ -2745,6 +2942,11 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["input_accounting"]["delivered"] = static_cast<int64_t>(inp_delivered);
     manifest["input_accounting"]["pending"] = static_cast<int64_t>(machine.inputs.size() - inp_delivered);
     manifest["input_accounting"]["riot_io_reads"] = static_cast<int64_t>(machine.riot.io_reads);
+    if (machine.play_bus) {
+        manifest["input_accounting"]["controls_reads"] = static_cast<int64_t>(machine.key_reads);
+        manifest["video"]["published_frames"] = static_cast<int64_t>(machine.play_frames);
+        manifest["video"]["last_publish_ns"] = static_cast<int64_t>(machine.last_publish_ns);
+    }
 
     // Master counters
     JsonValue masters(JsonValue::Object{});
@@ -3005,7 +3207,13 @@ static int run_custom_board(int argc, const char *const *argv) {
         // 2. Video captures (SH-4 3D VRAM [optional] + Genesis VDP + TIA HUD + Board Compositor)
         bool has_sh4_vram = machine.sh4_active && machine.banks.count("dreamcast.vram_8m") &&
                             machine.banks["dreamcast.vram_8m"].write_count > 0;
-        if (has_sh4_vram || machine.vdp.data_writes > 0 || machine.tia.scanlines_rendered > 0) {
+        if (!machine.play_rgb.empty()) {
+            std::string sha;
+            write_ppm_file(ed / "frame.ppm", 320, 240, machine.play_rgb, sha);
+            manifest["video"]["width"] = static_cast<int64_t>(320);
+            manifest["video"]["height"] = static_cast<int64_t>(240);
+            manifest["video"]["frame_ppm_sha256"] = sha;
+        } else if (has_sh4_vram || machine.vdp.data_writes > 0 || machine.tia.scanlines_rendered > 0) {
             auto vdp_rgb = machine.vdp.render_rgb24();
             std::vector<uint8_t> comp_rgb;
             std::string sh4_sha;

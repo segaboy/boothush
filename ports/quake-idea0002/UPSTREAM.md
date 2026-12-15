@@ -1,4 +1,4 @@
-# Quake I Source Port for BootHush IDEA-0002 (`idea0002-full-v1`)
+# Quake I Source Port for BootHush IDEA-0002
 
 ## Upstream provenance
 
@@ -9,6 +9,35 @@
   - `WinQuake/model.c` lines 115–153: `Mod_DecompressVis`
   - `WinQuake/model.c` lines 155–160: `Mod_LeafPVS`
   - `WinQuake/r_main.c` lines 491–519: `R_MarkLeaves`
+
+## V8 Tideworks
+
+The ARM60 guest links the C PVS worker and a GPL v2 fixed-point port in
+`tideworks_bsp.c`. The sources below are from the same pinned id Software
+revision. Git blob IDs identify the files inspected.
+
+* `WinQuake/world.c` (`e1acfea50ce85949e5f00a3350d90c45520d8e9c`) supplied the
+  `SV_HullPointContents` traversal, including its plane tie rule.
+* `WinQuake/model.c` (`e3bd9fb3737aa1bcf2ebbdb470b80f59b03a750b`) supplied
+  `Mod_PointInLeaf` and the clipnode loading logic. The port bounds all
+  arrays and rejects backwards child links.
+* `WinQuake/bspfile.h` (`308902632bce3a50a6edf7ce873293b31b74f372`) defines
+  BSP29 disk records. The generated level uses positive axial X/Y planes
+  with integral distances. It lacks polygon geometry and lighting.
+* `WinQuake/pr_edict.c` (`544e01a15acadbe1c3a9fcffd8677f69642378f4`),
+  `WinQuake/pr_exec.c` (`4f2aa363e62850676a62c8eeeb2ddf1f903b8f17`) and
+  `WinQuake/pr_comp.h` (`b237ed5f21234e8877dd8acdd7c1db91089ff8c0`) supplied
+  the program layout, loader and interpreter semantics for `tideworks_vm.c`.
+  The port preserves statement-relative jumps, float word copies, integer
+  truth tests and three-word returns. Only two direct leaf functions are
+  accepted. The custom ABI marker, 64-statement execution budget, operand
+  checks and original interaction bytecode are specific to this game.
+
+The grid renderer, entity reader, encounter, board driver, HUD and score are
+original. The WAD builder records the local ClasSICK-Assets inputs and their
+license. The v8 builder extracts a palette, wall, gate and portrait at build
+time and adds original indexed art. Use the resulting package locally.
+No rights to distribute a combined binary and art bundle are asserted.
 
 ## Deliberate deviations from upstream
 

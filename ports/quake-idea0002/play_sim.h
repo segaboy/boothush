@@ -1,0 +1,38 @@
+/* Original Sluice guest simulation. Coordinates are Q8 tiles, angles wrap at 256. */
+#ifndef SLUICE_PLAY_SIM_H
+#define SLUICE_PLAY_SIM_H
+
+#include <stdint.h>
+
+extern int origins[12];
+#define KEY_X origins[4]
+#define KEY_Y origins[5]
+#define MED_X origins[6]
+#define MED_Y origins[7]
+#define DOOR_X (origins[8]>>8)
+#define DOOR_Y (origins[9]>>8)
+#define EXIT_X (origins[10]>>8)
+#define EXIT_Y (origins[11]>>8)
+
+int load_entities(const char *text, unsigned size, int *xy);
+
+typedef struct PlayState {
+    int32_t x, y, yaw, hp, key, door, kills, won;
+    int32_t enemy_x, enemy_y, enemy_hp, ticks;
+    int32_t enemy_dir, hurt, flash, enemy_flash, cooldown, locked, med;
+    uint32_t last_keys;
+} PlayState;
+
+int load_map(void);
+extern volatile uint32_t map_error;
+int load_progs(void);
+int interaction(const PlayState *s, int touch, int tile);
+int hull_contents(int x, int y);
+int view_leaf(int x, int y, uint8_t *row);
+int32_t play_cos(int angle);
+int32_t play_sin(int angle);
+void play_init(PlayState *s);
+void play_step(PlayState *s, uint32_t keys);
+int play_tile(const PlayState *s, int x, int y);
+
+#endif

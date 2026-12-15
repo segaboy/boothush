@@ -1,6 +1,7 @@
 # Undertow for The Sluice
 
-The original score plays on the IDEA-0002 custom machine. Use **v7** for
+The original score plays on the IDEA-0002 custom machine. Use
+[v8 Tideworks](idea0002-tideworks.md) for live play and effects or **v7** for
 the six sound CPU programs. V6 remains available for direct register tests.
 The standalone preview needs neither game assets nor an audio device.
 

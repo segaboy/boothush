@@ -1,5 +1,11 @@
 # BootHush
 
+**Play [Tideworks](docs/idea0002-tideworks.md)** on the v8 custom board.
+The new Windows launcher starts a first-person guest with live controls,
+a locked pump hall, a pursuing Skimmer and a working exit. The guest runs
+compiled Quake visibility and collision code with original level data and
+a 36-source score. This is one level of the ClasSICK port in development.
+
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with
 `-DBOOTHUSH_GUEST_ONLY=ON` to run these guests exclusively through BootHush.

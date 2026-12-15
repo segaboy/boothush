@@ -1,8 +1,9 @@
 # IDEA-0002 Quake I Source Port Build & Verification
 
-For the current BootHush-only workflow use [the guest-only build](idea0002-operator-guide.md)
-and [v7 score and gate commands](idea0002-music.md). The 35-master Sluice
-guest has a compiled ST018 visibility worker and switches the original
+Start with the [v8 playable level](idea0002-tideworks.md) and
+[guest-only build](idea0002-operator-guide.md). The
+[v7 score and gate commands](idea0002-music.md) still exercise the 35-master Sluice
+guest with a compiled ST018 visibility worker that switches the original
 score on gate activation. The full compiled engine remains open. Host
 references mentioned below are historical and excluded from this workflow.
 

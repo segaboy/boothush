@@ -1,0 +1,203 @@
+# Tideworks | The Sluice
+
+This is a playable first-person level for the ClasSICK Quake port on
+BootHush's v8 board. Launch the local Windows build with
+`out\Tideworks\Play-Tideworks.cmd`. Keep its folder together. The launcher
+has no scripted input. Click once in the window to focus.
+
+| Action | Keyboard or mouse | Replay mask |
+| --- | --- | --- |
+| Forward, back | W, S or Up, Down | 1, 2 |
+| Strafe left, right | A, D | 4, 8 |
+| Turn left, right | Left, Right or hold a horizontal left-button drag | 16, 32 |
+| Use gate or exit | Space | 64 |
+| Fire a pulse | F or left Ctrl, hold for repeat | 128 |
+| Restart | R, release before next restart | 256 |
+| Close | Escape | Window only |
+
+Walk through the gold key and stop by the gate. Press Space. Face the
+Skimmer and hold F until the HUD reads CLEAR. The Skimmer can chase you
+through the open gate. Repeated contact drains health. If hurt, look for
+the red medkit south of the pump hall. The exit is in the southeast.
+Walk east along the hall, turn right into the channel and use the green
+EXIT panel. On the north-up chart, cyan marks you, white marks your
+heading and gold marks the key, gate or exit. R works during a round,
+after defeat and after completion.
+
+## Build a local copy
+
+From the repository root on Windows, use CMake, Ninja, Python, LLVM Clang
+and ld.lld. Use fresh output paths. The generator refuses to overwrite
+the guest directory. The artwork comes from the sibling ClasSICK-Assets
+checkout. The WAD manifest identifies individual input files and hashes.
+If the ARM tools are separate, set `BOOTHUSH_ARM_LLVM_BIN` to their directory.
+
+```powershell
+cmake -S . -B out/idea0002-audit-v6 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBOOTHUSH_GUEST_ONLY=ON -DBOOTHUSH_TEST_MUSIC_LOOP=ON
+cmake --build out/idea0002-audit-v6 -j 5
+$bh = (Resolve-Path out/idea0002-audit-v6/boothush.exe).Path
+python -B scripts/generate_idea0002_v8.py --boothush $bh --check
+python -B ports/quake-idea0002/build_tideworks.py --out-dir out/Tideworks --package $bh
+```
+
+The package copies the executable and immutable lock and builds the
+eight-CPU ensemble. For a separate development directory, use
+`--ensemble` in place of `--package $bh` to omit the launcher and
+emulator. Omitting both uses two CPUs with direct music register writes.
+`--silent` builds just the ARM guest. `--wad PATH` can supply a compatible
+prebuilt local Sluice WAD. Keep all packages and captures under ignored
+`out/`. No external game, PAK or firmware is required.
+
+For manual use only, the launcher supplies `--play-window`, 15 billion
+instructions, 30 minutes of guest time and a 35-minute wall timeout. It
+exits at the first limit or when closed. The window uses ordinary Win32
+messages. Key taps are latched per reader until its next sample and focus
+loss clears controls. Multiple taps between two polls can merge. Holding
+a drag beyond eight client pixels from the starting point turns until
+release or mouse leave. The host never grabs the system mouse. The game
+continues when unfocused. Actual refresh and playback depend on the host.
+
+## Reproduce a complete run with no display or sound device
+
+```powershell
+$pkg = 'out/Tideworks'
+$board = "$pkg/idea0002-full-v8.lock.json"
+$images = "$pkg/tideworks.images.json"
+$run = @('--machine','custom','--board',$board,'--images',$images,
+         '--input',"$pkg/walkthrough.json",'--ticks','120000000',
+         '--until-us','12000000','--timeout-ms','90000',
+         '--inspect-bank','3do.dram_2m:0x10000:80',
+         '--inspect-bank','genesis.work_ram_64k:0x500:20',
+         '--inspect-bank','3do.dram_2m:0x10100:4',
+         '--inspect-bank','genesis.work_ram_64k:0x600:8',
+         '--inspect-bank','3do.dram_2m:0x10110:16')
+& "$pkg/boothush.exe" @run --video-fps 15 --evidence out/Tideworks-run1
+& "$pkg/boothush.exe" @run --video-fps 15 --evidence out/Tideworks-run2
+Get-FileHash out/Tideworks-run*/run_manifest.json
+python -B scripts/verify_tideworks_mix.py out/Tideworks out/Tideworks-run1 --jobs 3
+```
+
+The verification script performs one unmuted stream check and 36 independent
+muted runs using the same BootHush executable. It checks the reference WAV
+payload, identities, CPU states, input delivery, inspections, sample counts
+and the change in the mixed PCM hash. For a faster route use `route.json`
+and 7,800,000 microseconds. For a longer interactive audio-path smoke test
+without a window or replay use the following command.
+
+```powershell
+& "$pkg/boothush.exe" --machine custom --board $board --images $images --ticks 15000000000 --until-us 31000000 --timeout-ms 180000 --check-stream --inspect-bank genesis.work_ram_64k:0x500:20 --inspect-bank 3do.dram_2m:0x10000:80
+```
+
+The regression fixtures generate a small independent WAD. Only BootHush
+executes the guest. The focused suite checks movement, key and gate
+requirements, combat, health depletion, restart, visibility, physical
+blocking, entity placement, script changes, malformed data, stream
+equivalence, invalid buttons and path protection.
+
+```powershell
+$env:BOOTHUSH_EXE = $bh
+python -B -m unittest discover -v -s tests -p test_idea0002_tideworks.py
+ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 4
+```
+
+## December 15 verification
+
+These SHA-256 values identify the local run. ClasSICK-Assets was at
+`58b078c3c5dbe3428c96d3c0fdda74fbc44e4206` with local changes.
+Use the WAD and its input hashes to identify the artwork.
+
+| Item | SHA-256 |
+| --- | --- |
+| BootHush executable | `4de479d053b8e956fb3a45aaf3673a887c716972555abaf9d43bcb7274f71ea0` |
+| WAD | `d0d8316cbb0de6d39bf51c2da13332a160f84b0f2928498aa095d512746a080e` |
+| BSP | `ba65f069544e9c0325a452eef20a7206304679ffd72ef6b474f278c0d60fd4a3` |
+| Rules | `84367f92fed4263f05d4e2b0b4ca1fb854bf6064cd89bab806c16db73c946fc1` |
+| ARM guest | `dbb535dcbcf1e969fd6709cc367cab3aaf1d7070d48b52250ed06c77e335b1fd` |
+| Guest image manifest | `a7f9bc3d47b3ed6c531e4f80a27b11a399b480aeee8819bc01fa438a0014c5f5` |
+| Walkthrough input | `bc6c8ec591a6bc9ea1e74d0710ceddb58f6b428884c39e533d4b4e7867b7507c` |
+| Both run manifests | `8e5b888a7f4cb542024b8a49fb6660c778f4a0f5c118ca0ec024b680a9486622` |
+| Unmuted PCM | `f3c240bbcb2b5e3c60f32b14a884f0db577eee7eee96f7ae5724c8c2c79ae34f` |
+
+The long walkthrough ended with 100 HP, one key, an open gate, one
+defeated Skimmer and a completed level. Each run executed 81,969,382
+instructions and accessed ten banks. The guest accepted four effects.
+The shorter test route holds pulse longer and produces eleven effects.
+The full regression run also used these local environment variables.
+
+```powershell
+$env:BOOTHUSH_CLASSICK_LIVE_ROM = 'C:\ClasSICK\mac-candidate-anchored-20261112-a\classick-live.rom'
+$env:BOOTHUSH_TEST_FFMPEG = 'C:\Repos\boothush\out\windows\ffmpeg\ffmpeg.exe'
+```
+
+## Guest contract and time
+
+V8 retains the v7 catalog and declares the ARM60 little-endian. The new
+bridge is custom wiring. A 32-bit read at `0x05000000` returns the full
+button mask. At `+4` it returns the low 32 bits of guest microseconds.
+The 68000 can read high and low input words at `0x4000c0` and `0x4000c2`.
+A 32-bit write to `+8` publishes the finished 160 by 120 RGBX surface
+at `0x04000000` in Dreamcast VRAM. BootHush expands each pixel to a
+two-by-two square for the existing 320 by 240 output. The host does
+no game simulation, visibility, scene drawing or collision work.
+
+Use `boothush.input_replay.v1` events with `device_id` equal to
+`board.play_controls`, pin `buttons`, integer `time_ns` and the combined
+mask (0 through 511). Each event replaces the state. At most 65,536
+events are accepted. Equal-time changes keep file order. The stop check
+precedes due inputs, then video sampling, then the next instruction.
+The guest renders once at startup, then polls at a nominal 66,667 us
+cadence. Slow frames can delay polling. The guest discards accumulated
+lateness. Replay events placed halfway between polls avoid ties.
+A delivered event need not have been sampled. The trace records changed
+input values, while `controls_reads` counts all samples.
+
+The sampler takes the last published surface at the first scheduler
+boundary on or after each requested time. The first sample is due at
+66,666,667 ns. The exclusive 12-second stop leaves 179 samples. The
+walkthrough video adds one black frame before them for alignment with
+the mix starting at zero. The live framebuffer may already be partway
+through the next redraw. End-of-run bank inspections describe guest
+memory at the stop boundary, independently of any sampled image.
+
+| Inspect | Meaning |
+| --- | --- |
+| `3do.dram_2m:0x10000:80` | 20 little-endian 32-bit fields in `PlayState` order. First eight are x, y, yaw, HP, key, gate, kills, victory. Divide positions by 256 for tiles. A turn is 256 yaw units clockwise from east. |
+| `3do.dram_2m:0x10100:4` | Little-endian level status. Zero means loaded, 1–10 indicate invalid BSP structures, 11–12 invalid entities or placement, 13–15 bad program and 16 a runaway script. Failures publish a guest diagnostic screen. |
+| `3do.dram_2m:0x10110:16` | Four little-endian words counting touch and use calls, statement count and last result mask. Use bits 1, 2 and 4 mean open, win and deny. |
+| `genesis.work_ram_64k:0x500:20` | Five big-endian words for the score cursor, next deadline, dispatch count, gate level and last dispatch time. |
+| `genesis.work_ram_64k:0x600:8` | Shared with the ARM at `0x06000600`. Gate byte, pending effect byte, two reserved bytes and a big-endian accepted-effect counter. |
+
+The [score](idea0002-music.md) follows gate changes. Pickup, pulse,
+damage and victory share a second voice on the CLIO model. A newer
+effect can preempt an older one. Simultaneous changes share a single
+command slot. The 68000 polls it independently of the display.
+`--play-window` uses waveOut when available. `--check-stream` drains
+the same signed 16-bit, mono, 44.1 kHz mix in headless mode. Output
+blocks retire at roughly 1/30 second guest intervals. The final drain
+zero-pads unequal tails. The digest covers PCM before device submission.
+The manifest distinguishes queued, rejected and suppressed samples,
+queue saturation and output failures. An unavailable device permits silent
+play. Closing the window can discard the last queued blocks. No speaker
+underrun measurement is available. Neither option accepts `--evidence`.
+Replay input is exclusive with the window.
+
+## Engine boundary
+
+The freestanding C guest uses Clang's ARMv4 target and the A32 subset
+implemented on this ARM60 model. Its 12.5 MHz clock and instruction
+costs are modeled. SWI yields while waiting for a frame. Collision
+uses the fixed-point BSP29 hull and the dynamic door. Render leaves
+drive the compiled PVS worker. Entity records supply six positions.
+Two original programs in a 544-byte `progs.dat` govern the key, gate,
+denial and exit. The VM implements DONE, STORE_F, RETURN, IF, IFNOT and
+GOTO with a custom globals ABI and a 64-statement limit per call.
+See [source provenance](../ports/quake-idea0002/UPSTREAM.md).
+
+This level uses textured grid raycasting and depth-tested sprites,
+fixed-height rooms, a simple pursuit routine and a square player hull.
+The renderer reads the material grid separately from BSP collision.
+Arbitrary BSPs, a polygon renderer, general QuakeC, edict physics, full
+engine startup and the original game's assets are outside this build.
+The sound sources are modeled to varying degrees. The play profile
+does not exercise every CPU, memory bank or video controller. The
+emulator reports `locked_board_implemented_prefix` for this run.
