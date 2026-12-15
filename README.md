@@ -28,6 +28,11 @@ window from two guest-controlled framebuffer banks.
 The v15 [Saturn VDP1](docs/idea0002-saturn-vdp1.md) draws RGB555 sprites
 from guest command lists. Its shaded, double-buffered layer sits between
 the PS1 and 32X layers in the 640x480 composite.
+The v16 [PowerVR2 tile renderer](docs/idea0002-pvr-tiles.md) accepts
+guest polygon lists through an ARM FIFO or the board's VRAM DMA path.
+Its keyed RGB565 layer sits above the PS1 scene and below Saturn sprites.
+See [PVR2 windows and submission](docs/idea0002-operator-guide.md#powervr2-rendering-on-v16)
+for the register and memory layout.
 
 For the experimental multi-console board, see the [operator guide](docs/idea0002-operator-guide.md)
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with
