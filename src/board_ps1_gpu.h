@@ -71,15 +71,12 @@ public:
         std::vector<uint8_t> rgb(kWidth * kHeight * 3, 0);
         if (!vram_ || display_disabled || !mode_320x240) return rgb;
         auto *out = rgb.data();
+        const unsigned first = (std::min)(kWidth, 1024 - display_x);
         for (unsigned y = 0; y < kHeight; ++y) {
-            for (unsigned x = 0; x < kWidth; ++x) {
-                unsigned pixel = read(display_x + x, display_y + y);
-                for (unsigned shift = 0; shift < 15; shift += 5) {
-                    unsigned component = (pixel >> shift) & 31u;
-                    *out++ = static_cast<uint8_t>((component << 3) | (component >> 2));
-                }
-            }
+            scanout(address(display_x, display_y + y), first, out);
+            if (first < kWidth) scanout(address(0, display_y + y), kWidth - first, out);
         }
+        vram_reads += kWidth * kHeight;
         display_reads += kWidth * kHeight;
         return rgb;
     }
@@ -192,6 +189,20 @@ private:
         return ((y & 511) * 1024 + (x & 1023)) * 2;
     }
 
+    // One contiguous segment of a scanline. Account for the whole byte
+    // range once, while still counting each 16-bit transfer above.
+    void scanout(unsigned a, unsigned count, uint8_t *&out) const {
+        if (activity_) activity_->read(a, count * 2);
+        const uint8_t *src = vram_ + a;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned pixel = src[2*i] | (src[2*i + 1] << 8);
+            for (unsigned shift = 0; shift < 15; shift += 5) {
+                unsigned component = (pixel >> shift) & 31u;
+                *out++ = static_cast<uint8_t>((component << 3) | (component >> 2));
+            }
+        }
+    }
+
     uint16_t read(unsigned x, unsigned y) const {
         unsigned a = address(x, y);
         if (activity_) activity_->read(a, 2);
@@ -251,15 +262,36 @@ private:
                                      ((color >> 9) & 0x7c00));
     }
 
+    // Only for complete, unconditional writes inside one VRAM row. Texture
+    // feedback, protected pixels and blends still require individual stores.
+    void solid_span(unsigned a, unsigned count, uint16_t color) {
+        uint8_t *dst = vram_ + a;
+        for (unsigned i = 0; i < count; ++i) {
+            dst[2*i] = static_cast<uint8_t>(color);
+            dst[2*i + 1] = static_cast<uint8_t>(color >> 8);
+        }
+        const unsigned end = a + count * 2;
+        if (bitmap_) {
+            for (unsigned block = a >> 4; block <= ((end - 1) >> 4); ++block)
+                bitmap_[block >> 3] |= static_cast<uint8_t>(1u << (block & 7));
+        }
+        if (end > high_water_written_offset) high_water_written_offset = end;
+        if (activity_) activity_->mark(a, count * 2);
+        pixels_written += count;
+    }
+
     void fill() {
         ++fills;
         unsigned x0 = packet_[1] & 0x3f0, y0 = (packet_[1] >> 16) & 511;
         unsigned width = ((packet_[2] & 1023) + 15) & ~15u;
         unsigned height = (packet_[2] >> 16) & 511;
         uint16_t color = solid(packet_[0]);
-        for (unsigned y = 0; y < height; ++y)
-            for (unsigned x = 0; x < width; ++x)
-                write_vram(x0 + x, y0 + y, color);
+        if (!width) return;
+        const unsigned first = (std::min)(width, 1024 - x0);
+        for (unsigned y = 0; y < height; ++y) {
+            solid_span(address(x0, y0 + y), first, color);
+            if (first < width) solid_span(address(0, y0 + y), width - first, color);
+        }
     }
 
     // 4/8-bit pages use packed indices. Transparency is tested after the
@@ -317,10 +349,17 @@ private:
         int y1 = y0 + static_cast<int>((size >> 16) & 511);
         int left = (std::max)(left_, x0), right = (std::min)(right_ + 1, x1);
         int top = (std::max)(top_, y0), bottom = (std::min)(bottom_ + 1, y1);
+        if (left >= right || top >= bottom) return;
+        uint16_t color = solid(packet_[0]);
+        if (!textured && !(packet_[0] & 0x02000000) && !(mask_ & 2)) {
+            if (mask_ & 1) color |= 0x8000;
+            for (int y = top; y < bottom; ++y)
+                solid_span(address(left, y), right - left, color);
+            return;
+        }
         int du = (mode_ & 0x1000) ? -1 : 1, dv = (mode_ & 0x2000) ? -1 : 1;
         int u0 = static_cast<int>(packet_[2] & 255) + (left - x0) * du;
         int v = static_cast<int>((packet_[2] >> 8) & 255) + (top - y0) * dv;
-        uint16_t color = solid(packet_[0]);
         for (int y = top; y < bottom; ++y, v += dv) {
             int u = u0;
             for (int x = left; x < right; ++x, u += du) {
@@ -368,6 +407,12 @@ private:
         int row_c = ec.at(a, left, top);
         uint16_t color = solid(packet_[0]);
         bool dither = (mode_ & 0x200) != 0;
+        // Exact division by a constant area for every covered texel. Area
+        // is below 2^19 and each rounded UV numerator is below 2^27. Rounding
+        // the reciprocal up adds less than 2^-21 to the quotient, smaller
+        // than the minimum gap 1/area to the next integer. Products fit in
+        // 64 bits since the true coordinate is at most 255.5.
+        const uint64_t reciprocal = textured ? ((UINT64_C(1) << 48) + area - 1) / area : 0;
         for (int y = top; y < bottom; ++y) {
             int wa = row_a, wb = row_b, wc = row_c;
             for (int x = left; x < right; ++x,
@@ -377,10 +422,8 @@ private:
                     store(x, y, color);
                     continue;
                 }
-                // Nonnegative weights sum to area, at most 1023*511.
-                // Even a 255-valued coordinate fits a signed 32-bit sum.
-                int u = (wa * a.u + wb * b.u + wc * c.u + area / 2) / area;
-                int v = (wa * a.v + wb * b.v + wc * c.v + area / 2) / area;
+                int u = ((wa * a.u + wb * b.u + wc * c.u + area / 2) * reciprocal) >> 48;
+                int v = ((wa * a.v + wb * b.v + wc * c.v + area / 2) * reciprocal) >> 48;
                 textured_pixel(x, y, u, v, dither);
             }
             row_a += ea.step_y;

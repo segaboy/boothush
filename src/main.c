@@ -2702,7 +2702,7 @@ int wmain(int argc, wchar_t **argv)
              "              --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
              "              --ticks N --timeout-ms N [--evidence DIR [--long-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
              "              [--video-fps 1..60] [--inspect-bank BANK:OFFSET:LENGTH] [--until-us N]\n"
-             "              [--coalesce-polls] [--play-window | --check-stream]\n"
+             "              [--coalesce-polls] [--look-controls] [--play-window | --check-stream]\n"
              "Inspect only: --verify-x64-media DISK [--expect-efi EFI_FILE] (no execution)\n"
              "Map only: --map-x64-media DISK --load-base ADDRESS (no execution)\n"
              "Experimental x64 instruction probe: --probe-x64-software DISK --steps N (no firmware)\n"

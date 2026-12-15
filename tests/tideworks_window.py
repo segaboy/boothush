@@ -11,6 +11,37 @@ from test_idea0002_st018 import fixture_wad, llvm_tools
 from build_tideworks import BOARD, BOARD9, BOARD10, START_3D, TICK_US, build
 
 
+def check_look_replay(exe, folder, v8, v9, v10):
+    # The historical guest copies the complete input word into last_keys.
+    # This checks transport independently of any newer camera implementation.
+    replay = folder / "look.json"
+    for board, images, flag, buttons, error in (
+            (BOARD, v8, True, 0, "unsupported_play_profile"),
+            (BOARD9, v9, True, 0, "unsupported_play_profile"),
+            (BOARD10, v10, False, 1024, "input_load_error"),
+            (BOARD10, v10, True, 8192, "input_load_error"),
+            (BOARD10, v10, True, 0x100000000, "input_load_error"),
+            (BOARD10, v10, True, 0xfe070080, None),
+            (BOARD10, v10, True, 1024 | 2048 | 4096 | 1, None)):
+        event = dict(device_id="board.play_controls", pin="buttons", time_ns=183333000, value=buttons)
+        replay.write_text(json.dumps({"events": [event]}), encoding="ascii")
+        proc = subprocess.run([
+            exe, "--machine", "custom", "--board", board, "--images", images,
+            *(["--look-controls"] if flag else []), "--input", replay,
+            "--ticks", "20000000", "--timeout-ms", "15000", "--until-us", "250000",
+            "--inspect-bank", "3do.dram_2m:0x1004c:4",
+        ], capture_output=True, text=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = json.loads(proc.stdout)
+        if error:
+            if proc.returncode != 2 or result.get("error_code") != error:
+                raise AssertionError((board, buttons, proc.stdout[:500]))
+        elif (proc.returncode or not result["input_accounting"]["look_controls"] or
+              result["inspections"][0]["bytes"] != buttons.to_bytes(4, "little").hex()):
+            raise AssertionError((board, buttons, proc.stdout[:500]))
+    print("Verified v10 look replay, opt-in and legacy limits.")
+
+
 def main():
     try:
         llvm_tools()
@@ -84,8 +115,11 @@ def main():
                     climbed[20:] != (128, 0, 1, 1, 2, 0, 205)):
                 raise AssertionError((board, climbed))
 
-        check_jump_route(BOARD9, build(folder / "guest-3d", folder / "test.wad", ensemble=True, three_d=True))
-        check_jump_route(BOARD10, build(folder / "guest-gpu", folder / "test.wad", ensemble=True, gpu=True))
+        v9 = build(folder / "guest-3d", folder / "test.wad", ensemble=True, three_d=True)
+        v10 = build(folder / "guest-gpu", folder / "test.wad", ensemble=True, gpu=True)
+        check_look_replay(exe, folder, v8, v9, v10)
+        check_jump_route(BOARD9, v9)
+        check_jump_route(BOARD10, v10)
         images = build(folder / "campaign", folder / "test.wad", campaign=True)
         both = run(BOARD10, images, 20000000, "window_closed", campaign=True)
         if (both[:8] != (2944, 3440, 64, 100, 1, 1, 1, 1) or both[11] != 156 or

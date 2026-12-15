@@ -4,6 +4,7 @@
 #define _WIN32_WINNT 0x0a00
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -48,6 +49,9 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled);
 // Optional owner-thread display. Only focused window messages feed the guest.
 class BoardPlayWindow {
 public:
+    // Optional v10 play-port extension. Keep host aliases above the 16-bit guest word.
+    static constexpr uint32_t look_up = 1024, look_down = 2048, look_center = 4096;
+    static constexpr uint32_t look_mask = look_up | look_down | look_center;
     BoardPlayWindow() = default;
     BoardPlayWindow(const BoardPlayWindow &) = delete;
     BoardPlayWindow &operator=(const BoardPlayWindow &) = delete;
@@ -100,9 +104,11 @@ public:
             return false;
         }
 
-        std::wstring title = L"BootHush  |  Click to focus  |  WASD move  |  Arrows or drag turn  |  ";
+        std::wstring title = L"BootHush  |  Click to focus  |  WASD move  |  ";
+        title += play_mask_ & look_mask ? L"Right drag look  |  Left click fire  |  " : L"Arrows or drag turn  |  ";
         if (play_mask_ & 512u) title += L"Space jump  |  E use  |  ";
         else title += L"E / Space use  |  ";
+        if (play_mask_ & look_mask) title += L"I/K tilt  |  J center  |  ";
         title += L"F / LCtrl fire  |  R restart  |  Esc quit";
         if (configured_) title += L"  |  F2 panel  |  F11 size";
         RECT area{};
@@ -147,7 +153,19 @@ public:
         const uint32_t k = held_ | pending;
         pending = 0;
         // Keep physical aliases distinct so releasing W cannot release Up.
-        return (k & play_mask_) | ((k >> 10) & 3u) | ((k & 4096u) ? 128u : 0u) | turn_;
+        uint32_t word = (k & play_mask_) | ((k >> 16) & 3u) | ((k & (ctrl_fire | mouse_fire)) ? 128u : 0u) | turn_;
+        // The 32-bit play-port reader owns relative movement. Preserve
+        // sub-step motion between polls without drifting at rest.
+        if (!m68k && (play_mask_ & look_mask)) {
+            auto take = [](int &pixels) -> uint32_t {
+                const int delta = std::clamp(pixels / 5, -127, 127);
+                pixels %= 5;
+                return static_cast<uint8_t>(delta);
+            };
+            word |= take(motion_x_) << 16;
+            word |= take(motion_y_) << 24;
+        }
+        return word;
     }
 
     void present(const std::vector<uint8_t> &rgb, int width, int height)
@@ -217,8 +235,10 @@ private:
     int width_ = 0, height_ = 0;
     uint32_t held_ = 0, taps_ = 0, m68k_taps_ = 0, turn_ = 0;
     uint32_t play_mask_ = 511;
-    int drag_x_ = 0;
-    bool dragging_ = false;
+    static constexpr uint32_t ctrl_fire = 1u << 18, mouse_fire = 1u << 19;
+    int drag_x_ = 0, drag_y_ = 0;
+    int motion_x_ = 0, motion_y_ = 0;
+    WPARAM drag_button_ = 0;
 
     uint32_t binding(WPARAM key, LPARAM flags) const
     {
@@ -233,18 +253,35 @@ private:
         case VK_SPACE: return (play_mask_ & 512u) ? 512 : 64;
         case 'F': return 128;
         case 'R': return 256;
-        case VK_UP: return 1024;
-        case VK_DOWN: return 2048;
-        case VK_LCONTROL: return 4096;
-        case VK_CONTROL: return (flags & (1L << 24)) ? 0 : 4096;
+        case 'I': return look_up;
+        case 'K': return look_down;
+        case 'J': return look_center;
+        case VK_UP: return 1u << 16;
+        case VK_DOWN: return 1u << 17;
+        case VK_LCONTROL: return ctrl_fire;
+        case VK_CONTROL: return (flags & (1L << 24)) ? 0 : ctrl_fire;
         default: return 0;
         }
     }
 
+    void press(uint32_t bit)
+    {
+        held_ |= bit;
+        taps_ |= bit;
+        m68k_taps_ |= bit;
+    }
+
+    void end_drag()
+    {
+        drag_button_ = 0;
+        turn_ = 0;
+    }
+
     void clear_input()
     {
-        held_ = taps_ = m68k_taps_ = turn_ = 0;
-        dragging_ = false;
+        held_ = taps_ = m68k_taps_ = 0;
+        motion_x_ = motion_y_ = 0;
+        end_drag();
     }
 
     void latch(const std::vector<uint8_t> &rgb, int width, int height) {
@@ -320,39 +357,64 @@ private:
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                const uint32_t bit = self->binding(key, data);
-                self->held_ |= bit;
-                self->taps_ |= bit;
-                self->m68k_taps_ |= bit;
+                self->press(self->binding(key, data));
             }
             return 0;
         case WM_SYSKEYUP:
         case WM_KEYUP:
             self->held_ &= ~self->binding(key, data);
             break;
+        case WM_RBUTTONDOWN:
+            if (!(self->play_mask_ & look_mask)) break;
+            [[fallthrough]];
         case WM_LBUTTONDOWN:
             if (self->focused()) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
                 if (self->show_panel_ && static_cast<short>(LOWORD(data)) >=
                         client.right - std::min(client.right/3, client.bottom*2/3)) return 0;
+#ifndef BOOTHUSH_BOARD_WINDOW_TEST
+                // Hidden tests explicitly post WM_MOUSELEAVE, independent of the host pointer.
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
-                self->dragging_ = TrackMouseEvent(&tracking) != FALSE;
+                if (!TrackMouseEvent(&tracking)) return 0;
+#endif
+                if (message == WM_LBUTTONDOWN && (self->play_mask_ & look_mask)) {
+                    self->press(mouse_fire);
+                    return 0;
+                }
+                self->end_drag();
+                self->drag_button_ = message == WM_RBUTTONDOWN ? MK_RBUTTON : MK_LBUTTON;
                 self->drag_x_ = static_cast<short>(LOWORD(data));
-                self->turn_ = 0;
+                self->drag_y_ = static_cast<short>(HIWORD(data));
             }
             return 0;
         case WM_MOUSEMOVE:
-            if (self->dragging_ && (key & MK_LBUTTON)) {
+            if (key & self->drag_button_) {
                 const int dx = static_cast<short>(LOWORD(data)) - self->drag_x_;
-                self->turn_ = dx < -8 ? 16u : dx > 8 ? 32u : 0u;
+                if (self->play_mask_ & look_mask) {
+                    const int dy = static_cast<short>(HIWORD(data)) - self->drag_y_;
+                    self->motion_x_ = std::clamp(self->motion_x_ + dx, -635, 635);
+                    self->motion_y_ = std::clamp(self->motion_y_ - dy, -635, 635);
+                    self->drag_x_ += dx;
+                    self->drag_y_ += dy;
+                } else self->turn_ = dx < -8 ? 16u : dx > 8 ? 32u : 0u;
                 return 0;
             }
-            [[fallthrough]];
+            if (!(key & MK_LBUTTON)) self->held_ &= ~mouse_fire;
+            self->end_drag();
+            break;
         case WM_MOUSELEAVE:
+            self->held_ &= ~mouse_fire;
+            self->motion_x_ = self->motion_y_ = 0;
+            self->end_drag();
+            return 0;
         case WM_LBUTTONUP:
-            self->dragging_ = false;
-            self->turn_ = 0;
+            self->held_ &= ~mouse_fire;
+            if (self->drag_button_ == MK_LBUTTON) self->end_drag();
+            return 0;
+        case WM_RBUTTONUP:
+            if (!(self->play_mask_ & look_mask)) break;
+            if (self->drag_button_ == MK_RBUTTON) self->end_drag();
             return 0;
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
         case WM_SETFOCUS:

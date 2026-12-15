@@ -12,6 +12,37 @@ headless replay, inspection, frame capture and stream verification.
 The v10 [PS1 GPU reference](idea0002-ps1-gpu.md) covers the shared
 command ports, display latch and per-processor evidence counters.
 
+## Vertical look on v10
+
+Add `--look-controls` to a v10 custom machine command to extend the existing
+play port. Both window input and scheduled replays accept the additional
+buttons. The guest implements the camera motion. The older two-stage fixture
+records the input word but does not move its camera vertically.
+
+| Action | Focused window | Replay mask |
+| --- | --- | ---: |
+| Look up | I | 1024 |
+| Look down | K | 2048 |
+| Center the view vertically | J | 4096 |
+| Fire | Left mouse button, F or left Ctrl | 128 |
+
+Hold the right button over the game and move to aim. Each five client
+pixels produce one step. Stopping the mouse stops the turn. The cursor
+stays free, so release and reposition it at the edge of the window.
+The 32-bit play-port reader consumes signed horizontal (bits 16–23,
+positive right) and vertical (24–31, positive up) deltas on each read.
+Live 16-bit readers keep the button interface. Up and Down still move
+forward and back. Losing focus clears motion, held buttons and pending taps.
+
+With the same flag a replay accepts buttons 0–8191 plus those two optional
+motion bytes. Bits 13–15 must be zero. Each event replaces the complete
+word until the next event, so explicitly clear motion on the following
+poll for a single turn. Default v10 still accepts 0–1023. The manifest includes
+`input_accounting.look_controls` set to true. The board lock is unchanged.
+Earlier guest ABIs reject the option. The `board_look_controls` test sends
+messages to its own hidden window, and `tideworks_window` checks the replay
+limits and the word received by the guest.
+
 ## Guest-only regression
 
 Use a fresh output directory. With LLVM-MinGW Clang, Ninja, Python and CMake on PATH,
@@ -26,6 +57,15 @@ ctest --test-dir out/idea0002-audit-v6 --output-on-failure -j 4
 The default build retains the three historical host references. The guest-only
 suite excludes these and adds a preflight to reject a stale host WAD helper.
 See [Linux build](linux-build.md) for the GNU Make equivalent.
+
+The `board_scheduler` test compares each dispatch against a full scan of
+active clocks. BootHush orders processors by exact cycle count divided by
+frequency, breaking ties in the original master order. After each instruction
+and its bus waits, the scheduler updates only the comparisons on that
+processor's path through a tournament tree. For 16 continuously active
+masters that takes four comparisons instead of 15. The SH-4 is considered
+separately because a different master can hold it in reset or change its
+start time. No guest instructions or device ticks are skipped.
 
 ## Custom machine evidence
 

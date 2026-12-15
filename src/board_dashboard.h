@@ -119,6 +119,34 @@ class BoardDashboard {
     static constexpr COLORREF gold = RGB(255, 187, 95);
     enum Font { Title, Section, Label, Body, Number, Narrow, Count };
     HFONT fonts_[Count]{};
+    int font_width_ = 0, font_row_ = 0;
+
+    void release_fonts() {
+        for (auto &f : fonts_) {
+            if (f) DeleteObject(f);
+            f = nullptr;
+        }
+    }
+
+    // Font heights depend only on panel width and row height in pixels.
+    // draw() restores the DC before the next layout can retire its fonts.
+    void prepare_fonts(int row) {
+        if (width_ == font_width_ && row == font_row_) return;
+        release_fonts();
+        auto font = [&](int size, int weight, const wchar_t *face = L"Segoe UI") {
+            return CreateFontW(-std::max(1,px(size)),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,face);
+        };
+        fonts_[Title] = font(22, FW_BOLD);
+        fonts_[Section] = font(17, FW_BOLD);
+        fonts_[Label] = font(13, FW_BOLD);
+        fonts_[Body] = font(std::min(row-3, 16), FW_SEMIBOLD);
+        fonts_[Narrow] = font(14, FW_SEMIBOLD);
+        fonts_[Number] = font(std::min(row-2, 17), FW_NORMAL, L"Consolas");
+        font_width_ = width_;
+        font_row_ = row;
+        for (auto f : fonts_) if (!f) font_width_ = 0; // Retry transient allocation failures.
+    }
 
     static COLORREF mix(COLORREF a, COLORREF b, int val) {
         auto channel = [val](int x, int y) { return (x * (255-val) + y * val) / 255; };
@@ -266,6 +294,11 @@ class BoardDashboard {
     }
 
 public:
+    BoardDashboard() = default;
+    BoardDashboard(const BoardDashboard &) = delete;
+    BoardDashboard &operator=(const BoardDashboard &) = delete;
+    ~BoardDashboard() { release_fonts(); }
+
     bool configure(const std::string &path, std::string &err) {
         if (path.empty()) return true;
         std::string data;
@@ -318,16 +351,7 @@ public:
         const int cpu_start = (page_ % std::max(1, (nc + per_cpu - 1)/per_cpu)) * per_cpu;
         const int bank_start = (page_ % std::max(1, (nb + per_bank - 1)/per_bank)) * per_bank;
         const int row = std::clamp((h-188) / std::max(1, std::min(nc,per_cpu)+std::min(nb,per_bank)), 19, 27);
-        auto font = [&](int size, int weight, const wchar_t *face = L"Segoe UI") {
-            return CreateFontW(-std::max(1,px(size)),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-                               OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,face);
-        };
-        fonts_[Title] = font(22, FW_BOLD);
-        fonts_[Section] = font(17, FW_BOLD);
-        fonts_[Label] = font(13, FW_BOLD);
-        fonts_[Body] = font(std::min(row-3, 16), FW_SEMIBOLD);
-        fonts_[Narrow] = font(14, FW_SEMIBOLD);
-        fonts_[Number] = font(std::min(row-2, 17), FW_NORMAL, L"Consolas");
+        prepare_fonts(row);
 
         // Trace motif, title and the actual guest publication timestamp.
         box(0, 0, 640, 3, cyan);
@@ -366,7 +390,6 @@ public:
         text(Label, 340, 625, h-30, 30, "K = KiB     M = MiB     G = GiB", faint, DT_RIGHT);
         box(0, 0, 1, h+1, border);
         RestoreDC(dc, saved);
-        for (auto &f : fonts_) if (f) DeleteObject(f);
     }
 };
 

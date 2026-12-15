@@ -135,6 +135,14 @@ and the destination-mask check share one destination read per pixel.
 `display_reads` is the display subset. The bank tracks the exclusive byte
 high-water mark and a bit per 16-byte block touched.
 
+The host processes scanout, fills and unprotected opaque flat rectangles
+in contiguous row segments. A fill or display window that crosses X=1023
+starts another segment at X=0 on the same row. Activity accounting uses
+each segment's exact byte range and retains the word counts above. Textured
+triangles compute one rounded-up 48-bit fractional reciprocal per triangle
+to reproduce the integer UV divisions. The guest probes check both axes
+wrapping, overlapping writes, UV half ties and maximum triangle extents.
+
 Run the [headless guest probes](../tests/tideworks_gpu.py) from a checkout
 with `BOOTHUSH_EXE` pointing to the v10-capable executable.
 

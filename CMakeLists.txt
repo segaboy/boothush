@@ -142,6 +142,13 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_board_activity_test PRIVATE -static)
     endif()
     add_test(NAME board_activity COMMAND boothush_board_activity_test)
+    add_executable(boothush_board_scheduler_test tests/test_board_scheduler.cpp)
+    target_compile_features(boothush_board_scheduler_test PRIVATE cxx_std_20)
+    target_include_directories(boothush_board_scheduler_test PRIVATE src)
+    if(MINGW)
+        target_link_options(boothush_board_scheduler_test PRIVATE -static)
+    endif()
+    add_test(NAME board_scheduler COMMAND boothush_board_scheduler_test)
     add_executable(boothush_board_window_test tests/board_window_input.cpp src/custom_board.cpp)
     target_compile_definitions(boothush_board_window_test PRIVATE BOOTHUSH_BOARD_WINDOW_TEST)
     target_link_libraries(boothush_board_window_test PRIVATE boothush_board)
@@ -151,6 +158,13 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
     endif()
     add_test(NAME tideworks_window COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/tideworks_window.py" "$<TARGET_FILE:boothush_board_window_test>")
+    add_executable(boothush_board_look_test tests/test_board_look.cpp)
+    target_compile_definitions(boothush_board_look_test PRIVATE BOOTHUSH_BOARD_WINDOW_TEST)
+    target_link_libraries(boothush_board_look_test PRIVATE boothush_board)
+    if(MINGW)
+        target_link_options(boothush_board_look_test PRIVATE -static)
+    endif()
+    add_test(NAME board_look_controls COMMAND boothush_board_look_test)
     add_test(NAME tideworks_3d COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/tideworks_3d.py" "$<TARGET_FILE:boothush>")
     add_test(NAME tideworks_jump COMMAND "${Python3_EXECUTABLE}" -B

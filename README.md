@@ -4,7 +4,9 @@
 three-stage game for the locked v10 board. Build it in a sibling checkout.
 Its Windows package uses **Space** to jump and **E** to interact. The
 [board monitor](docs/board-activity.md) shows live CPU and bank activity
-beside the 4:3 game. F2 toggles the display. Replay masks are unchanged.
+beside the 4:3 game. F2 toggles the display. For v10 guests with a pitch
+control, [`--look-controls`](docs/idea0002-operator-guide.md#vertical-look-on-v10)
+enables keyboard and drag input for looking up and down. Default replay masks are unchanged.
 The [original two-stage guest](docs/idea0002-tideworks.md) stays in this
 repository as a frozen compatibility fixture for the v8-v10 tests.
 Develop new levels, guest features, art and music in Tideworks.
@@ -35,6 +37,8 @@ The [x64 enablement notes](docs/classick-x64.md) describe the headless ClasSICK 
 The experimental [NES target](docs/nes.md) runs supported NROM and NES 2.0 mapper-2/submapper-1 cartridges headlessly, with NTSC/PAL timing models, independent scheduled input for both controllers, cycle-aligned input and memory observations, and approximate PPU and audio capture. CPU, graphics, audio and cartridge compatibility remain incomplete.
 
 The **IDEA-0002 custom board subsystem** resolves, validates, locks, and headlessly executes file-defined multi-chip virtual consoles via `--board-resolve`, `--board-validate`, and `--machine custom`. See the [hardware specification](docs/idea0002-hardware-spec.md), [operator guide](docs/idea0002-operator-guide.md), [Quake port guide](docs/idea0002-quake-port.md), and [current progress handoff](docs/idea0002-progress.md).
+
+The custom board scheduler compares exact clock fractions and reuses comparisons between processors that have not advanced. The [scheduler regression test](docs/idea0002-operator-guide.md#guest-only-regression) checks dispatch order against a full scan, including ties and reset holds.
 
 The [capture guide](docs/headless-capture.md) describes bounded, indexed NES and Mac frame series. The NES profile provides a filtered execution witness, while the Mac profile has opt-in [keyboard](docs/mac-keyboard.md) fault injection and keyboard and display witnesses. The small [scenario comparison helper](docs/scenario-comparison.md) compares explicitly mapped captured values and guest times.
 

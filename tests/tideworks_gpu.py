@@ -114,7 +114,7 @@ def scene(enabled=True):
 
 
 class GpuTests(unittest.TestCase):
-    def boot(self, programs, overlay=None, fault=False):
+    def boot(self, programs, overlay=None, fault=False, activity=False):
         with tempfile.TemporaryDirectory(dir=os.environ.get("BOOTHUSH_TEST_TMP")) as temp:
             root = Path(temp)
             images = []
@@ -141,6 +141,8 @@ class GpuTests(unittest.TestCase):
                             "--inspect-bank", f"{VRAM}:{video_address(X-1, Y+3)}:4"])
             if overlay:
                 cmd.extend(["--overlay", overlay])
+            if activity:
+                cmd.extend(["--activity-json", root / "activity.json"])
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.assertEqual(proc.returncode, int(fault), (proc.stdout + proc.stderr)[:900])
@@ -158,6 +160,8 @@ class GpuTests(unittest.TestCase):
             self.assertTrue(frame.startswith(header))
             self.assertEqual(len(frame), len(header) + 320*240*3)
             self.assertEqual((root / (WORKER + ".bin")).read_bytes(), programs[1])
+            if activity:
+                result["activity"] = json.loads((root / "activity.json").read_bytes())
             return result, frame[len(header):]
 
     def test_packets_scanout_overlay_and_replay(self):
@@ -219,6 +223,53 @@ class GpuTests(unittest.TestCase):
         result, rgb = self.boot(scene(enabled=False))
         self.assertEqual(result["inspections"][1]["bytes"], "007cff03")
         self.assertFalse(any(rgb))
+
+    def test_wrapped_fill_and_display_spans(self):
+        arm = Guest()
+        # Last five pixels of row 511, then wrap to X=0. The next row is Y=0.
+        arm.write(4, 0, 0x08000001, 0x05000000 | 1019 | (511 << 10), 0x03000000)
+        # Fill rounds to X=1008, width=32. The clipped flat rectangle writes
+        # three pixels over that fill. A zero-width fill changes no counters
+        # except the command count.
+        arm.write(0, 0x020000ff, pair(1019, 511), pair(17, 2),
+                  0x02ffffff, pair(1019, 511), pair(0, 2),
+                  0xe3000001, 0xe4000003, 0x6000ff00, pair(0, 0), pair(12, 1))
+        arm.code.extend((0xe3a03405, 0xe5831008))
+        result, rgb = self.boot((arm.image(), Guest(worker=True).image()), activity=True)
+        expected = bytearray(320*240*3)
+        expected[:63] = expected[960:1023] = bytes(RED)*21
+        expected[978:987] = bytes(GREEN)*3
+        self.assertEqual(rgb, expected)
+        gpu = result["devices"]["ps1.gpu"]
+        self.assertEqual((gpu["fills"], gpu["pixels_written"], gpu["vram_reads"]), (2, 67, 76800))
+        bank = result["activity"]["banks"][VRAM]
+        self.assertEqual((bank["unique_written_bytes"], bank["populated_bytes"]), (128, 128))
+        self.assertEqual((bank["read_end_exclusive"], bank["write_end_exclusive"]), (1 << 20, 1 << 20))
+
+    def test_affine_rounding_on_half_ties_and_maximum_extent(self):
+        for width, height, uv in ((6, 6, 3), (1023, 511, 255)):
+            arm = Guest()
+            arm.write(4, 0, 0x08000001, 0x03000000)
+            # An 8x8 direct-color texture with an identifiable word per texel.
+            arm.write(0, 0xe3000000, 0xe4000000 | 319 | (239 << 10), 0xe20003ff,
+                      0xa0000000, pair(512, 256), pair(8, 8),
+                      *(pair(i, i+1) for i in range(1, 65, 2)),
+                      0x25000000, 0, uv | (uv << 8), pair(width, 0), 0x01180000 | (uv << 8),
+                      pair(0, height), uv)
+            arm.code.extend((0xe3a03405, 0xe5831008))
+            _, rgb = self.boot((arm.image(), Guest(worker=True).image()))
+            expected = bytearray(320*240*3)
+            for y in range(240):
+                for x in range(320):
+                    if x*height + y*width >= width*height:
+                        break
+                    u = (uv*(width-x) + width//2) // width
+                    v = (uv*(height-y) + height//2) // height
+                    color = 1 + (u & 7) + 8*(v & 7)
+                    for channel in range(3):
+                        level = (color >> (5*channel)) & 31
+                        expected[(y*320+x)*3 + channel] = (level << 3) | (level >> 2)
+            self.assertEqual(sha256(rgb).digest(), sha256(expected).digest(), (width, height))
 
     def test_textured_quad_wrap_and_shared_edge(self):
         arm = Guest()

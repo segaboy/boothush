@@ -20,6 +20,7 @@
 #include "board_model.h"
 #include "board_ps1_gpu.h"
 #include "board_retro_cpus.h"
+#include "board_scheduler.h"
 #include "board_sh4.h"
 #include "board_spc700.h"
 #include "board_vdp.h"
@@ -175,24 +176,6 @@ struct BusFault {
 };
 
 struct BoardAccessFaultException {};
-
-// Exact rational timestamp in cycles / clock_hz compared using __uint128_t (zero drift, zero overflow).
-struct RationalClock {
-    uint64_t cycles = 0;
-    uint64_t hz = 1;
-
-    uint64_t to_ns() const {
-        if (cycles <= UINT64_MAX / 1000000000ULL) return (cycles * 1000000000ULL) / hz;
-        __uint128_t num = static_cast<__uint128_t>(cycles) * 1000000000ULL;
-        return static_cast<uint64_t>(num / hz);
-    }
-
-    static bool less(const RationalClock &a, const RationalClock &b) {
-        __uint128_t lhs = static_cast<__uint128_t>(a.cycles) * b.hz;
-        __uint128_t rhs = static_cast<__uint128_t>(b.cycles) * a.hz;
-        return lhs < rhs;
-    }
-};
 
 struct AudioStats {
     uint64_t samples = 0;
@@ -1188,8 +1171,8 @@ public:
             if ((width == 4 && off == 0) || (width == 2 && (off == 0 || off == 2))) {
                 ++key_reads;
                 uint32_t keys = play_keys;
-                // The 68000 sees high then low halves. All live buttons fit
-                // in the low half, so a high read must not consume a tap.
+                // Live relative deltas are for the 32-bit reader. The 68000
+                // samples buttons separately and must not consume its taps early.
                 if (play_window && (width == 4 || off == 2)) keys = play_window->keys(width == 2);
                 if (width == 2) keys = (keys >> ((off == 0) ? 16 : 0)) & 0xffff;
                 if (keys != last_keys) {
@@ -2453,12 +2436,14 @@ public:
             const bool pad = play_bus && ev.at("device_id").as_string() == "board.play_controls" &&
                              ev.at("pin").as_string() == "buttons";
             const bool swcha = ev.at("device_id").as_string() == "atari2600.riot_6532" && ev.at("pin").as_string() == "swcha";
+            const uint32_t allowed = pad ? play_mask | ((play_mask & 4096u) ? 0xffff0000u : 0u) : 255u;
             if ((!pad && !swcha) ||
                 !ev.at("time_ns").is_int() || ev.at("time_ns").as_int() < 0 ||
                 !ev.at("value").is_int() || ev.at("value").as_int() < 0 ||
-                ev.at("value").as_int() > (pad ? play_mask : 255u)) {
+                (ev.at("value").as_u64() & ~uint64_t(allowed)) != 0) {
                 err = "expected nonnegative time_ns and RIOT swcha byte or routed play buttons 0.." +
                       std::to_string(play_mask);
+                if (play_mask & 4096u) err += " with optional motion bytes in bits 16..31";
                 return false;
             }
             InputEvent ie;
@@ -2586,6 +2571,16 @@ public:
     std::string run(uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
         std::vector<ExtraCpu *> active;
         for (auto *cpu : extra_cpu_order) if (cpu->active) active.push_back(cpu);
+        BoardScheduler scheduler;
+        if (m68k_active) scheduler.add(0, m68k_clock);
+        if (cpu_6507_active) scheduler.add(1, cpu_6507_clock);
+        if (spc700_active) scheduler.add(2, spc700_clock);
+        if (cpu_nes_active) scheduler.add(3, cpu_nes_clock);
+        const BoardScheduler::Master resettable{4, &sh4_clock};
+        if (z80_active) scheduler.add(5, z80_clock);
+        for (size_t i = 0; i < active.size(); ++i)
+            scheduler.add(6 + static_cast<int>(i), active[i]->clock);
+        scheduler.start();
         const auto start = std::chrono::steady_clock::now();
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
         auto epoch = start;
@@ -2599,28 +2594,10 @@ public:
                 }
             }
 
-            // Pick the active master with the smallest exact rational guest time (deterministic tie-break order).
-            int chosen = -1; // 0=m68k, 1=6507, 2=spc700, 3=nes
-            RationalClock best{0, 1};
-            auto consider = [&](int idx, bool active, const RationalClock &clk) {
-                if (!active) return;
-                if (chosen < 0 || RationalClock::less(clk, best)) {
-                    chosen = idx;
-                    best = clk;
-                }
-            };
-            consider(0, m68k_active, m68k_clock);
-            consider(1, cpu_6507_active, cpu_6507_clock);
-            consider(2, spc700_active, spc700_clock);
-            consider(3, cpu_nes_active, cpu_nes_clock);
-            consider(4, sh4_active && !sh4.reset_held, sh4_clock);
-            consider(5, z80_active, z80_clock);
-            for (size_t ei = 0; ei < active.size(); ++ei) {
-                ExtraCpu *ec = active[ei];
-                consider(6 + static_cast<int>(ei), ec->active, ec->clock);
-            }
-
+            const auto master = scheduler.next(sh4_active && !sh4.reset_held ? &resettable : nullptr);
+            const int chosen = master.id;
             if (chosen < 0) return "no_active_masters";
+            const RationalClock best = *master.clock; // before instruction and bus waits
 
             // The capture interval is [0, deadline). No dispatch, input or
             // video sampling at the first boundary at or beyond the deadline.
@@ -2705,6 +2682,7 @@ public:
             }
 
             ++steps_completed;
+            if (chosen != resettable.id) scheduler.refresh();
             if (fault.active) return "bus_fault";
             if (cpu_6507_active && cpu_6507.faulted) {
                 trigger_fault(cpu_6507.fault_reason ? cpu_6507.fault_reason : "cpu_fault", cpu_6507_id, cpu_6507_id,
@@ -2934,7 +2912,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t video_fps = 0;
     bool strict_full = false;
     bool coalesce_polls = false;
-    bool window_requested = false, check_stream = false;
+    bool window_requested = false, check_stream = false, look_controls = false;
     unsigned stem_seconds = 0;
     bool dashboard = false;
     std::string labels, dashboard_bmp, panel_frames, activity_json;
@@ -2977,6 +2955,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--strict-full") strict_full = true;
         else if (arg == "--coalesce-polls") coalesce_polls = true;
         else if (arg == "--play-window") window_requested = true;
+        else if (arg == "--look-controls") look_controls = true;
         else if (arg == "--check-stream") check_stream = true;
         else if (arg == "--long-audio" && !stem_seconds) stem_seconds = 30;
         else if (arg == "--extended-audio" && !stem_seconds) stem_seconds = 60;
@@ -3016,7 +2995,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         ((stem_seconds || video_fps) && evidence_dir.empty()) || inspect_specs.size() > 128 || overlays.size() > 128) {
         print_error_json("invalid_arguments",
                          "usage: --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json] "
-                         "--ticks N --timeout-ms N [--evidence DIR [--long-audio|--extended-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX]");
+                         "--ticks N --timeout-ms N [--look-controls] [--evidence DIR [--long-audio|--extended-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX]");
         return 2;
     }
 
@@ -3088,6 +3067,13 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
     for (const auto &w : machine.master_windows["3do.cpu_arm60"])
         if (w.target_id == "board.play_controls" && w.allow_read) machine.play_bus = true;
+    if (look_controls) {
+        if (!machine.play_bus || vr.lock_doc.at("guest_abi").at("version").as_int() != 10 || machine.play_mask != 1023) {
+            print_error_json("unsupported_play_profile", "--look-controls requires the v10 play port");
+            return 2;
+        }
+        machine.play_mask |= BoardPlayWindow::look_mask;
+    }
     if (!input_path.empty() && !machine.load_inputs(input_path, err)) {
         print_error_json("input_load_error", err);
         return 2;
@@ -3271,6 +3257,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["input_accounting"]["riot_io_reads"] = static_cast<int64_t>(machine.riot.io_reads);
     if (machine.play_bus) {
         manifest["input_accounting"]["controls_reads"] = static_cast<int64_t>(machine.key_reads);
+        if (look_controls) manifest["input_accounting"]["look_controls"] = true;
         manifest["video"]["published_frames"] = static_cast<int64_t>(machine.play_frames);
         manifest["video"]["last_publish_ns"] = static_cast<int64_t>(machine.last_publish_ns);
     }
