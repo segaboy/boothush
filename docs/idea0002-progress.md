@@ -1,5 +1,42 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-14 v7 score and interactive gate
+
+Lock `62768bfca2d17bb9a0e51f3a713b553d995a5b5369d8ad778796b0eeaf911ddf`
+uses catalog v6. Two new board mailboxes and eight address windows bring
+the board to 253 entries including 39 board services. There are 220
+registered backends, 33 missing and zero new gameplay ledger claims.
+The [score guide](idea0002-music.md) reproduces the following checks.
+
+* Windows Release BootHush SHA-256 `5746c646f36b87f4bbf3a2bd365239d1e42331fbb3a7a54c52ad920b19634a45`.
+* V7 preview images manifest SHA-256 `ac465f6934181726b7efba04a39402981cd1972616cc07ee69efd0ab8fafb508`.
+  Preview 68000 image SHA-256 `c6ee861a26d7663460569923c95b23afffb454819ca02403890cf3dad05df8cf`.
+* Seven guest CPUs completed 43,994,379 instructions and 4,831 trace
+  events in 14,062,500 guest microseconds. All 36 stems contributed.
+  The SPC700 handled 85 commands, echoed 85 replies and keyed 43 notes.
+  The preview mix peaked at 23,030 over 620,156 samples, with no dropped
+  trace records, clipping, extra padding or missing samples. WAV SHA-256
+  `735b902ef2e90cddc94b8db408c764224746112037f13880eea59060730468d1`.
+  A cold replay matched. All 36 individual mutes changed the mix, with
+  identical remaining stems and trace. The v6 direct version separately
+  passed its own replay and 36 mutes.
+* In 430 ms of Sluice, 35 CPUs ran, ten video frames were captured
+  and all 36 sources sounded in the open-gate case. The open replay
+  matched byte for byte, including the run manifest. A one-bit visibility
+  change switched 0x93 to 0x91 and suppressed the gate and score restart.
+  Open and closed mixes peaked at 13,411 and 4,291. Neither trace dropped
+  events. Changing the visibility bit changes effects as well as music.
+  The tests inspect independent score parts and the restart flag.
+
+The Windows Release guest-only suite passed 23/23 CTest entries, including
+355 Python tests with 28 optional skips. The rendered preview received
+an audio review through the model. No
+physical listening, hardware fidelity or full game qualification is claimed.
+The current capture capacity for the whole ensemble is 15 seconds.
+Unresolved items include the remaining inventory in the v6 source notes,
+speech and peripheral audio, authentic device synthesis, further engine
+code and the 33 secondary video backends.
+
 ## 2026-12-14 v6 cartridge and sound bus qualification
 
 The first v6 lock is `291330abeb89623265c665840eccec80205a39f7216755d3e6a8132d3306c60d`.

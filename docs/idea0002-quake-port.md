@@ -1,5 +1,11 @@
 # IDEA-0002 Quake I Source Port Build & Verification
 
+For the current BootHush-only workflow use [the guest-only build](idea0002-operator-guide.md)
+and [v7 score and gate commands](idea0002-music.md). The 35-master Sluice
+guest has a compiled ST018 visibility worker and switches the original
+score on gate activation. The full compiled engine remains open. Host
+references mentioned below are historical and excluded from this workflow.
+
 ## Provenance
 
 - **Upstream**: `https://github.com/id-Software/Quake` commit `bf4ac424ce754894ac8f1dae6a3981954bc9852d` (GPL-2.0).

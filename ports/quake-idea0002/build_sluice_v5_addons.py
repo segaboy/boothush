@@ -758,8 +758,8 @@ def build_all_v5(out_dir: Path, wad_path: Path | None = None, *, contract_v6=Non
     out_dir.mkdir(parents=True, exist_ok=True)
     use_pvs = contract_v6 is not None
     contract = contract_v6 if use_pvs else json.loads(CONTRACT_V5_PATH.read_text(encoding="utf-8"))
-    if use_pvs and contract["board_id"] != "idea0002-full-v6":
-        raise ValueError("The PVS gate requires the generated idea0002-full-v6 board contract")
+    if use_pvs and contract["board_id"] not in ("idea0002-full-v6", "idea0002-full-v7"):
+        raise ValueError("The PVS gate requires a generated v6 or v7 board contract")
     abi = contract["guest_abi"]
 
     wad_bytes = read_sluice_wad(out_dir, wad_path)
@@ -853,7 +853,7 @@ def build_all_v5(out_dir: Path, wad_path: Path | None = None, *, contract_v6=Non
             {"target_id": "snes.st018_ram_16k", "path": "st018_v5.bin", "offset": 0, "cpu_id": "snes.addon_st018", "entry_pc": 0, "init_sp": 0x3FF0},
         ],
     }
-    man_path = out_dir / "sluice_v5.images.json"
+    man_path = out_dir / ("sluice_base.images.json" if use_pvs else "sluice_v5.images.json")
     man_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     inp_b = {

@@ -502,6 +502,13 @@ public:
     AudioTicks nes_audio_ticks, atari_audio_ticks, m68k_audio_ticks;
     RationalClock direct_nes_clock{0, 1789773};
     std::map<std::string, const RationalClock *> audio_clocks;
+    // Q8 trims act on the captured mix only. Preserve raw stems for causal checks.
+    int32_t master_gain_q8 = 256;
+    std::map<std::string, int32_t> gain_q8;
+    int32_t trim(const std::string &id) const {
+        const auto it = gain_q8.find(id);
+        return it == gain_q8.end() ? 256 : it->second;
+    }
     std::map<std::string, SimpleMailbox> extra_mailboxes;
 
     GenesisVdp vdp;
@@ -2043,6 +2050,23 @@ public:
         for (const auto &id : direct_audio) {
             if (!bind_audio(m68k_id, id, m68k_clock, m68k_audio_ticks, err)) return false;
         }
+        if (man.has("mix_q8")) {
+            const auto &profile = man.at("mix_q8");
+            if (!profile.is_object()) {
+                err = "mix_q8 requires an object of fixed-point gains";
+                return false;
+            }
+            for (const auto &[id, value] : profile.as_object()) {
+                if (!value.is_int() || value.as_int() < 0 ||
+                    value.as_int() > (id == "master" ? 4096 : 1024) ||
+                    (id != "master" && !audio_clocks.count(id))) {
+                    err = "unknown, unclocked or invalid mix_q8 channel: " + id;
+                    return false;
+                }
+                if (id == "master") master_gain_q8 = static_cast<int32_t>(value.as_int());
+                else gain_q8[id] = static_cast<int32_t>(value.as_int());
+            }
+        }
         return true;
     }
 
@@ -3005,7 +3029,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             std::vector<int16_t> ym_aligned(n_mix, 0);
             std::vector<int16_t> psg_aligned(n_mix, 0);
             std::vector<int16_t> nes_aligned(n_mix, 0);
-            std::vector<int32_t> mix_acc(n_mix, 0);
+            std::vector<int64_t> mix_acc(n_mix, 0);
             std::vector<int16_t> mix_pcm(n_mix, 0);
             std::copy(machine.tia.stem_pcm.begin(), machine.tia.stem_pcm.end(), tia_aligned.begin());
             std::copy(machine.spc700.dsp.stem_pcm.begin(), machine.spc700.dsp.stem_pcm.end(), dsp_aligned.begin());
@@ -3017,11 +3041,16 @@ static int run_custom_board(int argc, const char *const *argv) {
                     nes_aligned[i] = static_cast<int16_t>(ns[i] / 2);
                 }
             }
-            for (size_t i = 0; i < n_mix; ++i) {
-                mix_acc[i] = static_cast<int32_t>(tia_aligned[i]) + static_cast<int32_t>(dsp_aligned[i]) +
-                             static_cast<int32_t>(ym_aligned[i]) + static_cast<int32_t>(psg_aligned[i]) +
-                             static_cast<int32_t>(nes_aligned[i]);
-            }
+            auto mix_in = [&](const std::string &id, const std::vector<int16_t> &pcm, int divisor) {
+                const auto gain = machine.trim(id);
+                for (size_t i = 0; i < pcm.size(); ++i)
+                    mix_acc[i] += static_cast<int64_t>(pcm[i]) * gain / (256 * divisor);
+            };
+            mix_in("atari2600.tia_audio", tia_aligned, 1);
+            mix_in("snes.dsp_sdsp", dsp_aligned, 1);
+            mix_in("genesis.fm_ym2612", ym_aligned, 1);
+            mix_in("genesis.psg_sn76489", psg_aligned, 1);
+            mix_in("nes.apu_2a03", nes_aligned, 1);
             auto put_stats = [](const AudioStats &st) {
                 JsonValue j;
                 j["samples"] = static_cast<int64_t>(st.samples);
@@ -3042,6 +3071,7 @@ static int run_custom_board(int argc, const char *const *argv) {
                     static_cast<__uint128_t>(clock->cycles) * kAudioSampleRate / clock->hz) : 0;
                 const uint64_t missing = due > source_samples ? due - source_samples : 0;
                 auto stem = put_stats(stats);
+                stem["gain_q8"] = static_cast<int64_t>(machine.trim(id));
                 if (clock) {
                     stem["clock_hz"] = static_cast<int64_t>(clock->hz);
                     stem["clock_cycles"] = static_cast<int64_t>(clock->cycles);
@@ -3076,12 +3106,8 @@ static int run_custom_board(int argc, const char *const *argv) {
             const int32_t extra_divisor = (extra_stems.size() > 8) ? 3 : 1;
             for (const auto &[id, vec] : extra_stems) {
                 std::vector<int16_t> aligned(n_mix, 0);
-                size_t cnt = std::min(n_mix, vec->size());
-                for (size_t i = 0; i < cnt; ++i) {
-                    int16_t s = (*vec)[i];
-                    aligned[i] = s;
-                    mix_acc[i] += static_cast<int32_t>(s) / extra_divisor;
-                }
+                std::copy(vec->begin(), vec->end(), aligned.begin());
+                mix_in(id, *vec, extra_divisor);
                 std::string fname = "stem_";
                 for (char ch : id) fname.push_back((ch == '.' || ch == '-') ? '_' : ch);
                 fname += ".wav";
@@ -3092,13 +3118,13 @@ static int run_custom_board(int argc, const char *const *argv) {
             // Keep deterministic headroom for ensembles. Gain depends only on
             // routed sources, so muting a part cannot boost the remaining ones.
             const int32_t master_divisor = extra_stems.size() >= 5 ? 2 : 1;
-            int32_t peak_before_clamp = 0;
+            int64_t peak_before_clamp = 0;
             int64_t overflows = 0;
             for (size_t i = 0; i < n_mix; ++i) {
-                mix_acc[i] /= master_divisor;
+                mix_acc[i] = mix_acc[i] * machine.master_gain_q8 / (256 * master_divisor);
                 peak_before_clamp = std::max(peak_before_clamp, std::abs(mix_acc[i]));
                 if (mix_acc[i] > 32767 || mix_acc[i] < -32768) ++overflows;
-                mix_pcm[i] = SnesDsp::clamp16(mix_acc[i]);
+                mix_pcm[i] = static_cast<int16_t>(std::clamp<int64_t>(mix_acc[i], -32768, 32767));
             }
             write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix);
             manifest["audio"]["mix"] = put_stats(st_mix);
@@ -3106,6 +3132,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             manifest["audio"]["mix"]["overrange_samples"] = overflows;
             manifest["audio"]["mix"]["extra_stem_divisor"] = static_cast<int64_t>(extra_divisor);
             manifest["audio"]["mix"]["master_divisor"] = static_cast<int64_t>(master_divisor);
+            manifest["audio"]["mix"]["master_gain_q8"] = static_cast<int64_t>(machine.master_gain_q8);
             manifest["audio"]["truncated"] = truncated;
         }
 

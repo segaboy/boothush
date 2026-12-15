@@ -1,5 +1,11 @@
 # IDEA-0002 Custom Board Hardware Specification (`idea0002-full-v1`)
 
+The specification below describes v1. [V6](idea0002-v6-sources.md) has a
+36-source sound bus. [V7](idea0002-music.md) preserves that catalog and
+adds two byte-wide command latches at 68000 addresses 0x4000B0 and
+0x4000B4. These route score messages to the existing Neo Geo and NGPC Z80s.
+See the [generated v7 contract](../boards/idea0002-full-v7.generated.json).
+
 ## Overview & Locked Identity
 
 - **Board ID**: `idea0002-full-v1`

@@ -17,6 +17,10 @@ See [Linux build](linux-build.md) for the GNU Make equivalent.
 
 ## Custom machine evidence
 
+See [Undertow](idea0002-music.md) for the v7 board generation check,
+standalone music preview, `mix_q8` gains, individual mutes and paired
+Sluice runs. Select `--version 7` explicitly when building that guest.
+
 On the custom profile, `--until-us N` sets a guest-time deadline of 1 to
 3,600,000,000 microseconds. Also supply a sufficient `--ticks` instruction
 budget and `--timeout-ms` host limit. The run stops before dispatching the
