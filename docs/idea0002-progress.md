@@ -1,5 +1,37 @@
 # IDEA-0002 Progress & Handoff
 
+## 2026-12-14 v6 cartridge and sound bus qualification
+
+The first v6 lock is `291330abeb89623265c665840eccec80205a39f7216755d3e6a8132d3306c60d`.
+It preserves every v5 address window. Of 251 entries, 218 have a registered
+backend and 33 lack one. The ledger starts with no gameplay claims. The 30
+additions comprise six cartridge interfaces, two sound sources, thirteen
+direct storage banks, eight cartridge backing stores and one board input.
+The 37 audio entries include 36 sources and the mixer. This is a subset of
+the proposed inventory. For chip identity and deferred items see
+[source notes](idea0002-v6-sources.md), [DSP-2](idea0002-dsp2.md) and
+[MBC7](idea0002-mbc7.md).
+
+The three-CPU diagnostic exercised thirteen individual RAM changes and
+propagated an X/Y input change through MBC7, MMC3, OBC1, DSP-2 and S-RTC.
+Replay matched and both new sound mutes changed the mix. The baseline had
+91 retained trace entries and zero dropped. MBC3 was tested on a separate
+LR35902 guest. Separate tests exercised all 36 register ports and releases.
+No cartridge battery, optical drive, full decoder, firmware or physical
+sensor behavior is implied by a RAM aperture. MMC3 IRQ delivery still needs
+a PPU fetch stream and CPU line. The 26 unresolved memory layouts include
+new banks whose logical size is known without a confirmed package count.
+
+The [ST018 worker](../ports/quake-idea0002/ST018-PVS.md) runs compiled
+visibility code. In the 33-master Sluice test a one-bit row change alters
+the ARM acknowledgement from 0x93 to 0x91, blocks the gate and changes the
+captured SH-4 layer. The scene, row and interaction are diagnostic. Full
+engine execution, arbitrary map loading and Gate F remain open.
+
+Windows Release guest-only regression passed 23/23 CTest entries, 342
+Python tests including 28 optional skips. V6 generation was compared to
+the checked-in files. Reproduce with the [operator guide](idea0002-operator-guide.md).
+
 ## 2026-12-14 audit of 64a84d2
 
 The v1 through v5 locks and original tests remain unchanged. The checked-in v5

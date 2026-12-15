@@ -17,6 +17,34 @@ See [Linux build](linux-build.md) for the GNU Make equivalent.
 
 ## Custom machine evidence
 
+On the custom profile, `--until-us N` sets a guest-time deadline of 1 to
+3,600,000,000 microseconds. Also supply a sufficient `--ticks` instruction
+budget and `--timeout-ms` host limit. The run stops before dispatching the
+first instruction at or after the deadline across all active masters.
+Events and timed frames at the deadline remain pending. Check for
+`guest_time_limit`, `stop_boundary_ns` and `ticks_completed`. Hitting the
+instruction budget first returns `tick_limit` and exit 1 in this mode.
+Without a deadline, reaching the tick budget remains a successful stop.
+
+Recreate the v6 inventory in a temporary directory and compare it with
+the checked-in lock and generated files using the following commands.
+
+```powershell
+$bh = (Resolve-Path out/idea0002-audit-v6/boothush.exe).Path
+python -B scripts/generate_idea0002_v6.py --boothush $bh --check
+python -B ports/quake-idea0002/build_v6_diagnostics.py --out-dir out/v6-check/guest --boothush $bh --evidence out/v6-check/evidence
+python -B scripts/render_idea0002_pcb_blueprint.py --out out/v6-check/board.png
+```
+
+The v6 68000 boot image may specify `extra_audio_ids` to drive the sound
+ports in `guest_abi.m68k_sound_ports`. Each 512-byte aperture accepts byte
+writes except for the word-wide PS1 SPU and 32X PWM. The native CPU owns
+its clock when loaded. Otherwise the board advances that device with the
+68000, preserving the modeled device rate. Load sample-only SNES ARAM
+segments with `data_only: true` and no entry point. The two timer words at
+`m68k_timer_us` expose low then high microseconds. Read high, low, high
+and retry on rollover. This bridge is board logic, not a retail console bus.
+
 The manifest lists all loaded segments in order in `guest_image_segments`.
 The legacy per-bank hash refers to the last image. A segment's optional `sha256`
 pins the source bytes. Keep the loaded segments, replay hash and ordered

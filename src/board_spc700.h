@@ -64,14 +64,14 @@ public:
             uint8_t b = aram[(v.brr_addr + 1 + (i >> 1)) & 0xFFFF];
             int32_t nib = (i & 1) ? (b & 0x0F) : (b >> 4);
             if (nib >= 8) nib -= 16;
-            int32_t s = (shift <= 12) ? ((nib << shift) >> 1) : ((nib < 0) ? -2048 : 0);
+            int32_t s = (shift <= 12) ? ((nib * (1 << shift)) >> 1) : ((nib < 0) ? -2048 : 0);
             int32_t p1 = v.prev1;
             int32_t p2 = v.prev2;
             switch (filter) {
             case 0: break;
             case 1: s += p1 + ((-p1) >> 4); break;
-            case 2: s += (p1 << 1) + ((-3 * p1) >> 5) - p2 + (p2 >> 4); break;
-            case 3: s += (p1 << 1) + ((-13 * p1) >> 6) - p2 + ((3 * p2) >> 4); break;
+            case 2: s += (p1 * 2) + ((-3 * p1) >> 5) - p2 + (p2 >> 4); break;
+            case 3: s += (p1 * 2) + ((-13 * p1) >> 6) - p2 + ((3 * p2) >> 4); break;
             }
             s = clamp16(s);
             v.block[static_cast<size_t>(i)] = static_cast<int16_t>(s);

@@ -25,6 +25,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
 from build_classick_wad import read_sluice_wad
+from build_st018_pvs import build_st018_pvs
 from build_sluice_guest import (
     ADDR_GATE_TRIGGERED,
     ADDR_SPC_ACK_BYTE,
@@ -451,8 +452,8 @@ def emit_coproc_exec(a: Asm68k, coproc_base: int, operands: list[int], dram_dst:
     a.move_w_abs_dn(coproc_base + 36, 0); a.move_w_dn_abs(0, dram_dst + 10)
 
 
-def build_m68k_sluice_v5(abi):
-    """68000 v5 boot coordinator: coordinates ALL 32 peer CPUs + executes ALL 5 hardware cartridge coprocessors!"""
+def build_m68k_sluice_v5(abi, *, use_pvs=False, music=None):
+    """Build the 68000 coordinator, optionally with the v6 guest PVS gate and score."""
     vdp_data = abi["m68k_vdp_data_addr"]
     vdp_ctrl = abi["m68k_vdp_ctrl_addr"]
     spc_p0 = abi["m68k_spc_port_addrs"][0]
@@ -530,7 +531,7 @@ def build_m68k_sluice_v5(abi):
 
     # Reset Entry
     a.label("reset_entry")
-    a.move_l_imm_abs(0x534C5535, ADDR_STATE_MAGIC)  # 'SLU5'
+    a.move_l_imm_abs(0x534C5536 if use_pvs else 0x534C5535, ADDR_STATE_MAGIC)
     for addr in (
         [ADDR_GATE_TRIGGERED, ADDR_SPC_ACK_BYTE, ADDR_Z80_ACK_BYTE, ADDR_NES_ACK_BYTE, ADDR_SH4_RELEASED]
         + [ADDR_V3_ACKS_BASE + i * 4 for i in range(7)]
@@ -670,6 +671,8 @@ def build_m68k_sluice_v5(abi):
 
     # Main loop: collect acks from ALL 30 mailbox CPUs (including Super FX, SA-1, ST018!)
     a.label("main_loop")
+    if music is not None:
+        music(a, abi, "loop")
     all_polls = (
         [("z80", z80_mbox, ADDR_Z80_ACK_BYTE), ("nes", nes_mbox, ADDR_NES_ACK_BYTE), ("spc", spc_p0, ADDR_SPC_ACK_BYTE)]
         + [(f"v3_{i}", mb, ADDR_V3_ACKS_BASE + i * 4) for i, mb in enumerate(v3_mboxes)]
@@ -699,8 +702,31 @@ def build_m68k_sluice_v5(abi):
     a.tst_l(4)
     a.bcc("bne", "main_loop")
 
+    if use_pvs:
+        # Dispatch the ARM job on the pressure-plate event. Bound the wait
+        # even if the ST018 image is absent or the guest never responds.
+        st018 = abi["m68k_addon_st018_mbox"]
+        a.move_b_imm_abs(2, st018)
+        a.move_l_imm_dn(4095, 2)
+        a.label("pvs_wait")
+        a.clr_l(0)
+        a.move_b_abs_dn(st018, 0)
+        a.tst_b(0)
+        a.bcc("bne", "pvs_received")
+        a.dbra(2, "pvs_wait")
+        a.bcc("bra", "main_loop")
+        a.label("pvs_received")
+        a.move_l_dn_abs(0, ADDR_V5_ACKS_BASE + 8)
+        # Only a successful row containing leaf 3 opens the gate. A hidden
+        # leaf or worker error leaves the SH-4, HUD and sound cues in Area A.
+        a.andi_l(0xfe, 0)
+        a.cmpi_l(0x92, 0)
+        a.bcc("bne", "main_loop")
+
     # AREA B: FIRE ALL 33 CPUS, ALL 34 SOUND CHIPS, AND ALL 5 HARDWARE CARTRIDGE COPROCESSORS!!
     a.move_l_imm_abs(1, ADDR_GATE_TRIGGERED)
+    if music is not None:
+        music(a, abi, "gate")
     a.moveq(1, 0)
     a.bsr("Draw_ClasSICK_HUD")
     a.move_w_imm_abs(0, bank_reg)
@@ -718,15 +744,22 @@ def build_m68k_sluice_v5(abi):
     a.move_b_imm_abs(0x5A, spc_p0)
     a.move_b_imm_abs(0x02, z80_mbox)
     a.move_b_imm_abs(0x02, nes_mbox)
-    for mb in v3_mboxes + v4_mboxes + v5_mboxes:
+    # The v6 ARM worker already handled the command before the transition.
+    for mb in v3_mboxes + v4_mboxes + (v5_mboxes[:-1] if use_pvs else v5_mboxes):
         a.move_b_imm_abs(0x02, mb)
     a.bcc("bra", "main_loop")
+    if music is not None:
+        music(a, abi, "end")
     return a.link()
 
 
-def build_all_v5(out_dir: Path, wad_path: Path | None = None):
+def build_all_v5(out_dir: Path, wad_path: Path | None = None, *, contract_v6=None, music=None):
+    """Build the v5 suite, or reuse its guest layout with a supplied v6 contract."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    contract = json.loads(CONTRACT_V5_PATH.read_text(encoding="utf-8"))
+    use_pvs = contract_v6 is not None
+    contract = contract_v6 if use_pvs else json.loads(CONTRACT_V5_PATH.read_text(encoding="utf-8"))
+    if use_pvs and contract["board_id"] != "idea0002-full-v6":
+        raise ValueError("The PVS gate requires the generated idea0002-full-v6 board contract")
     abi = contract["guest_abi"]
 
     wad_bytes = read_sluice_wad(out_dir, wad_path)
@@ -741,7 +774,7 @@ def build_all_v5(out_dir: Path, wad_path: Path | None = None):
     spc_asm, spc_brr = build_spc700_sluice(abi)
 
     files = {
-        "m68k_v5.rom": build_m68k_sluice_v5(abi),
+        "m68k_v5.rom": build_m68k_sluice_v5(abi, use_pvs=use_pvs, music=music),
         "a2600_v5.rom": build_a2600_v5_sluice(abi),
         "spc_v5.aram": spc_asm.link_aram("entry", brr_blocks=spc_brr),
         "z80_v5.bin": build_z80_sound_driver(abi),
@@ -774,7 +807,7 @@ def build_all_v5(out_dir: Path, wad_path: Path | None = None):
         # 3 programmable cartridge CPU add-ons!
         "superfx_v5.bin": build_superfx_gsu2_worker(),
         "sa1_v5.bin": build_sa1_worker(0x92),
-        "st018_v5.bin": build_st018_arm32_worker(0x93),
+        "st018_v5.bin": build_st018_pvs() if use_pvs else build_st018_arm32_worker(0x93),
     }
     for name, data in files.items():
         (out_dir / name).write_bytes(data)

@@ -4,6 +4,8 @@ For the experimental multi-console board, see the [operator guide](docs/idea0002
 and [qualification record](docs/idea0002-progress.md). Configure a fresh build with
 `-DBOOTHUSH_GUEST_ONLY=ON` to run these guests exclusively through BootHush.
 The custom machine has its own lock, guest image and evidence contracts.
+The current [v6 inventory and qualification](docs/idea0002-progress.md)
+includes a 36-source sound bus and a [compiled ARM visibility worker](ports/quake-idea0002/ST018-PVS.md).
 
 The [EGA guide](docs/ega.md) includes an original diagnostic-font generator for
 readable 286 installer/error captures without a firmware font.

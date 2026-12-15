@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -288,7 +289,7 @@ public:
                 int32_t amp = static_cast<int32_t>(c.vol) * 145;
                 acc += (c.phase < kDuty[c.duty]) ? amp : -amp;
                 c.phase += hz / sample_rate;
-                if (c.phase >= 1.0) c.phase -= 1.0;
+                c.phase -= std::floor(c.phase);
             };
             run_pulse(ch1);
             run_pulse(ch2);

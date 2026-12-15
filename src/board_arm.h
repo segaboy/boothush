@@ -9,7 +9,7 @@ namespace boothush::board {
 
 // Standalone 32-bit ARMv3/ARMv4 CPU core for 3DO (ARM60) and Dreamcast AICA (ARM7DI).
 // Supports conditional execution, integer data processing and MUL/MLA,
-// Single Data Transfer (LDR/LDRB/STR/STRB), Branch (B/BL), and SWI standby wait.
+// Single and block transfers, Branch (B/BL), and SWI standby wait.
 class CpuArm32 {
 public:
     using Read8Fn = std::function<uint8_t(uint32_t)>;
@@ -122,6 +122,7 @@ public:
         uint32_t next_pc = pc + 4;
         bool pc_written = false;
         bool is_wait = false;
+        unsigned block_words = 0;
 
         if (cond_passed(op >> 28)) {
             uint32_t cls = (op >> 25) & 7u;
@@ -134,6 +135,40 @@ public:
                 if (op & (1u << 24)) r[14] = next_pc;
                 r[15] = pc + 8 + static_cast<uint32_t>(off);
                 pc_written = true;
+            } else if (cls == 0x4) {
+                // ARM7TDMI data sheet section 4.11. In every mode the lowest
+                // register maps to the lowest address. No banked registers,
+                // exception returns or implicit base-in-list writeback.
+                bool pre = (op & (1u << 24)) != 0;
+                bool up = (op & (1u << 23)) != 0;
+                bool wb = (op & (1u << 21)) != 0;
+                bool load = (op & (1u << 20)) != 0;
+                uint32_t rn = (op >> 16) & 15u;
+                uint32_t list = op & 0xffffu;
+                uint32_t base = r[rn];
+                if (!list || rn == 15 || (base & 3u) || (op & (1u << 22)) ||
+                    (wb && (list & (1u << rn)))) {
+                    faulted = true;
+                    fault_reason = "unsupported_arm_block_transfer";
+                    return 0;
+                }
+                block_words = std::popcount(list);
+                uint32_t size = 4u * block_words;
+                uint32_t address = up ? base + (pre ? 4u : 0u) : base - size + (pre ? 0u : 4u);
+                for (unsigned reg = 0; reg < 16; ++reg) {
+                    if (!(list & (1u << reg))) continue;
+                    if (load) {
+                        uint32_t word = read32(address);
+                        if (faulted) return 0;
+                        r[reg] = reg == 15 ? (word & ~3u) : word;
+                        if (reg == 15) pc_written = true;
+                    } else {
+                        write32(address, reg == 15 ? pc + 12u : r[reg]);
+                        if (faulted) return 0;
+                    }
+                    address += 4;
+                }
+                if (wb) r[rn] = up ? base + size : base - size;
             } else if (cls == 0x2 || cls == 0x3) {
                 // Single Data Transfer (LDR/LDRB/STR/STRB)
                 bool is_reg = (cls == 0x3);
@@ -249,7 +284,7 @@ public:
         if (faulted) return 0;
         if (!pc_written) r[15] = next_pc;
         ++instructions;
-        unsigned elapsed = is_wait ? 64u : 2u;
+        unsigned elapsed = is_wait ? 64u : 2u + block_words;
         cycles += elapsed;
         return elapsed;
     }

@@ -1,4 +1,5 @@
 #include "board_model.h"
+#include "board_cartridges.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -12,6 +13,8 @@ namespace fs = std::filesystem;
 namespace boothush::board {
 
 bool backend_is_implemented(const std::string &backend_kind) {
+    for (const auto &socket : CartridgeBus::sockets_)
+        if (backend_kind == socket.backend) return true;
     static const std::set<std::string> kImplemented = {
         "m68000_moira",
         "sh4_core",
@@ -284,6 +287,17 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
         }
     }
 
+    // A capped bank must never invalidate the backing pointers used by a cartridge.
+    for (const auto &b : CartridgeBus::stores) {
+        if (!instances.count(b.device) || instances.at(b.device)->at("disabled").as_bool()) continue;
+        const auto it = instances.find(b.id);
+        if (it == instances.end() || it->second->at("disabled").as_bool() ||
+            it->second->at("backend_kind").as_string() != (b.rom ? "memory_rom" : "memory_bank") ||
+            it->second->at("usable_bytes").as_u64() != b.bytes) {
+            make_error(r, "invalid_cartridge_bank", "incompatible cartridge storage", {b.device, b.id});
+            return r;
+        }
+    }
     // 4. Validate routes: endpoints exist, no wiring cycle in helper/bridge chains, check direct_rdp producer.
     std::map<std::string, std::vector<std::string>> helper_graph;
     for (const auto &rt : routes) {
@@ -397,6 +411,17 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
             return r;
         }
         const JsonValue *tinst = instances[target];
+        for (const auto &s : CartridgeBus::sockets_) {
+            const auto &widths = entry.at("allowed_widths").as_array();
+            if (target != s.id && tinst->at("backend_kind").as_string() != s.backend) continue;
+            if (target != s.id || tinst->at("backend_kind").as_string() != s.backend ||
+                widths.size() != 1 || widths[0].as_int() != 1 ||
+                target_offset + size > s.span || entry.has("alias_mask") || entry.has("bank_count") ||
+                entry.has("bank_register") || entry.has("bank_size")) {
+                make_error(r, "invalid_address_map", "invalid cartridge socket or byte aperture", {master, target});
+                return r;
+            }
+        }
         if (entry.has("allowed_widths")) {
             const auto &widths = entry.at("allowed_widths").as_array();
             if (widths.empty() || std::any_of(widths.begin(), widths.end(), [](const JsonValue &v) {

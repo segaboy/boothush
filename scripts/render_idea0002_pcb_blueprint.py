@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Render an exact 2560x1560 engineering PCB floorplan of ALL 221 instances directly from boards/idea0002-full-v5.lock.json."""
+"""Render a logical PCB inventory from a board lock and its generated ledger.
+
+Registration is the ledger's backend status. It says nothing about guest
+participation, physical chip packaging, silicon accuracy or game coverage.
+"""
 import argparse
+import hashlib
 import json
+from math import ceil
 from pathlib import Path
+import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_PATH = ROOT / "boards" / "idea0002-full-v5.lock.json"
+LOCK_PATH = ROOT / "boards" / "idea0002-full-v6.lock.json"
+BASE_LOCK = ROOT / "boards" / "idea0002-full-v4.lock.json"
 FFMPEG = ROOT / "out" / "windows" / "ffmpeg" / "ffmpeg.exe"
 
 FONT_5X7 = {
@@ -57,85 +65,8 @@ FONT_5X7 = {
     "+": [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
     "|": [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
     "%": [0x19, 0x1A, 0x02, 0x04, 0x08, 0x0B, 0x13],
+    ">": [0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10],
 }
-
-W, H = 2560, 1560
-
-ADDON_IDS = [
-    "genesis.addon_svp", "genesis.svp_dram_128k",
-    "snes.addon_superfx", "snes.superfx_ram_64k",
-    "snes.addon_dsp1", "snes.addon_cx4",
-    "snes.addon_sa1", "snes.sa1_iram_2k",
-    "snes.addon_sdd1", "snes.addon_st018",
-    "snes.st018_ram_16k", "snes.addon_spc7110",
-    "nes.addon_vrc6", "nes.addon_vrc7",
-    "nes.addon_sunsoft5b", "nes.addon_n163",
-    "nes.addon_mmc5", "nes.mmc5_exram_1k",
-    "atari2600.addon_dpc", "atari2600.addon_sara_ram_128b",
-    "sms.addon_ym2413", "n64.addon_expansion_rdram_4m",
-    "saturn.addon_ram_cart_4m", "pce.addon_arcade_ram_2m",
-]
-ADDON_SET = set(ADDON_IDS)
-
-ADDON_DISPLAY = {
-    "genesis.addon_svp": ("SEGA SVP SSP1601", "GENESIS 3D DSP 23.0MHZ"),
-    "genesis.svp_dram_128k": ("SVP CART DRAM", "GENESIS 128KB POLYGON RAM"),
-    "snes.addon_superfx": ("SUPER FX GSU-2", "SNES MARIO RISC 21.5MHZ"),
-    "snes.superfx_ram_64k": ("SUPER FX SRAM", "SNES 64KB PLOT/GEO RAM"),
-    "snes.addon_dsp1": ("NEC DSP-1B", "SNES MODE-7 TRIG 8.0MHZ"),
-    "snes.addon_cx4": ("CAPCOM CX4", "SNES 24-BIT WIREFRAME 20M"),
-    "snes.addon_sa1": ("NINTENDO SA-1", "SNES 65C816 ACCEL 10.7MHZ"),
-    "snes.sa1_iram_2k": ("SA-1 FAST I-RAM", "SNES 2KB INTERNAL SRAM"),
-    "snes.addon_sdd1": ("NINTENDO S-DD1", "SNES GFX DECOMP 21.5MHZ"),
-    "snes.addon_st018": ("SETA ST018 ARMV3", "SNES 32-BIT AI CPU 21.5M"),
-    "snes.st018_ram_16k": ("ST018 LOCAL SRAM", "SNES 16KB ARMV3 WORK RAM"),
-    "snes.addon_spc7110": ("SHARP SPC7110", "SNES 32B MULDIV/DECOMP"),
-    "nes.addon_vrc6": ("KONAMI VRC6", "NES 2X PULSE + SAW AUDIO"),
-    "nes.addon_vrc7": ("KONAMI VRC7 OPLL", "NES 6-CH YM2413 FM SYNTH"),
-    "nes.addon_sunsoft5b": ("SUNSOFT 5B", "NES YM2149F 3-CH PSG"),
-    "nes.addon_n163": ("NAMCO 163", "NES 8-CH WAVETABLE AUDIO"),
-    "nes.addon_mmc5": ("NINTENDO MMC5", "NES 2-CH EXP AUDIO + MUL"),
-    "nes.mmc5_exram_1k": ("MMC5 EXRAM 1KB", "NES EXTENDED ATTR SRAM"),
-    "atari2600.addon_dpc": ("PITFALL II DPC", "2600 3-CH MUSIC CHIP"),
-    "atari2600.addon_sara_ram_128b": ("ATARI SARA CHIP", "2600 128B SUPERCHIP RAM"),
-    "sms.addon_ym2413": ("SMS FM YM2413", "SMS 9-CH OPLL FM UNIT"),
-    "n64.addon_expansion_rdram_4m": ("N64 EXPANSION PAK", "NUS-007 4MB RDRAM MODULE"),
-    "saturn.addon_ram_cart_4m": ("SATURN 4MB CART", "HSS-0167 4MB EXT DRAM"),
-    "pce.addon_arcade_ram_2m": ("PCE ARCADE CARD", "PRO 2MB DRAM EXPANSION"),
-}
-
-GAME_PROVEN_PREFIXES = {
-    "atari2600.cpu_6507", "atari2600.riot_6532", "atari2600.riot_ram_128b", "atari2600.tia_co10444",
-    "atari2600.tia_audio", "atari2600.boot_rom_4k",
-    "genesis.cpu_m68000", "genesis.vdp_315_5313", "genesis.work_ram_64k", "genesis.boot_rom_128k",
-    "genesis.vram_64k", "genesis.cram_128b", "genesis.cpu_z80a", "genesis.z80_sram_8k",
-    "genesis.fm_ym2612", "genesis.psg_sn76489",
-    "snes.cpu_spc700", "snes.dsp_sdsp", "snes.aram_64k", "snes.cpu_5a22", "snes.wram_128k",
-    "dreamcast.cpu_sh4", "dreamcast.tmu0", "dreamcast.main_ram_16m", "dreamcast.vram_8m",
-    "dreamcast.aica_arm7", "dreamcast.aica_dsp", "dreamcast.audio_ram_2m",
-    "nes.cpu_2a03", "nes.apu_2a03", "nes.ram_2k", "nes.boot_rom_32k",
-    "ps1.cpu_r3000a", "ps1.main_ram_2m", "ps1.spu",
-    "n64.cpu_vr4300", "n64.rdram_4m", "n64.ai",
-    "sega32x.cpu_sh2_master", "sega32x.sdram_256k", "sega32x.pwm_audio",
-    "saturn.cpu_sh2_master", "saturn.work_ram_high_1m", "saturn.cpu_m68ec000", "saturn.sound_ram_512k", "saturn.scsp_fh1",
-    "gameboy.cpu_lr35902", "gameboy.wram_8k", "gameboy.apu_dmg",
-    "gbc.cpu_cgb", "gbc.wram_32k", "gbc.apu_cgb",
-    "atari5200.cpu_6502c", "atari5200.ram_16k", "atari5200.pokey",
-    "atari7800.cpu_6502c", "atari7800.sram_4k", "atari7800.tia_audio",
-    "sms.cpu_z80a", "sms.ram_8k", "sms.psg_sn76489",
-    "jaguar.cpu_m68000", "jaguar.dram_2m", "jaguar.jerry_asic",
-    "odyssey2.cpu_8048", "odyssey2.ram_ext_128b", "odyssey2.vdc_sound",
-    "intellivision.cpu_cp1610", "intellivision.ram_scratch_240b", "intellivision.psg_8914",
-    "colecovision.cpu_z80a", "colecovision.ram_1k", "colecovision.psg_sn76489",
-    "pce.cpu_huc6280", "pce.ram_8k", "pce.psg_huc6280",
-    "segacd.cpu_m68000_sub", "segacd.prg_ram_512k", "segacd.pcm_rf5c164",
-    "neogeo.cpu_m68000", "neogeo.work_ram_64k", "neogeo.fm_ym2610",
-    "3do.cpu_arm60", "3do.dram_2m", "3do.clio_dspp",
-    "gamegear.cpu_z80a", "gamegear.ram_8k", "gamegear.psg_stereo",
-    "lynx.mikey_cpu", "lynx.dram_64k", "lynx.mikey_audio",
-    "ngpc.cpu_tlcs900h", "ngpc.ram_12k", "ngpc.t6w28_psg",
-    "wsc.cpu_v30mz", "wsc.sram_64k", "wsc.sphinx_audio",
-} | ADDON_SET
 
 
 class Canvas:
@@ -180,194 +111,204 @@ class Canvas:
             cx += 6 * scale
 
 
-def render_blueprint(out_png: Path):
-    lock = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+def read_lock(path):
+    lock = json.loads(path.read_text(encoding="utf-8"))
+    payload = {key: val for key, val in lock.items() if key != "lock_sha256"}
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    if hashlib.sha256(canonical.encode()).hexdigest() != lock["lock_sha256"]:
+        raise ValueError(f"lock hash mismatch: {path}")
+    return lock
+
+
+def indexed(rows):
+    result = {}
+    for row in rows:
+        iid = row["instance_id"]
+        if not iid or iid in result:
+            raise ValueError(f"empty or duplicate instance ID: {iid!r}")
+        result[iid] = row
+    return result
+
+
+def inventory(lock_path, ledger_path):
+    lock = read_lock(lock_path)
+    if ledger_path is None:
+        ledger_path = lock_path.with_suffix("").with_suffix(".ledger.json")
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    if ledger["board_id"] != lock["board_id"] or ledger["board_lock_sha256"] != lock["lock_sha256"]:
+        raise ValueError("generated ledger does not match board lock")
+    enabled = {iid: item for iid, item in indexed(lock["instances"]).items() if not item.get("disabled")}
+    rows = indexed(ledger["rows"])
+    if rows.keys() != enabled.keys() or ledger["total_expected_instances"] != len(enabled):
+        raise ValueError("ledger must contain exactly one row per enabled instance")
+
+    # Older generated ledgers call registration "implemented".
+    states = {"implemented": True, "registered": True, "unimplemented": False, "missing": False}
+    registered = set()
+    for iid, row in rows.items():
+        item = enabled[iid]
+        if (row["profile_hash"] != lock["lock_sha256"] or row["role"] != item["role"]
+                or row["backend_kind"] != item.get("backend_kind", "unimplemented")):
+            raise ValueError(f"ledger row does not match lock: {iid}")
+        if row["evidence_status"] not in states:
+            raise ValueError(f"unknown ledger status for {iid}: {row['evidence_status']}")
+        if states[row["evidence_status"]]:
+            registered.add(iid)
+
+    # Diff donor instances against the pre-expansion lock. This includes
+    # companion RAM without relying on a naming convention such as ".addon_".
+    base = indexed(read_lock(BASE_LOCK)["instances"])
+    names = {d["donor_id"]: d["name"] for d in lock["donors"]}
     by_donor = {}
-    by_id = {}
-    for inst in lock["instances"]:
-        iid = inst["instance_id"]
-        by_id[iid] = inst
-        if iid in ADDON_SET:
-            continue
-        did = iid.split(".")[0]
-        by_donor.setdefault(did, []).append(inst)
-
-    PCB_BG = (11, 46, 33)
-    PCB_DARK = (7, 32, 23)
-    ADDON_BG = (24, 22, 14)
-    TRACE = (20, 74, 52)
-    GOLD = (212, 175, 72)
-    GOLD_BRIGHT = (242, 206, 98)
-    SILK = (232, 238, 230)
-    MUTED = (150, 185, 168)
-    CHIP_BODY = (24, 27, 32)
-    PIN_SILVER = (182, 192, 198)
-    LED_PROVEN = (46, 235, 128)
-    LED_IMPL = (56, 196, 240)
-    LED_TODO = (240, 152, 48)
-    RED_N64 = (196, 42, 42)
-
-    c = Canvas(W, H, (8, 12, 11))
-    c.fill(24, 20, W - 24, H - 20, PCB_BG)
-    c.rect(24, 20, W - 24, H - 20, GOLD, 4)
-    for mx, my in [(54, 50), (W - 54, 50), (54, H - 50), (W - 54, H - 50), (W // 2, 50), (W // 2, H - 50)]:
-        c.circle(mx, my, 18, GOLD)
-        c.circle(mx, my, 9, (8, 12, 11))
-
-    for y in range(110, H - 60, 26):
-        c.fill(36, y, W - 36, y + 2, TRACE)
-    for x in range(80, W - 80, 42):
-        c.fill(x, 96, x + 2, H - 40, TRACE)
-    for i in range(6):
-        c.fill(60, 1168 + i * 3, W - 60, 1170 + i * 3, (148, 122, 48))
-
-    # Top title header silkscreen
-    c.fill(90, 34, W - 90, 86, PCB_DARK)
-    c.rect(90, 34, W - 90, 86, GOLD, 2)
-    c.text(108, 47, "BOOTHUSH IDEA-0002 REV V5  |  26 CONSOLES + 24 CARTRIDGE ADD-ONS (221 INSTANCES)", SILK, 3)
-    c.circle(1890, 60, 7, LED_PROVEN); c.text(1906, 53, "PROVEN (157)", SILK, 2)
-    c.circle(2095, 60, 7, LED_IMPL); c.text(2111, 53, "IMPL (31)", SILK, 2)
-    c.circle(2270, 60, 7, LED_TODO); c.text(2286, 53, "GPU/VDP (33)", SILK, 2)
-
-    donor_titles = [
-        ("atari2600", "ATARI 2600 (1977)"), ("atari5200", "ATARI 5200 (1982)"), ("atari7800", "ATARI 7800 (1986)"),
-        ("odyssey2", "ODYSSEY 2 (1978)"), ("intellivision", "INTELLIVISION (1979)"), ("colecovision", "COLECOVISION (1982)"),
-        ("nes", "NINTENDO NES (1983)"), ("sms", "MASTER SYSTEM (1985)"), ("pce", "PC ENGINE (1987)"),
-        ("genesis", "SEGA GENESIS (1988)"), ("snes", "SUPER NES (1990)"), ("segacd", "SEGA CD (1991)"),
-        ("sega32x", "SEGA 32X (1994)"), ("neogeo", "NEO GEO AES (1990)"), ("3do", "3DO REAL (1993)"),
-        ("jaguar", "ATARI JAGUAR (1993)"), ("saturn", "SEGA SATURN (1994)"), ("ps1", "PLAYSTATION 1 (1994)"),
-        ("n64", "NINTENDO 64 (1996)"), ("dreamcast", "SEGA DREAMCAST (1998)"), ("gameboy", "GAME BOY DMG (1989)"),
-        ("gbc", "GAME BOY COLOR (1998)"), ("gamegear", "GAME GEAR (1990)"), ("lynx", "ATARI LYNX (1989)"),
-        ("ngpc", "NEO GEO POCKET C (1999)"), ("wsc", "WONDERSWAN COLOR (2000)"),
-    ]
-
-    margin_x, margin_y = 48, 100
-    gap_x, gap_y = 14, 12
-    col_w = (W - 2 * margin_x - 5 * gap_x) // 6
-    row_h = 202
-
-    def chip_status_led(inst):
-        iid = inst["instance_id"]
-        if iid in GAME_PROVEN_PREFIXES or iid.startswith("board."):
-            return LED_PROVEN
-        if inst["backend_kind"] != "unimplemented":
-            return LED_IMPL
-        return LED_TODO
-
-    def draw_chip(x, y, w, h, inst):
-        for px in range(x + 4, x + w - 4, 7):
-            c.fill(px, y - 2, px + 3, y, PIN_SILVER)
-            c.fill(px, y + h, px + 3, y + h + 2, PIN_SILVER)
-        c.fill(x, y, x + w, y + h, CHIP_BODY)
-        led = chip_status_led(inst)
-        c.rect(x, y, x + w, y + h, (74, 86, 94), 1)
-        c.circle(x + 7, y + 7, 3, led)
-        short = inst["instance_id"].split(".", 1)[1].replace("bridge_m68k_to_", "mbox_").replace("_", " ")
-        if len(short) > 16:
-            short = short[:16]
-        c.text(x + 14, y + 3, short, SILK, 1)
-        cap = inst.get("capacity_bytes", 0)
-        clk = inst.get("clock_hz", 0)
-        if cap:
-            sub = f"{cap // 1048576}MB" if cap >= 1048576 else (f"{cap // 1024}KB" if cap >= 1024 else f"{cap}B")
-        elif clk >= 1_000_000:
-            sub = f"{clk / 1_000_000:.1f}MHZ"
-        elif clk > 0:
-            sub = f"{clk // 1000}KHZ"
+    board, addons = [], []
+    for iid, item in enabled.items():
+        donor = item.get("donor_id")
+        if not donor:
+            board.append(item)
+        elif donor not in names:
+            raise ValueError(f"unknown donor for {iid}: {donor}")
+        elif iid not in base:
+            addons.append(item)
         else:
-            sub = inst["role"]
-        c.text(x + 14, y + 13, sub, MUTED, 1)
+            by_donor.setdefault(donor, []).append(item)
+    # Group similarly populated panels so short columns waste less space.
+    order = sorted(by_donor, key=lambda d: (-len(by_donor[d]), d))
+    groups = [(names[d], by_donor[d]) for d in order]
+    return lock, enabled, registered, groups, board, addons
 
-    for idx, (did, title) in enumerate(donor_titles):
-        r, col = divmod(idx, 6)
-        bx = margin_x + col * (col_w + gap_x)
-        by = margin_y + r * (row_h + gap_y)
-        c.fill(bx, by, bx + col_w, by + row_h, PCB_DARK)
-        c.rect(bx, by, bx + col_w, by + row_h, GOLD if did in ("genesis", "dreamcast", "atari2600") else (106, 148, 124), 2)
-        c.fill(bx + 2, by + 2, bx + col_w - 2, by + 22, (19, 64, 46))
-        c.text(bx + 10, by + 6, title, SILK, 2)
 
-        items = by_donor.get(did, [])
-        cols_in_bay = 2
-        cw = (col_w - 18) // cols_in_bay
-        ch = 23
-        for ci, inst in enumerate(items[:12]):
-            cr, cc = divmod(ci, cols_in_bay)
-            cx = bx + 7 + cc * (cw + 4)
-            cy = by + 28 + cr * (ch + 5)
-            if cy + ch <= by + row_h - 3:
-                draw_chip(cx, cy, cw - 2, ch, inst)
+GOLD = (216, 181, 94)
+BRIGHT = (249, 216, 128)
+SILK = (233, 241, 232)
+MUTED = (166, 196, 185)
+REGISTERED = (106, 223, 205)
+MISSING = (255, 166, 90)
+BLACK = (8, 18, 19)
+COLUMNS, PITCH, GAP, MARGIN = 6, 416, 12, 38
+WIDTH = 2 * MARGIN + COLUMNS * PITCH - GAP
+ROW, PANEL_TOP = 48, 44
 
-    # Row 4, Cols 2..5: BOARD GLUE SPINE (36 bridges, mixer & compositor)
-    gx = margin_x + 2 * (col_w + gap_x)
-    gy = margin_y + 4 * (row_h + gap_y)
-    gw = 4 * col_w + 3 * gap_x
-    gh = row_h
-    c.fill(gx, gy, gx + gw, gy + gh, PCB_DARK)
-    c.rect(gx, gy, gx + gw, gy + gh, GOLD, 2)
-    c.fill(gx + 2, gy + 2, gx + gw - 2, gy + 24, (32, 66, 48))
-    c.text(gx + 10, gy + 7, "BOARD GLUE SPINE: 31 CLOCK-DOMAIN MAILBOX BRIDGES, 3-LAYER COMPOSITOR & 35-CHIP 44.1KHZ AUDIO MIXER", GOLD, 2)
 
-    board_items = by_donor.get("board", [])
-    bcols = 6
-    bcw = (gw - 28) // bcols
-    bch = 23
-    for bi, inst in enumerate(board_items):
-        br, bc = divmod(bi, bcols)
-        cx = gx + 10 + bc * (bcw + 3)
-        cy = gy + 29 + br * (bch + 5)
-        if cy + bch <= gy + gh - 3:
-            draw_chip(cx, cy, bcw - 2, bch, inst)
+def layout(groups, board, addons):
+    """Pack board services into spare columns and size each band to fit every row."""
+    bands = []
+    for start in range(0, len(groups), COLUMNS):
+        bands.append([(name, items, 1) for name, items in groups[start:start + COLUMNS]])
+    if board:
+        if not bands or len(bands[-1]) == COLUMNS:
+            bands.append([])
+        bands[-1].append(("Board services and bridges", board, COLUMNS - len(bands[-1])))
+    if addons:
+        bands.append([("Cartridge and expansion bay / donor additions since v4", addons, COLUMNS)])
 
-    # Row 5 (FULL WIDTH): HERO GOLD-FRAMED CARTRIDGE ADD-ON & EXPANSION BAY (ALL 24 ADD-ONS!)
-    ax = margin_x
-    ay = 1190
-    aw = W - 2 * margin_x
-    ah = 306
-    c.fill(ax, ay, ax + aw, ay + ah, ADDON_BG)
-    c.rect(ax, ay, ax + aw, ay + ah, GOLD_BRIGHT, 3)
-    c.fill(ax + 3, ay + 3, ax + aw - 3, ay + 34, (54, 42, 16))
-    c.text(ax + 14, ay + 11, "CARTRIDGE ADD-ON + EXPANSION BAY (24 LIVE PROVEN CHIPS: SVP / SUPER FX / DSP-1 / CX4 / SA-1 / ST018 / VRC6+7 / DPC / EXP RAM)", GOLD_BRIGHT, 2)
+    y = 118
+    result = []
+    for band in bands:
+        height = PANEL_TOP + ROW * max(ceil(len(items) / span) for _, items, span in band)
+        col = 0
+        for name, items, span in band:
+            result.append((col, y, height, span, name, items))
+            col += span
+        y += height + GAP
+    return result, y + 70
 
-    acols = 6
-    acw = (aw - 28 - (acols - 1) * 10) // acols
-    ach = 54
-    for idx, aid in enumerate(ADDON_IDS):
-        inst = by_id[aid]
-        ar, ac = divmod(idx, acols)
-        cx = ax + 14 + ac * (acw + 10)
-        cy = ay + 46 + ar * (ach + 10)
-        # Gold edge pins around each add-on chip / module!
-        for px in range(cx + 8, cx + acw - 8, 9):
-            c.fill(px, cy - 3, px + 4, cy, GOLD)
-            c.fill(px, cy + ach, px + 4, cy + ach + 3, GOLD)
-        is_n64_pak = (aid == "n64.addon_expansion_rdram_4m")
-        c.fill(cx, cy, cx + acw, cy + ach, (30, 32, 38))
-        c.rect(cx, cy, cx + acw, cy + ach, RED_N64 if is_n64_pak else GOLD, 2)
-        if is_n64_pak:
-            c.fill(cx + acw - 38, cy + 4, cx + acw - 6, cy + ach - 4, RED_N64)
-        c.circle(cx + 12, cy + 14, 5, LED_PROVEN)
-        title_s, sub_s = ADDON_DISPLAY[aid]
-        c.text(cx + 24, cy + 8, title_s, SILK, 2)
-        c.text(cx + 24, cy + 32, sub_s, GOLD_BRIGHT if not is_n64_pak else (255, 150, 140), 1)
 
-    # Bottom gold edge connector fingers + lock hash silkscreen footer
-    for fx in range(280, 1080, 14):
-        c.fill(fx, H - 24, fx + 9, H - 4, GOLD)
-    c.text(1330, H - 44, f"LOCK: {lock['lock_sha256'][:16]} | 33 CPUS | 34/34 AUDIO | 24 ADD-ONS | 26 CONSOLES", GOLD, 2)
+def label(canvas, x, center, width, text, color, max_scale=2):
+    # Never crop an identifier or silently render unsupported glyphs as spaces.
+    scale = min(max_scale, width // (6 * len(text)))
+    if scale < 1 or set(text.upper()) - FONT_5X7.keys():
+        raise ValueError(f"label cannot be rendered in full: {text!r}")
+    canvas.text(x, center - (7 * scale) // 2, text, color, scale)
 
-    ppm_path = out_png.with_suffix(".ppm")
-    ppm_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(ppm_path, "wb") as f:
-        f.write(f"P6\n{W} {H}\n255\n".encode("ascii"))
-        f.write(c.buf)
-    subprocess.run([str(FFMPEG), "-y", "-v", "error", "-i", str(ppm_path), str(out_png)], check=True)
-    ppm_path.unlink(missing_ok=True)
-    print(f"Wrote exact 221-chip v5 CAD PCB floorplan: {out_png} ({out_png.stat().st_size:,} bytes)")
+
+def draw_chip(c, x, y, item, registered, expansion):
+    right = x + PITCH - GAP - 20
+    state = REGISTERED if registered else MISSING
+    for px in range(x + 10, right - 8, 12):
+        c.fill(px, y - 3, px + 5, y + 41, GOLD if expansion else MUTED)
+    c.fill(x, y, right, y + 38, (27, 34, 40))
+    c.rect(x, y, right, y + 38, GOLD if expansion else (80, 108, 104), 1)
+    c.text(x + 6, y + 6, "+" if registered else "-", state)
+    label(c, x + 22, y + 13, right - x - 24, item["instance_id"], SILK)
+    detail = f"{item['role']} / {item['model']}"
+    label(c, x + 22, y + 28, right - x - 24, detail, MUTED, 1)
+
+
+def write_png(out_png, canvas):
+    # Pipe RGB data directly so a pre-existing sibling PPM is never touched.
+    ffmpeg = str(FFMPEG) if FFMPEG.is_file() else shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("FFmpeg required in out/windows/ffmpeg or PATH")
+    if out_png.exists():
+        raise FileExistsError(f"refusing to overwrite {out_png}")
+    cmd = [ffmpeg, "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+           "-video_size", f"{canvas.w}x{canvas.h}", "-i", "pipe:0",
+           "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]
+    result = subprocess.run(cmd, input=canvas.buf, stdout=subprocess.PIPE, check=True,
+                            timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    with out_png.open("xb") as f:
+        f.write(result.stdout)
+
+
+def render_blueprint(out_png: Path, lock_path=LOCK_PATH, ledger_path=None):
+    lock, enabled, registered, groups, board, addons = inventory(lock_path, ledger_path)
+    panels, height = layout(groups, board, addons)
+    if height > 8192:
+        raise ValueError("inventory exceeds maximum blueprint height of 8192 pixels")
+    c = Canvas(WIDTH, height, BLACK)
+    c.fill(16, 14, WIDTH - 16, height - 14, (9, 48, 37))
+    c.rect(16, 14, WIDTH - 16, height - 14, GOLD, 3)
+    for x in (50, WIDTH - 50):
+        for y in (48, height - 48):
+            c.circle(x, y, 15, GOLD)
+            c.circle(x, y, 8, BLACK)
+    label(c, 90, 51, 1450, f"BootHush / {lock['board_id']} / logical inventory", SILK, 4)
+    c.text(90, 84, f"{len(enabled)} enabled instances   /   {len(groups)} donor panels   /   "
+           f"{len(board)} board services   /   {len(addons)} donor additions", MUTED)
+    c.text(1590, 40, f"+ Registered {len(registered)}", REGISTERED, 3)
+    c.text(2040, 40, f"- Missing {len(enabled) - len(registered)}", MISSING, 3)
+    c.text(1590, 84, "Generated ledger only / runtime participation unverified", MUTED)
+
+    drawn = set()
+    for col, y, panel_h, span, title, items in panels:
+        expansion = items is addons
+        x = MARGIN + col * PITCH
+        w = span * PITCH - GAP
+        c.fill(x, y, x + w, y + panel_h, (35, 30, 19) if expansion else (7, 30, 26))
+        c.fill(x, y, x + w, y + 31, (76, 57, 24) if expansion else (15, 68, 55))
+        c.rect(x, y, x + w, y + panel_h, GOLD if expansion else (53, 120, 99))
+        label(c, x + 10, y + 16, w - 72, title, BRIGHT if expansion else SILK)
+        c.text(x + w - 50, y + 9, str(len(items)), BRIGHT)
+        for i, item in enumerate(items):
+            row, column = divmod(i, span)
+            iid = item["instance_id"]
+            if iid in drawn:
+                raise ValueError(f"duplicate blueprint slot: {iid}")
+            draw_chip(c, x + 10 + column * PITCH, y + PANEL_TOP + row * ROW,
+                      item, iid in registered, expansion)
+            drawn.add(iid)
+    if drawn != enabled.keys():
+        raise ValueError("blueprint is missing one or more enabled instances")
+    c.text(90, height - 54, f"Lock SHA256 / {lock['lock_sha256']}", GOLD)
+    for x in range(1190, WIDTH - 110, 15):
+        c.fill(x, height - 38, x + 9, height - 4, GOLD)
+    write_png(out_png, c)
+    return {"board_id": lock["board_id"], "lock_sha256": lock["lock_sha256"],
+            "enabled": len(drawn), "registered": len(registered), "missing": len(drawn - registered),
+            "donor_additions": len(addons), "board_services": len(board),
+            "width": WIDTH, "height": height, "output": str(out_png)}
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, default=ROOT / "out" / "idea0002_mainboard_v5_blueprint.png")
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--lock", type=Path, default=LOCK_PATH)
+    ap.add_argument("--ledger", type=Path, help="defaults to matching .ledger.json beside the lock")
+    ap.add_argument("--out", type=Path, help="new PNG file, defaults to out/ for the selected board")
     args = ap.parse_args()
-    render_blueprint(args.out)
+    name = args.lock.with_suffix("").stem.replace("idea0002-full-", "idea0002_mainboard_")
+    try:
+        result = render_blueprint(args.out or ROOT / "out" / f"{name}_blueprint.png", args.lock, args.ledger)
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        ap.error(str(exc))
+    print(json.dumps(result, sort_keys=True))

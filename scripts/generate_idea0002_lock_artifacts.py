@@ -135,6 +135,7 @@ def generate(lock_path: Path, out_prefix: Path):
         "cpu_cp1610", "cpu_tlcs900h", "cpu_superfx", "cpu_6507", "cpu_6502",
         "addon_svp", "addon_dsp1", "addon_cx4", "addon_sdd1", "addon_spc7110",
         "addon_vrc6", "addon_ym2413", "addon_dpc",
+        "addon_obc1", "addon_dsp2", "addon_srtc", "addon_mmc3", "addon_mbc3", "addon_mbc7",
         "atari2600_riot", "atari2600_tia_audio", "atari2600_tia_video", "atari_pokey",
         "ay3_8914", "wavetable_psg", "lynx_mikey_audio", "odyssey2_audio", "console_dsp_audio",
         "genesis_vdp", "genesis_psg_sn76489", "genesis_fm_ym2612",
@@ -151,6 +152,9 @@ def generate(lock_path: Path, out_prefix: Path):
         job, consumer = default_job_for(inst)
         impl = inst.get("backend_kind", "unimplemented") in implemented_kinds
         status = "implemented" if impl else "unimplemented"
+        if lock["board_id"] == "idea0002-full-v6" and impl:
+            status = "registered"  # Code availability alone cannot establish participation.
+            job, consumer = "", ""
         rows.append({
             "instance_id": inst["instance_id"],
             "parent_id": inst["parent_id"],

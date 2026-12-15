@@ -124,6 +124,33 @@ class IntegerCoreTests(unittest.TestCase):
         self.assertEqual(self.run_guest(ARM, code, 7), (63, 126, 0xfffffffd, 1, 17, 2, 7))
         self.run_guest(ARM, [0xe1001092], fault=("unsupported_arm_dp", 0))  # SWP
 
+    def test_arm_block_modes_writeback_and_return(self):
+        # STMs and LDMs use the same base but distinct, nonconsecutive registers.
+        for mode, start, end in ((0x00, 1, 0x800), (0x08, 2, 0x810),
+                                 (0x10, 0, 0x800), (0x18, 3, 0x810)):
+            with self.subTest(mode=mode):
+                code = [
+                    0xe3a00011, 0xe3a01022,             # MOV r0,#17 / MOV r1,#34
+                    0xe28d2008, 0xe28d3008,             # r2 = r3 = sp+8
+                    0xe8220003 | (mode << 20),          # STM r2!,{r0,r1}
+                    0xe8330090 | (mode << 20),          # LDM r3!,{r4,r7}
+                    0xe58d2014, 0xe58d3018,             # Save both updated bases
+                    0xe58d401c, 0xe58d7020, 0xeafffffe, # Save both reloaded values
+                ]
+                expected = [0] * 5 + [end, end, 17, 34]
+                expected[start:start + 2] = [17, 34]
+                self.assertEqual(self.run_guest(ARM, code, 9), tuple(expected))
+        # PUSH {lr}, POP {pc} returns to 0x10, skipping a deliberate invalid opcode.
+        self.assertEqual(self.run_guest(ARM, [0xe3a0e010, 0xe92d4000, 0xe8bd8000, 0xe1001092,
+                                              0xe88d8000, 0xeafffffe]), (0x1c,))  # STM pc stores pc+12
+
+    def test_arm_block_rejects_unsupported_operands(self):
+        # Empty list, PC base, user bank, writeback with base in list, unaligned base.
+        for op in (0xe88d0000, 0xe88f0001, 0xe8cd0001, 0xe8bd2001, 0xe8820001):
+            with self.subTest(op=hex(op)):
+                self.assertEqual(self.run_guest(ARM, [0xe28d2001, op],
+                                                fault=("unsupported_arm_block_transfer", 4)), (0,))
+
     def test_mips_trapping_arithmetic_and_unaligned_store(self):
         for cpu in (PS1, N64):
             with self.subTest(cpu=cpu):
