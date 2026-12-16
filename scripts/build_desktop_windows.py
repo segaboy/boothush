@@ -53,6 +53,12 @@ def runtime(root):
     yield "python/python312._pth", b"Lib\nDLLs\n.\n../sdk\n..\n"
     for name in EXTENSIONS:
         yield "python/DLLs/" + name, root / "DLLs" / name
+    # Python.org's Tcl/Tk distribution can link against a separate zlib
+    # (CPython PCbuild/tcltk.props). Other distributions link it statically.
+    for zlib in (root / "DLLs/zlib1.dll", root / "zlib1.dll"):
+        if zlib.is_file():
+            yield "python/DLLs/zlib1.dll", zlib
+            break
     for name in MODULES:
         path = root / "Lib" / (name + ".py")
         if path.is_file():
