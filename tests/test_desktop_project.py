@@ -123,21 +123,27 @@ class CheckoutTests(unittest.TestCase):
     def test_linked_inputs(self):
         if os.name == "nt":
             # Exercise both Windows conditions without requiring link creation rights.
-            original = Path.stat
+            # Path.lstat does not delegate to Path.stat on every Python runtime.
+            path_type = type(self.root)
+            original_lstat = path_type.lstat
+            original_stat = path_type.stat
 
-            def attributes(path, *args, **kwargs):
-                if path.name == "tools":
+            def reparse_directory(path):
+                if path == self.root / "tools":
                     return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
-                if path.name == "alias":
-                    return SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2)
-                return original(path, *args, **kwargs)
+                return original_lstat(path)
 
-            self.write("alias", b"fixture")
-            with patch.object(Path, "stat", attributes):
-                for build in ("tools/game.py", "alias"):
-                    self.write("game.json", encode(marker(build=build)))
-                    with self.subTest(build=build), self.assertRaises(ValueError):
-                        project.check(self.root)
+            def hard_link(path, *args, **kwargs):
+                if path == self.root / "tools/game.py":
+                    return SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2)
+                return original_stat(path, *args, **kwargs)
+
+            with patch.object(path_type, "lstat", reparse_directory):
+                with self.assertRaisesRegex(ValueError, "ordinary directory"):
+                    project.check(self.root)
+            with patch.object(path_type, "stat", hard_link):
+                with self.assertRaisesRegex(ValueError, "Hard-linked"):
+                    project.check(self.root)
         else:
             os.link(self.root / "game.json", self.root / "alias")
             with self.assertRaises(ValueError):

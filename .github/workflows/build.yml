@@ -98,7 +98,9 @@ jobs:
         run: |
           .\BootHush-Dev.ps1 -SelfTest -Python (Get-Command python.exe).Source -Workspace "$env:RUNNER_TEMP\BootHush dev"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -m unittest discover -v -s tests -p 'test_desktop_git.py'
+          python -B -m unittest discover -v -s tests -p 'test_desktop_git*.py'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -v -s tests -p 'test_desktop_project.py'
       - name: Package and test the portable Windows desktop
         shell: pwsh
         run: |
