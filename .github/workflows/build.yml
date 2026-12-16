@@ -26,6 +26,7 @@ jobs:
         run: |
           python3 -B tests/board_api_fixture.py out/linux/tests/board_api_test
           python3 -B -m unittest discover -v -s tests -p 'test_machine_*.py'
+          python3 -B -m unittest discover -v -s tests -p 'test_bhc_*.py'
           python3 -B tests/test_machine_sdk.py "$BOOTHUSH_EXE"
           python3 -B tests/test_idea0002_board.py
       - name: Package Linux x86-64
@@ -34,12 +35,16 @@ jobs:
           cp out/linux/boothush out/package/bin/
           cp out/linux/libboothush_board.so out/package/lib/
           cp include/boothush/board.h out/package/include/boothush/
-          python3 -B scripts/package_board.py out/package
-          tar -czf boothush-linux-x86_64.tar.gz -C out/package .
+          python3 -B scripts/package_board.py out/package --cartridge-output out/ship.bhc
+          tar -czf out/boothush-linux-x86_64.tar.gz -C out/package .
       - uses: actions/upload-artifact@v4
         with:
-          name: boothush-linux-x86_64
-          path: boothush-linux-x86_64.tar.gz
+          name: staging-linux
+          path: |
+            out/boothush-linux-x86_64.tar.gz
+            out/ship.bhc
+          retention-days: 1
+          overwrite: true
           if-no-files-found: error
 
   windows:
@@ -68,9 +73,45 @@ jobs:
           python -B -m unittest discover -v -s tests -p 'test_machine_audio.py'
           python -B tests/test_idea0002_board.py
           cmake --install out/windows --prefix out/package
-          python -B scripts/package_board.py out/package
+          python -B scripts/package_board.py out/package --cartridge-output out/ship.bhc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-windows
+          path: |
+            out/package/
+            out/ship.bhc
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  packages:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-linux
+          path: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-windows
+          path: windows
+      - name: Require byte-identical cartridges tested by both staged SDKs
+        run: |
+          test -s linux/boothush-linux-x86_64.tar.gz
+          test -s windows/package/bin/boothush.exe
+          sha256sum linux/ship.bhc windows/ship.bhc
+          cmp linux/ship.bhc windows/ship.bhc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boothush-linux-x86_64
+          path: linux/boothush-linux-x86_64.tar.gz
+          overwrite: true
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: boothush-windows-x64
-          path: out/package/
+          path: windows/package/
+          overwrite: true
           if-no-files-found: error

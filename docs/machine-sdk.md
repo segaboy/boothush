@@ -1,5 +1,10 @@
 # Generating and testing a custom machine
 
+To package an existing guest for distribution or a headless cartridge
+test see the [cartridge SDK](cartridges.md). Keep all three SDK modules
+together. `write_machine` accepts `console={"id": "org.example.starboard",
+"name": "Starboard"}` as optional display metadata.
+
 Use [sdk/boothush.py](../sdk/boothush.py) from Python 3.9 or later. It uses
 the standard library and the BootHush executable. Every run is headless.
 For a player that feeds controls and displays the guest one step at a time,

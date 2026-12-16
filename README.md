@@ -73,6 +73,25 @@ components, whole donor systems or the entire inventory. Set memory limits,
 wire a shared bank, add wait states or assign a page selector. The
 [format guide](docs/machines.md) explains automatic wiring and its limits.
 
+## Package a game for a console
+
+Name your console in a `.bhm`, then build a **BootHush Cartridge** (`.bhc`).
+The [cartridge SDK](docs/cartridges.md) bundles the design, frozen wiring,
+guest programs and optional console and game artwork. Test the packaged
+copy with a bounded replay or pass its verified files to a native host.
+For a new project give a developer or coding agent your `.bhm` and the
+[game development guide](docs/game-development.md).
+
+```powershell
+python -B examples/starboard.py out/windows/boothush.exe out/starboard
+python -B sdk/cartridge.py --boothush out/windows/boothush.exe verify out/starboard/ship.bhc
+```
+
+On Linux build `all board-api` and use `python3` and `out/linux/boothush`.
+In the example, Starboard is the console and Starship is the game. Changing
+the console's name preserves the hardware fingerprint. The demonstration
+removes the loose build files before checking that Right moves the ship.
+
 ## Choose how to run it
 
 | Application | Interface |
@@ -111,7 +130,7 @@ cmake --install out/windows --prefix out/sdk
 ```
 
 The install includes the native libraries, C headers, CMake packages,
-Python module, schema and example boards. The [C integration guide](docs/board-api.md)
+Python SDK, schema and example boards. The [C integration guide](docs/board-api.md)
 shows how to link with `BootHush::board`. The Python module takes the path
 to the CLI. For optional test media, ARM tools and longer regressions see
 [build details](docs/cli-reference.md#build-and-test) and the

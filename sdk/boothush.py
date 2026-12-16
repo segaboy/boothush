@@ -7,6 +7,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from .cartridge import CartridgeSDK
+else:
+    from cartridge import CartridgeSDK
+
 
 class BoardError(RuntimeError):
     """A BootHush failure. The original JSON diagnostics are in report."""
@@ -40,7 +45,7 @@ def _digest(path):
     return sha.hexdigest()
 
 
-class BootHush:
+class BootHush(CartridgeSDK):
     """Use an explicit BootHush executable. File arguments are caller paths."""
 
     def __init__(self, executable):

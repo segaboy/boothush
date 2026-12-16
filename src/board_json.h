@@ -194,6 +194,26 @@ private:
         return true;
     }
 
+    bool read_hex4(uint32_t &cp, std::string &error) {
+        if (pos_ + 4 > s_.size()) {
+            error = fail("incomplete \\u escape");
+            return false;
+        }
+        cp = 0;
+        for (int i = 0; i < 4; ++i) {
+            char h = get();
+            cp <<= 4;
+            if (h >= '0' && h <= '9') cp |= static_cast<uint32_t>(h - '0');
+            else if (h >= 'a' && h <= 'f') cp |= static_cast<uint32_t>(10 + h - 'a');
+            else if (h >= 'A' && h <= 'F') cp |= static_cast<uint32_t>(10 + h - 'A');
+            else {
+                error = fail("invalid hex digit in \\u escape");
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool parse_string(std::string &out, std::string &error) {
         if (get() != '"') {
             error = fail("expected '\"'");
@@ -223,29 +243,36 @@ private:
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
                 case 'u': {
-                    if (pos_ + 4 > s_.size()) {
-                        error = fail("incomplete \\u escape");
-                        return false;
-                    }
-                    uint32_t cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = get();
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9') cp |= static_cast<uint32_t>(h - '0');
-                        else if (h >= 'a' && h <= 'f') cp |= static_cast<uint32_t>(10 + h - 'a');
-                        else if (h >= 'A' && h <= 'F') cp |= static_cast<uint32_t>(10 + h - 'A');
-                        else {
-                            error = fail("invalid hex digit in \\u escape");
+                    uint32_t cp;
+                    if (!read_hex4(cp, error)) return false;
+                    if (cp >= 0xd800 && cp <= 0xdfff) {
+                        // A supplementary scalar uses two UTF-16 escapes.
+                        uint32_t low;
+                        if (cp > 0xdbff || s_.substr(pos_, 2) != "\\u") {
+                            error = fail("unpaired surrogate in \\u escape");
                             return false;
                         }
+                        get();
+                        get();
+                        if (!read_hex4(low, error)) return false;
+                        if (low < 0xdc00 || low > 0xdfff) {
+                            error = fail("expected low surrogate in \\u escape");
+                            return false;
+                        }
+                        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
                     }
                     if (cp < 0x80) {
                         out.push_back(static_cast<char>(cp));
                     } else if (cp < 0x800) {
                         out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
                         out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    } else {
+                    } else if (cp < 0x10000) {
                         out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    } else {
+                        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
                         out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
                         out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
                     }

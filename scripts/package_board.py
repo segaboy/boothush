@@ -15,14 +15,17 @@ FILES = (
     "boards/idea0002-full-v17.lock.json", "boards/all-chips.bhm",
     "boards/atari-dreamcast.bhm", "boards/mips-16bit.bhm", "boards/nes-genesis.bhm",
     "docs/boothush.machine.v1.schema.json", "docs/machines.md", "docs/board-api.md",
-    "docs/machine-player.md", "docs/machine-sdk.md", "sdk/boothush.py",
-    "examples/machine_guests.py", "examples/player.py", "ports/quake-idea0002/guest_asm.py",
+    "docs/machine-player.md", "docs/machine-sdk.md", "docs/cartridges.md",
+    "docs/cartridge-proposal.md", "docs/game-development.md",
+    "sdk/boothush.py", "sdk/cartridge.py", "sdk/_bhc_archive.py",
+    "examples/machine_guests.py", "examples/player.py", "examples/starboard.py",
+    "ports/quake-idea0002/guest_asm.py",
     "third_party/moira/LICENSE", "third_party/moira/UPSTREAM.md",
     "third_party/mame-i286/LICENSE", "third_party/mame-i286/README.md",
 )
 
 
-def verify(stage, cli):
+def verify(stage, cli, cartridge_output=None):
     # Run the shipped scripts from outside the repository. Missing imports
     # and references back to the source tree must fail before upload.
     with tempfile.TemporaryDirectory(prefix="BootHush package ") as work:
@@ -41,12 +44,25 @@ def verify(stage, cli):
         if not (Path(work) / "ship" / "run" / "frame.ppm").is_file():
             raise RuntimeError("Player guest did not publish a frame")
         print(output.strip())
+        output = example("starboard.py", "cartridge")
+        files = list((Path(work) / "cartridge").rglob("*.bhc"))
+        if len(files) != 1 or not files[0].stat().st_size:
+            raise RuntimeError("Expected one tested cartridge from the staged SDK")
+        if cartridge_output is not None:
+            with cartridge_output.open("xb") as dest:
+                dest.write(files[0].read_bytes())
+        print(output.strip())
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path, help="build-specific package directory with bin and lib")
-    stage = parser.parse_args().stage.resolve(strict=True)
+    parser.add_argument("--cartridge-output", type=Path,
+                        help="retain the tested cartridge outside the SDK for cross-host comparison")
+    args = parser.parse_args()
+    stage = args.stage.resolve(strict=True)
+    if args.cartridge_output is not None and stage in args.cartridge_output.resolve().parents:
+        parser.error("--cartridge-output must be outside the staged SDK")
     if stage == ROOT or not (stage / "bin").is_dir() or not (stage / "lib").is_dir():
         parser.error("expected the staging directory of a built package")
     for relative in FILES:
@@ -60,12 +76,14 @@ def main():
     with (stage / "README.md").open("x", encoding="utf-8") as f:
         f.write("# BootHush developer build\n\nRun from the extracted directory with Python 3.10+.\n\n"
                 f"```\npython -B examples/machine_guests.py {cli} mips-16bit relay --run\n"
-                f"python -B examples/player.py {cli} player\n```\n\n"
+                f"python -B examples/player.py {cli} player\n"
+                f"python -B examples/starboard.py {cli} cartridge\n```\n\n"
                 "On Linux use `python3`. Choose fresh output folders on each run. "
+                "See [cartridges](docs/cartridges.md) and [starting a game](docs/game-development.md). "
                 "See [machine definitions](docs/machines.md), [the SDK](docs/machine-sdk.md), "
                 "[the C interface](docs/board-api.md) and [player input](docs/machine-player.md). "
                 "For full source and build instructions see [BootHush](https://github.com/segaboy/boothush).\n")
-    verify(stage, cli)
+    verify(stage, cli, args.cartridge_output)
 
 
 if __name__ == "__main__":

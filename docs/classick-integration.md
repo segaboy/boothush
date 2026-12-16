@@ -1,5 +1,8 @@
 # ClasSICK 0.97 headless integration
 
+The [cartridge SDK](cartridges.md) and optional console names apply to
+custom boards. Fixed-profile ClasSICK jobs retain their existing inputs.
+
 The custom board's [activity panel](board-activity.md), keyboard changes and
 60-second evidence option are specific to the custom machine. They leave
 Mac, PC, NES and x64 run and input contracts unchanged.

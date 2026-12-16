@@ -37,6 +37,40 @@ const std::string &required(const J &doc, const char *key) {
     return s;
 }
 
+void validate_console(const J &console) {
+    fields(console, {"id", "name"}, "console");
+    const auto &id = required(console, "id");
+    if (id.size() > 128 || id.find_first_of("._-") == 0 || id.back() == '.' ||
+        id.find("..") != std::string::npos ||
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
+        reject("Invalid console.id");
+
+    // Count Unicode scalars rather than bytes. Avoid host locale differences
+    // when checking the display name for controls and whitespace.
+    const auto &name = required(console, "name");
+    bool nonblank = false;
+    size_t count = 0;
+    for (size_t i = 0; i < name.size();) {
+        const auto first = static_cast<unsigned char>(name[i++]);
+        if (first >= 0x80 && (first < 0xc2 || first > 0xf4)) reject("Invalid UTF-8 in console.name");
+        const int trailing = first < 0x80 ? 0 : first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+        uint32_t cp = first & (0x7f >> trailing);
+        for (int j = 0; j < trailing; ++j) {
+            if (i == name.size() || (name[i] & 0xc0) != 0x80) reject("Invalid UTF-8 in console.name");
+            cp = (cp << 6) | (name[i++] & 0x3f);
+        }
+        if ((trailing == 2 && cp < 0x800) || (trailing == 3 && cp < 0x10000) ||
+            (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)
+            reject("Invalid UTF-8 in console.name");
+        if (++count > 128 || cp < 0x20 || (cp >= 0x7f && cp <= 0x9f))
+            reject("console.name must have 1-128 characters without control codes");
+        if (cp != 0x20 && cp != 0xa0 && cp != 0x1680 && !(cp >= 0x2000 && cp <= 0x200a) &&
+            cp != 0x2028 && cp != 0x2029 && cp != 0x202f && cp != 0x205f && cp != 0x3000)
+            nonblank = true;
+    }
+    if (!nonblank) reject("console.name must not be blank");
+}
+
 uint64_t number(const J &doc, const std::string &key, uint64_t min = 0, uint64_t max = UINT32_MAX) {
     const auto &v = doc.at(key);
     if (!v.is_int() || v.as_int() < 0 || v.as_u64() < min || v.as_u64() > max)
@@ -438,7 +472,8 @@ struct Assembly {
 ResolveReport resolve_machine_document(const JsonValue &doc, const std::string &path) {
     try {
         fields(doc, {"schema_version","base","base_sha256","board_id","boot_cpu","hardware",
-                     "donors","memory","windows","wiring","player"}, "machine");
+                     "donors","memory","windows","wiring","player","console"}, "machine");
+        if (doc.has("console")) validate_console(doc.at("console"));
         const auto &relative = required(doc, "base");
         // Resolve relative paths before opening them. On Windows a deeply
         // nested temp folder plus ../ segments can exceed the path limit
@@ -455,9 +490,12 @@ ResolveReport resolve_machine_document(const JsonValue &doc, const std::string &
             inventory.validation_summary["auto_added"] = J::Array{};
             inventory.validation_summary["address_maps"] = inventory.lock_doc.at("address_maps");
             inventory.validation_summary["player_io"] = inventory.lock_doc.at("guest_abi").at("player_io");
-            return inventory;
+        } else {
+            inventory = Assembly(doc, inventory.lock_doc).finish(inventory.lock_sha256);
         }
-        return Assembly(doc, inventory.lock_doc).finish(inventory.lock_sha256);
+        // Console branding never participates in the hardware lock or its hash.
+        if (inventory.ok && doc.has("console")) inventory.validation_summary["console"] = doc.at("console");
+        return inventory;
     } catch (const ResolveReport &failure) {
         return failure;
     } catch (const std::exception &e) {

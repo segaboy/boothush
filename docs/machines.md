@@ -65,6 +65,7 @@ controller on an unused port. Place it alongside the base lock.
 | `base_sha256` | Optional lowercase canonical digest. The SDK pins this by default. A changed base then fails until deliberately accepted. |
 | `donors` | Add every installed component from these donor IDs. Use `hardware: []` for donor-only requests. With `"all"` the donor list must be absent or empty. |
 | `board_id` | Optional 1–96 characters from ASCII letters, digits, dot, underscore and hyphen. Defaults to `custom` on a subset. |
+| `console` | Optional identity for grouping games under a named console. Include both `id` and `name`. See [console identity](#console-identity). |
 | `boot_cpu` | Explicit installed processor ID. A single requested CPU is inferred. Use an explicit boot CPU for a multi-processor board. The full board defaults to its original boot socket. |
 | `memory` | List of `{"id":"…","bytes":65536}` entries. Each writable bank can be sized once, between one byte and 128 MiB. A cap reduces usable bytes. An expansion changes modeled capacity and marks physical layout unresolved. |
 | `wiring` | `auto` by default. `explicit` keeps chip dependencies and uses only the supplied windows and optional player port. |
@@ -77,6 +78,24 @@ integers in decimal. Lists have at most 1,024 entries, except widths which
 take at most three. Keep the sum of usable stores within 512 MiB. Machine
 and manifest files are trusted developer inputs and can reference local
 files. Do not expose arbitrary path selection to untrusted clients.
+
+### Console identity
+
+For a family of games, add a top-level field such as
+`"console": {"id": "org.example.starboard", "name": "Starboard"}`.
+Use the same stable ID across the family. You can change the display name
+without rebuilding the guest images.
+
+- `id` takes 1–128 lowercase ASCII letters, digits, periods, underscores
+  or hyphens. Start with a letter or digit. Avoid consecutive periods
+  and a trailing period. Both are invalid.
+- `name` takes 1–128 Unicode code points in UTF-8. Include at least one
+  non-whitespace character. C0 and C1 control codes and DEL are invalid.
+
+`--board-validate` returns this object as `summary.console` when present.
+The resolved hardware lock excludes it, so adding, changing or removing
+the console identity leaves `lock_sha256` unchanged, including for
+`"hardware": "all"`. Continue to use the lock hash for image compatibility.
 
 ## Wiring rules
 

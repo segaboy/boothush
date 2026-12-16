@@ -83,7 +83,8 @@ install(TARGETS boothush_board_api EXPORT BootHushBoardTargets RUNTIME DESTINATI
 install(FILES include/boothush/board.h DESTINATION include/boothush)
 install(EXPORT BootHushBoardTargets NAMESPACE BootHush:: DESTINATION lib/cmake/BootHushBoard)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfigVersion.cmake" DESTINATION lib/cmake/BootHushBoard)
-install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py DESTINATION share/boothush)
+install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py sdk/cartridge.py
+    sdk/_bhc_archive.py DESTINATION share/boothush)
 install(FILES boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
     boards/nes-genesis.bhm boards/mips-16bit.bhm DESTINATION share/boothush/boards)
 configure_package_config_file(cmake/BootHushNESConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfig.cmake" INSTALL_DESTINATION lib/cmake/BootHushNES)
@@ -121,12 +122,16 @@ if(BUILD_TESTING)
     add_test(NAME board_public_api COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/board_api_fixture.py" "$<TARGET_FILE:boothush_board_api_test>")
     set_tests_properties(board_public_api PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
-    foreach(suite IN ITEMS examples player sdk validation)
+    foreach(suite IN ITEMS examples player sdk validation cartridge)
         add_test(NAME machine_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_${suite}.py" "$<TARGET_FILE:boothush>")
         set_tests_properties(machine_${suite} PROPERTIES TIMEOUT 90)
     endforeach()
-    set_tests_properties(machine_player PROPERTIES ENVIRONMENT "BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
+    set_tests_properties(machine_player machine_cartridge PROPERTIES
+        ENVIRONMENT "BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
+    add_test(NAME machine_bhc COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -v
+        -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_bhc_*.py")
+    set_tests_properties(machine_bhc PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     if(NOT BOOTHUSH_GUEST_ONLY)
         # Independent, test-only reference core. Never selected by the public API or CLI.
         add_library(agnes_reference STATIC third_party/agnes/agnes.c)

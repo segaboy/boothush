@@ -1,5 +1,10 @@
 # Embedding a custom board
 
+For trusted `.bhc` files, the [cartridge SDK](cartridges.md) exposes
+verified temporary paths through `BootHush.open_cartridge`. Keep the
+context open while using `bh_board_open` on those paths. The C function
+itself accepts the lock and images paths. ZIP handling stays in the SDK.
+
 The [board.h](../include/boothush/board.h) C interface is version 1. A C
 or C++ host can use the installed SDK by pointing `CMAKE_PREFIX_PATH` at
 the installation prefix and linking the exported target.

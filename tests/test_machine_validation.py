@@ -33,6 +33,54 @@ class Validation(unittest.TestCase):
         self.board.write_text(json.dumps({**self.template, **changes}), encoding="utf-8")
         return self.api.validate(self.board)
 
+    def test_console_identity_is_metadata_only(self):
+        console = dict(id="org.example.starboard", name="Starboard")
+        for full in (False, True):
+            with self.subTest(full=full):
+                if full:
+                    self.template.pop("boot_cpu")
+                    self.template["hardware"] = "all"
+                original = self.validate()
+                self.assertNotIn("console", original["summary"])
+                named = self.validate(console=console)
+                self.assertEqual(named["summary"]["console"], console)
+                self.assertEqual(named["lock_sha256"], original["lock_sha256"])
+                if full:
+                    self.assertEqual(named["lock_sha256"], json.loads(BASE.read_bytes())["lock_sha256"])
+                lock = self.root / ("all.json" if full else "subset.json")
+                self.api.resolve(self.board, lock)
+                self.assertNotIn("console", json.loads(lock.read_bytes()))
+                self.assertEqual(self.api.validate(lock)["lock_sha256"], original["lock_sha256"])
+
+    def test_console_unicode(self):
+        # Exercise JSON surrogate escapes and the equivalent raw UTF-8.
+        console = dict(id="7-a_b." + "x" * 122, name="\u2605" + "\U0001f3ae" * 127)
+        escaped = self.validate(console=console)
+        self.assertEqual(escaped["summary"]["console"], console)
+        self.board.write_text(json.dumps(dict(self.template, console=console), ensure_ascii=False),
+                              encoding="utf-8")
+        self.assertEqual(self.api.validate(self.board)["summary"]["console"], console)
+        for invalid in ("\ud800", "\udc00", "\ud800\u2605", "\ud800\ud800"):
+            with self.subTest(invalid=repr(invalid)), self.assertRaises(BoardError):
+                self.validate(console=dict(console, name=invalid))
+
+    def test_invalid_console(self):
+        console = dict(id="starboard", name="Starboard")
+        for obj in (None, False, [], {}, dict(id="a"), dict(name="A"), dict(console, extra=True)):
+            with self.subTest(obj=obj), self.assertRaises(BoardError):
+                self.validate(console=obj)
+        for value in ("", 4, "ABC", "a..b", ".a", "a.", "-a", "_a", "a/b", "a\n", "a" * 129):
+            with self.subTest(id=value), self.assertRaises(BoardError):
+                self.validate(console=dict(console, id=value))
+        for value in ("", False, " ", "\u00a0\u2007\u3000", "\nA", "A\x7f", "A\x85", "\u2605" * 129):
+            with self.subTest(name=value), self.assertRaises(BoardError):
+                self.validate(console=dict(console, name=value))
+        content = json.dumps(dict(self.template, console=console)).encode()
+        for bad in (b"\x80", b"\xc0\xa0", b"\xe0\x80\xaf", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xf0"):
+            self.board.write_bytes(content.replace(b"Starboard", bad))
+            with self.subTest(raw=bad), self.assertRaises(BoardError):
+                self.api.validate(self.board)
+
     def test_invalid_requests(self):
         for request in [
             dict(mystery=True), dict(board_id="../escape"), dict(hardware=[]),
