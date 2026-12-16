@@ -2,6 +2,18 @@
 
 The [cartridge SDK](cartridges.md) and optional console names apply to
 custom boards. Fixed-profile ClasSICK jobs retain their existing inputs.
+For a [portable Desktop](desktop.md) build, use the CLI in
+`BootHush/App/bin/` for those jobs. The top-level `BootHush.exe` or
+`BootHush` opens the desktop. Existing source-build paths remain valid.
+
+For a live checkout, use [developer mode](desktop.md#work-from-a-source-checkout).
+Run `.\BootHush-Dev.ps1 -BuildOnly` or `sh ./BootHush-Dev.sh --build-only`
+to print the current engine, SDK, library and output paths as JSON. These
+are session inputs for headless game tools. Keep the exact source pins in
+the game repository. Desktop Git actions affect the selected game only.
+The toolbar's [Update](desktop.md#update-boothush) action changes BootHush
+itself. Relaunch a source build and check the pinned runtime before running
+the next ClasSICK comparison.
 
 The custom board's [activity panel](board-activity.md), keyboard changes and
 60-second evidence option are specific to the custom machine. They leave

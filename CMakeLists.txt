@@ -84,7 +84,7 @@ install(FILES include/boothush/board.h DESTINATION include/boothush)
 install(EXPORT BootHushBoardTargets NAMESPACE BootHush:: DESTINATION lib/cmake/BootHushBoard)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfigVersion.cmake" DESTINATION lib/cmake/BootHushBoard)
 install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py sdk/cartridge.py
-    sdk/_bhc_archive.py DESTINATION share/boothush)
+    sdk/_bhc_archive.py sdk/port.py DESTINATION share/boothush)
 install(FILES boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
     boards/nes-genesis.bhm boards/mips-16bit.bhm DESTINATION share/boothush/boards)
 configure_package_config_file(cmake/BootHushNESConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfig.cmake" INSTALL_DESTINATION lib/cmake/BootHushNES)
@@ -132,6 +132,12 @@ if(BUILD_TESTING)
     add_test(NAME machine_bhc COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -v
         -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_bhc_*.py")
     set_tests_properties(machine_bhc PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
+    add_test(NAME machine_port COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_port.py" "$<TARGET_FILE:boothush>")
+    add_test(NAME machine_desktop COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -v
+        -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_desktop_*.py")
+    set_tests_properties(machine_port machine_desktop PROPERTIES TIMEOUT 120
+        ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>;BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
     if(NOT BOOTHUSH_GUEST_ONLY)
         # Independent, test-only reference core. Never selected by the public API or CLI.
         add_library(agnes_reference STATIC third_party/agnes/agnes.c)

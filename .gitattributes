@@ -1,3 +1,5 @@
 * text=auto
+/BootHush-Dev.sh text eol=lf
+/BootHush-Dev.cmd text eol=crlf
 /boards/*.lock.json text eol=lf
 /third_party/moira/** -text

@@ -17,5 +17,7 @@ __pycache__/
 *.y4m
 *.wav
 *.mp4
+*.bhc
+*.bhp
 *.gif
 *.wad

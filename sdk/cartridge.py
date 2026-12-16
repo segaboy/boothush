@@ -120,6 +120,8 @@ def _metadata(doc):
         _fail("build must be a positive integer")
     if doc.get("channel") not in ("dev", "release"):
         _fail("channel must be dev or release")
+    if "private_media" in doc and type(doc["private_media"]) is not bool:
+        _fail("private_media must be a boolean")
     if "console" in doc:
         console = doc["console"]
         if not isinstance(console, dict) or set(console) != {"id", "name"}:
@@ -276,9 +278,13 @@ class CartridgeSDK:
 
     def pack_cartridge(self, destination, machine, images, *, game_id, title, version, build,
                        channel="dev", console=None, extras=None, requires=(), base=None,
-                       expected_lock_sha256=None):
+                       expected_lock_sha256=None, private_media=False):
         """Package trusted local build inputs. Verify before publishing a fresh file."""
         destination = Path(destination).absolute()
+        if type(private_media) is not bool:
+            _fail("private_media must be a boolean")
+        if private_media and any((p / ".git").exists() for p in destination.resolve().parents):
+            _fail("choose a private media output outside all Git repositories")
         if destination.suffix.lower() != ".bhc":
             _fail("expected a .bhc destination")
         if destination.exists() or destination.is_symlink():
@@ -330,11 +336,13 @@ class CartridgeSDK:
                             sha256={k: _sha(v) for k, v in entries.items()})
             if console is not None:
                 manifest["console"] = console
+            if private_media:
+                manifest["private_media"] = True
             _metadata(manifest)
             entries[MANIFEST] = _encode(manifest)
             temp = stage / "build.bhc"
             write_archive(temp, entries)
-            info = self.verify_cartridge(temp)
+            info = self.verify_cartridge(temp, scratch_parent=stage if private_media else None)
             # Both operations publish atomically and refuse to replace a file.
             # POSIX rename replaces existing files, unlike Windows rename.
             if os.name == "nt":
@@ -344,10 +352,10 @@ class CartridgeSDK:
             return info
 
     @contextmanager
-    def open_cartridge(self, path, *, check_design=False):
+    def open_cartridge(self, path, *, check_design=False, scratch_parent=None):
         """Validate and expose a private, short-lived copy. Launch from the lock."""
         path = Path(path).absolute()
-        with tempfile.TemporaryDirectory(prefix="BootHush-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="BootHush-", dir=scratch_parent) as scratch:
             root = Path(scratch)
             extract_archive(path, root)
             manifest, design, program, lock = _verify_files(root)
@@ -369,9 +377,9 @@ class CartridgeSDK:
             _load_guest(self.executable, board, images)
             yield Cartridge(root, board, images, manifest, _sha(path), digest)
 
-    def verify_cartridge(self, path):
+    def verify_cartridge(self, path, *, scratch_parent=None):
         """Verify build inputs, archive, wiring and actual guest loading without stepping."""
-        with self.open_cartridge(path, check_design=True) as cart:
+        with self.open_cartridge(path, check_design=True, scratch_parent=scratch_parent) as cart:
             return dict(sha256=cart.sha256, lock_sha256=cart.lock_sha256, manifest=cart.manifest)
 
     def run_cartridge(self, path, **options):

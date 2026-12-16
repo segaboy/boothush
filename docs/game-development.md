@@ -11,6 +11,11 @@ BootHush. Preserve the supplied machine. Prove the smallest piece of the
 game on that hardware, package it and run the packaged copy. Leave the
 project able to repeat that process with one command.
 
+**Choose the deliverable.** Original games can ship a redistributable
+`.bhc`. For a game requiring the player's original media, distribute a
+[prepared port](ports.md) (`.bhp`) and assemble the private `.bhc` locally.
+Use synthetic fixtures for public builds and tests.
+
 **Use the shared [cartridge SDK](cartridges.md).** The `tools/game.py`
 commands below are the interface **you create in the game repository**.
 Delegate packaging to `pack_cartridge`, verification to `verify_cartridge`
@@ -42,8 +47,15 @@ Resolve linked BootHush documents against the same checkout or full commit.
 > evidence and remaining limitations. Leave publishing to me.
 
 1. Inspect the destination, its instructions, Git root and pending work.
-   For a new game use a separate directory and initialize Git on `main`.
-   Never nest the game in the emulator checkout by accident. In an existing
+   For [portable Desktop](desktop.md), the extracted `BootHush/` folder
+   is the workspace and games share `App/sdk/`. For engine development,
+   use the developer launcher's workspace (normally the parent of the
+   BootHush checkout) and its selected source SDK. Keep the workspace root
+   outside Git. Initialize each new game on `main` in its own
+   `Projects/<game>/` repository. Confirm write access in the project
+   and the workspace's `Builds/` folder by creating,
+   renaming and deleting your own temporary file in each. Report permission
+   failures without changing permissions. In an existing
    game, map the roles below onto the existing layout. Preserve its history,
    working files, identity and build commands. Repeating this handoff should
    run the existing build without replacing authored files or changing pins.
@@ -84,11 +96,13 @@ the default paths for a new game and the ownership of each kind of data.
 | `.github/workflows/` or equivalent | Windows and Linux checks on every change. Keep publication separate. |
 | `.gitignore`, `.gitattributes` | Ignore local state. Keep text UTF-8 with LF and binary assets byte-preserving. |
 
-**Local only.** Ignore `private/` for user-supplied inputs, `out/` for
-staging, binaries, symbols, caches, logs, reports and test profiles, and
-`dist/` for finished cartridges. Exclude credentials, personal saves and
-editor settings. Keep required public fixtures tracked. An ignore rule is
-never the list of files to pack.
+**Build locations.** For new projects put `out/` and `dist/` below
+`Builds/<game_id>/` in the workspace. Resolve these paths with the helper below.
+Existing public games may keep ignored project-local
+outputs. Keep originals in place outside every checkout and the project.
+All private staging, derived assets, captures and cartridges belong outside
+Git in `Builds/`, even if an in-tree path is ignored. Keep credentials,
+personal saves and editor settings out of Git.
 
 **Source of truth.** This is an example of game-owned configuration.
 Replace the sample values. The project tools translate these fields into
@@ -116,10 +130,11 @@ and revision in it so a new session can recover this workflow.
 
 ```text
 Read README.md and docs/hardware.md. Preserve game.json identity and board pins.
+Check minimum_boothush_revision in project.lock.json before building.
 Keep gameplay on the guest. Document each new processor's job and test its result.
 After changes run python tools/game.py build and report the new .bhc and SHA-256.
 Test the actual package headlessly with isolated saves. Never replace a passing
-build on failure. Keep private assets and generated output out of Git.
+build on failure. Keep private inputs outside all repos. Write outputs to Builds.
 Update tests, player instructions and changelog with behavior changes.
 Use play only on request. Never promote, sign or publish as part of build.
 ```
@@ -128,9 +143,31 @@ Use play only on request. Never promote, sign or publish as part of build.
 
 Pin the full guide and BootHush source revisions, SDK and runtime artifacts
 with per-host digests, guest compilers, importers, packager, base origin,
-canonical base and resolved hashes in `project.lock.json`. Keep installation
-paths local. Support `BOOTHUSH_EXE` and `BOOTHUSH_SDK`, the latter pointing
-to the directory containing `boothush.py`. Resolve these in `doctor`.
+canonical base and resolved hashes in `project.lock.json`.
+
+Set the top-level `minimum_boothush_revision` to the full 40-character
+lowercase Git commit ID of the earliest BootHush version you support and
+have tested. Keep the exact reproducible build pin separately. For a source
+checkout, run `git merge-base --is-ancestor <minimum> HEAD` in BootHush,
+using the validated ID. Report missing history as unverified. For packaged
+builds use the recorded release revision and digests. Ancestry alone cannot
+prove behavior, so test the required capabilities on the selected runtime.
+
+When a game needs uncommitted engine changes, keep the last verified pin
+(or leave it unset for a new project). Allow local development with the
+explicitly selected checkout. Record its base commit, dirty state and
+actual runtime and SDK digests in the private build report. Mark the
+dependency as pending. Before qualifying a release, rebuild and test from
+a retrievable commit containing the changes, then update the game's pins.
+
+Copy [`examples/project_paths.py`](../examples/project_paths.py) to
+`Projects/<game>/tools/`. Call `exe, sdk, builds = discover()` from
+`doctor` and build. The helper locates `App/BootHush.portable` relative
+to the project, so moving the whole folder preserves discovery. For CI
+or a separate checkout, override paths with absolute `BOOTHUSH_EXE`
+(CLI), `BOOTHUSH_SDK` (folder containing `boothush.py`) and
+`BOOTHUSH_BUILDS` (outside Git). Keep local paths out of Git. Verify
+pins before importing SDK modules or running the executable.
 See the [SDK](machine-sdk.md) and [machine rules](machines.md).
 
 1. Leave the supplied file untouched. Record its digest. Copy the verified
@@ -139,13 +176,15 @@ See the [SDK](machine-sdk.md) and [machine rules](machines.md).
    `base_sha256` before adding any missing pin. Reject conflicting pins.
    Change no selections, clocks, RAM sizes, routes or boot choice on import.
 2. From the project root use the pinned CLI. These are existing commands.
-   Create the output parent first and always use a fresh resolve destination.
+   Set `BOOTHUSH_EXE` to the discovered CLI and `OUT` to the game's
+   absolute output directory above. Create the output
+   parent first and always use a fresh resolve destination.
 
    ```sh
-   boothush --board-catalog board/base.lock.json
-   boothush --board-validate board/machine.bhm
-   boothush --board-resolve board/machine.bhm --output out/check/board.lock.json
-   boothush --board-validate out/check/board.lock.json
+   "$BOOTHUSH_EXE" --board-catalog board/base.lock.json
+   "$BOOTHUSH_EXE" --board-validate board/machine.bhm
+   "$BOOTHUSH_EXE" --board-resolve board/machine.bhm --output "$OUT/check/board.lock.json"
+   "$BOOTHUSH_EXE" --board-validate "$OUT/check/board.lock.json"
    ```
 
 3. Match the catalog's `lock_sha256` to the base pin. Match the machine,
@@ -196,12 +235,11 @@ behind one adapter. Existing projects can delegate to their own build tools.
    selected instruction sets. Have the linker check bank boundaries and
    overlaps. Check stacks, framebuffers and runtime scratch space. Rebuild
    address-dependent tables and debug labels whenever the layout changes.
-3. Import assets deterministically. Key caches by source bytes, conversion
+3. Import public assets deterministically. Key caches by source bytes, conversion
    settings, tool versions and relevant board properties. Record creator,
    source, license, required notices and redistribution status for each asset
-   group. Test with original fixtures when private inputs are unavailable.
-   Mark fixture or private builds clearly in reports and keep them local
-   unless the actual payload is cleared for distribution.
+   group. For ports follow the local assembly steps below instead of steps
+   4 and 5. Keep fixture results separate from full-game qualification.
 4. Stage an explicit allowlist in the layout below. Call the pinned SDK's
    `write_images` **after** staging the binaries. Bind to the resolved lock.
    Image paths must resolve inside `game/` relative to `game/images.json`.
@@ -224,6 +262,23 @@ For example, `signal-garden-0.1.0-dev.42.bhc` can be tested alongside
 that same file becomes stable. If a fix changes its contents, test a new
 candidate with a new build number.
 
+### Ports that require original media
+
+1. Generate [`port.json` and its declared files](ports.md#prepare-a-project-for-other-people)
+   in a prepared folder with redistributable guest templates and zero-filled
+   import slots. Use `pack_port` to export a public `.bhp` without media.
+   A source checkout alone is insufficient unless already prepared.
+2. Use `inspect_port` and `build_port(bh, source, media, destination)` from
+   the shared SDK or assemble in Desktop. Select the original read-only
+   file directly. Do not cache it or save its path in prompts or logs.
+   V1 copies declared byte ranges from one matching revision. Report any
+   unsupported transformation. Never execute project scripts during assembly.
+3. Require `private_media: true`, verify the resulting cartridge and run a
+   bounded guest test. Keep the file and evidence private on every channel.
+   For publication, qualify and promote the exact public `.bhp` digest.
+   For Desktop's latest-release lookup attach exactly one `.bhp` up to
+   512 MiB. Never upload the assembled cartridge or private test outputs.
+
 ### Cartridge contents
 
 | Path inside the ZIP | Authoring rule |
@@ -238,7 +293,8 @@ Derive `requires` from the board and the game's actual device and runtime
 needs. Reject missing required capabilities before play. List every member
 except the root manifest exactly once in `sha256` using its uncompressed
 bytes. Keep source trees, host executables, emulator libraries, scripts,
-private inputs, debug symbols, personal data and credentials out of the ZIP.
+raw source media, debug symbols, personal data and credentials out of the ZIP.
+Only a private cartridge may contain imported private data.
 No launch may require a checkout, a compiler or a network connection.
 
 Supply extra `device:<instance_id>` requirements for essential devices
@@ -271,7 +327,7 @@ Keep all automated execution headless with tick and wall-time limits.
   provided by `open_cartridge`. Adjust the budget to the guest.
 
   ```sh
-  boothush --machine custom --board board/board.lock.json --images game/images.json --ticks 50000 --timeout-ms 10000
+  "$BOOTHUSH_EXE" --machine custom --board board/board.lock.json --images game/images.json --ticks 50000 --timeout-ms 10000
   ```
 
 - Use [SDK observations](machine-sdk.md) or CLI options such as `--input`,
@@ -299,6 +355,9 @@ cartridge and pre-migration save backup. Never test against a player's saves.
 **Two package channels, several release stages.** Keep `dev` and `release`
 inside the cartridge. Alpha, beta, candidate and stable describe who gets
 a build and what evidence it has. Record those stages outside the file.
+For ports, the public candidate is the prepared `.bhp`. Test the private
+`.bhc` locally for each supported original revision and keep those records
+separate. A `release` channel never makes private data distributable.
 
 | Stage | Channel | Evidence required to advance |
 | --- | --- | --- |

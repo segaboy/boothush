@@ -15,6 +15,33 @@ an unattended test and in a host that supplies input and presents frames.
 [Python SDK](docs/machine-sdk.md) · [C API](docs/board-api.md) ·
 [Command reference](docs/cli-reference.md)
 
+## BootHush Desktop preview
+
+**Working on BootHush itself?** Open `BootHush-Dev.cmd` in the Windows
+clone or run `sh ./BootHush-Dev.sh` on Linux. The [development launcher](docs/desktop.md#work-from-a-source-checkout)
+builds the engine and opens the GUI from this checkout. Use **Copy AI
+instructions** to work on a game and the engine together. The repositories
+keep their own commits. See the [workspace rules](docs/workspace-AGENTS.md).
+
+Extract the [portable desktop](docs/desktop.md) to a writable folder
+outside Git. Run `BootHush.exe` on Windows or `./BootHush` on Linux.
+Each game gets its own repository under `Projects/`. All games share
+the SDK in `App/` and write output to `Builds/`. Move the whole folder
+to take your projects and builds with you.
+
+Get the newest desktop prerelease from [GitHub Releases](https://github.com/segaboy/boothush/releases).
+Choose **Update** in the toolbar for subsequent versions. BootHush
+checks the latest tested Windows and Linux pair and restarts after a
+verified update. Developer Mode fast-forwards a clean local `main`.
+
+Use [Git](docs/desktop.md#commit-and-push-a-game) to sign in to GitHub,
+commit selected game files locally and review outgoing history before pushing.
+
+To assemble a [prepared port](docs/ports.md), choose a local project,
+a public GitHub release or a `.bhp`, then supply your own original media.
+BootHush checks the file and writes a private `.bhc` outside Git. Try
+**Build cartridge** then **Try sample** with the included `Starfield.bin`.
+
 ## Try a board
 
 Each example generates original guest programs locally. No commercial ROM,
@@ -115,7 +142,10 @@ buttons and retrieve identical pixels without opening a window.
 
 ## Build and test
 
-GitHub Actions builds Windows x64 and Linux x86-64 from the same source. Open a successful [build run](https://github.com/segaboy/boothush/actions/workflows/build.yml) and choose the artifact for your host. Extract it before running the examples. Use the executable in `bin`.
+GitHub Actions builds Windows x64 and Linux x86-64 from the same source.
+Open a successful [build run](https://github.com/segaboy/boothush/actions/workflows/build.yml)
+and extract the artifact for your host. The command-line runner lives in
+`bin/` in the SDK and `App/bin/` in the portable desktop.
 
 ### Windows
 

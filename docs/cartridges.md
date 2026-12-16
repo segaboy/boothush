@@ -6,6 +6,11 @@ an explicitly requested play session. A `.bhc` contains a portable
 The Python SDK owns the ZIP. The existing BootHush CLI and C library own
 the machine and execute the guest.
 
+For projects that need original media, see [prepared ports](ports.md).
+Publish the redistributable `.bhp` and assemble the private `.bhc` in
+`BootHush/Builds/` outside Git. Keep games in separate repositories
+under `BootHush/Projects/`. They share the SDK in `BootHush/App/sdk/`.
+
 ## Try a named console
 
 From a checkout use the CLI from your build. In an extracted Windows SDK,
@@ -44,7 +49,7 @@ either system can present frames through the [board API](board-api.md).
 ## Build your own cartridge
 
 Use Python 3.9+ and a matching BootHush executable and board library.
-Keep the three Python files in `sdk/` together. For CMake installs they
+Keep the Python modules in `sdk/` together. For CMake installs they
 live in `share/boothush/`. The SDK looks for `boothush_board.dll` or
 `libboothush_board.so` next to the executable or in the sibling `lib/`
 directory. Set `BOOTHUSH_BOARD_LIBRARY` explicitly for a separate build.
@@ -54,6 +59,8 @@ Point your game build at the [machine SDK](machine-sdk.md). Compile guest
 code and bind it using `write_images`. Stage payloads beside or under
 `images.json` with portable relative names. This example assumes the
 project's files already exist and `sdk/` is on the Python search path.
+The relative `out/` and `dist/` examples are for public game data.
+For Desktop projects resolve both beneath the assigned external build directory.
 
 ```python
 import json

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,8 +17,13 @@ FILES = (
     "boards/atari-dreamcast.bhm", "boards/mips-16bit.bhm", "boards/nes-genesis.bhm",
     "docs/boothush.machine.v1.schema.json", "docs/machines.md", "docs/board-api.md",
     "docs/machine-player.md", "docs/machine-sdk.md", "docs/cartridges.md",
-    "docs/cartridge-proposal.md", "docs/game-development.md",
-    "sdk/boothush.py", "sdk/cartridge.py", "sdk/_bhc_archive.py",
+    "docs/cartridge-proposal.md", "docs/game-development.md", "docs/desktop.md", "docs/ports.md",
+    "sdk/boothush.py", "sdk/cartridge.py", "sdk/_bhc_archive.py", "sdk/port.py",
+    "desktop/app.py", "desktop/workspace.py", "desktop/player.py", "desktop/sound.py",
+    "desktop/project_git.py", "desktop/git_panel.py",
+    "desktop/source_update.py", "desktop/update.py", "desktop/update_archive.py",
+    "desktop/update_apply.py",
+    "examples/port_demo.py", "examples/project_paths.py",
     "examples/machine_guests.py", "examples/player.py", "examples/starboard.py",
     "ports/quake-idea0002/guest_asm.py",
     "third_party/moira/LICENSE", "third_party/moira/UPSTREAM.md",
@@ -48,6 +54,25 @@ def verify(stage, cli, cartridge_output=None):
         files = list((Path(work) / "cartridge").rglob("*.bhc"))
         if len(files) != 1 or not files[0].stat().st_size:
             raise RuntimeError("Expected one tested cartridge from the staged SDK")
+        with (stage / "examples" / "Starship.bhc").open("xb") as game:
+            game.write(files[0].read_bytes())
+        check = subprocess.run(
+            [sys.executable, "-I", "-B", stage / "desktop" / "app.py", "--self-test"],
+            cwd=work, check=True, stdout=subprocess.PIPE, timeout=45, encoding="utf-8")
+        if json.loads(check.stdout)["sha256"] != json.loads(output)["sha256"]:
+            raise RuntimeError("Desktop played a different cartridge")
+        # Create the synthetic media outside Git. Include the unassembled demo
+        # on both platforms. Leave its private output in temporary storage.
+        example("port_demo.py", "port-demo")
+        demo = Path(work) / "port-demo"
+        assembled = subprocess.run(
+            [sys.executable, "-E", "-B", stage / "sdk" / "port.py", "build",
+             demo / "Starship.bhp", demo / "Starfield.bin", "assembled.bhc",
+             "--boothush", stage / cli], cwd=work, check=True, stdout=subprocess.PIPE,
+            timeout=45, encoding="utf-8")
+        if json.loads(assembled.stdout)["manifest"].get("private_media") is not True:
+            raise RuntimeError("The demonstration port did not produce a private cartridge")
+        shutil.copytree(demo, stage / "examples" / "port-demo")
         if cartridge_output is not None:
             with cartridge_output.open("xb") as dest:
                 dest.write(files[0].read_bytes())
@@ -79,7 +104,9 @@ def main():
                 f"python -B examples/player.py {cli} player\n"
                 f"python -B examples/starboard.py {cli} cartridge\n```\n\n"
                 "On Linux use `python3`. Choose fresh output folders on each run. "
-                "See [cartridges](docs/cartridges.md) and [starting a game](docs/game-development.md). "
+                "Launch `python -I -B desktop/app.py` with Tk installed. "
+                "See [desktop](docs/desktop.md), [ports](docs/ports.md), [cartridges](docs/cartridges.md) "
+                "and [starting a game](docs/game-development.md). "
                 "See [machine definitions](docs/machines.md), [the SDK](docs/machine-sdk.md), "
                 "[the C interface](docs/board-api.md) and [player input](docs/machine-player.md). "
                 "For full source and build instructions see [BootHush](https://github.com/segaboy/boothush).\n")

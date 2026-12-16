@@ -17,7 +17,7 @@ jobs:
       - name: Build the CLI and shared C library
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y clang lld
+          sudo apt-get install -y clang lld python3-tk
           make -f Makefile.linux -j2 BOOTHUSH_GUEST_ONLY=ON all board-api
       - name: Check native library and headless boards
         env:
@@ -27,8 +27,11 @@ jobs:
           python3 -B tests/board_api_fixture.py out/linux/tests/board_api_test
           python3 -B -m unittest discover -v -s tests -p 'test_machine_*.py'
           python3 -B -m unittest discover -v -s tests -p 'test_bhc_*.py'
+          timeout 120 python3 -B tests/test_port.py "$BOOTHUSH_EXE"
+          timeout 120 python3 -B -m unittest discover -v -s tests -p 'test_desktop_*.py'
           python3 -B tests/test_machine_sdk.py "$BOOTHUSH_EXE"
           python3 -B tests/test_idea0002_board.py
+          sh ./BootHush-Dev.sh --self-test --workspace "$RUNNER_TEMP/BootHush dev"
       - name: Package Linux x86-64
         run: |
           mkdir -p out/package/bin out/package/lib out/package/include/boothush
@@ -37,11 +40,23 @@ jobs:
           cp include/boothush/board.h out/package/include/boothush/
           python3 -B scripts/package_board.py out/package --cartridge-output out/ship.bhc
           tar -czf out/boothush-linux-x86_64.tar.gz -C out/package .
+      - name: Package and test the extracted portable Linux desktop
+        run: |
+          python3 -I -B scripts/build_desktop_linux.py --sdk out/package --output out/BootHush-Portable-Linux-x86_64.tar.gz
+          work=$(mktemp -d "$RUNNER_TEMP/BootHush smoke.XXXXXXXX")
+          tar -xzf out/BootHush-Portable-Linux-x86_64.tar.gz -C "$work"
+          cd "$work"
+          test -d BootHush/Projects
+          test -d BootHush/Builds
+          printf 'boothush.portable.v1\n' | cmp - BootHush/App/BootHush.portable
+          python3 -I -B -c 'import tkinter'
+          timeout 90 ./BootHush/BootHush --self-test
       - uses: actions/upload-artifact@v4
         with:
           name: staging-linux
           path: |
             out/boothush-linux-x86_64.tar.gz
+            out/BootHush-Portable-Linux-x86_64.tar.gz
             out/ship.bhc
           retention-days: 1
           overwrite: true
@@ -66,20 +81,35 @@ jobs:
         shell: msys2 {0}
         run: |
           set -e
-          cmake -S . -B out/windows -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBOOTHUSH_GUEST_ONLY=ON
-          cmake --build out/windows -j2
-          ctest --test-dir out/windows -R '^(machine_|board_)' --output-on-failure
-          export BOOTHUSH_EXE="$(cygpath -m "$PWD/out/windows/boothush.exe")"
+          cmake -S . -B out/bhc-win64 -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DBOOTHUSH_GUEST_ONLY=ON
+          cmake --build out/bhc-win64 -j2
+          ctest --test-dir out/bhc-win64 -R '^(machine_|board_)' --output-on-failure
+          export BOOTHUSH_EXE="$(cygpath -m "$PWD/out/bhc-win64/boothush.exe")"
           python -B -m unittest discover -v -s tests -p 'test_machine_audio.py'
           python -B tests/test_idea0002_board.py
-          cmake --install out/windows --prefix out/package
+          cmake --install out/bhc-win64 --prefix out/package
           python -B scripts/package_board.py out/package --cartridge-output out/ship.bhc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Check development launcher and Git controls
+        shell: pwsh
+        run: |
+          .\BootHush-Dev.ps1 -SelfTest -Python (Get-Command python.exe).Source -Workspace "$env:RUNNER_TEMP\BootHush dev"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -v -s tests -p 'test_desktop_git.py'
+      - name: Package and test the portable Windows desktop
+        shell: pwsh
+        run: |
+          python -I -B scripts/build_desktop_windows.py --sdk out/package --sample out/ship.bhc --portable --output out/BootHush-Portable-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: staging-windows
           path: |
             out/package/
             out/ship.bhc
+            out/BootHush-Portable-Windows-x64.zip
           retention-days: 1
           overwrite: true
           if-no-files-found: error
@@ -99,10 +129,18 @@ jobs:
           path: windows
       - name: Require byte-identical cartridges tested by both staged SDKs
         run: |
+          set -o pipefail
           test -s linux/boothush-linux-x86_64.tar.gz
           test -s windows/package/bin/boothush.exe
           sha256sum linux/ship.bhc windows/ship.bhc
           cmp linux/ship.bhc windows/ship.bhc
+          tar -xOzf linux/boothush-linux-x86_64.tar.gz ./examples/port-demo/Starship.bhp > linux/Starship.bhp
+          cmp linux/Starship.bhp windows/package/examples/port-demo/Starship.bhp
+          for sample in Starship.bhc port-demo/Starship.bhp; do
+            path="BootHush/App/examples/$sample"
+            tar -xOzf linux/BootHush-Portable-Linux-x86_64.tar.gz "$path" | cmp - "windows/package/examples/$sample"
+            unzip -p windows/BootHush-Portable-Windows-x64.zip "$path" | cmp - "windows/package/examples/$sample"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: boothush-linux-x86_64
@@ -115,3 +153,64 @@ jobs:
           path: windows/package/
           overwrite: true
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boothush-portable-linux-x86_64
+          path: linux/BootHush-Portable-Linux-x86_64.tar.gz
+          overwrite: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boothush-portable-windows-x64
+          path: windows/BootHush-Portable-Windows-x64.zip
+          overwrite: true
+          if-no-files-found: error
+
+  desktop-release:
+    needs: packages
+    if: github.repository == 'segaboy/boothush' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      WINDOWS_PACKAGE: BootHush-Portable-Windows-x64.zip
+      LINUX_PACKAGE: BootHush-Portable-Linux-x86_64.tar.gz
+    steps:
+      # No checkout or execution of downloaded code in the publishing job.
+      - uses: actions/download-artifact@v4
+        with:
+          name: boothush-portable-windows-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: boothush-portable-linux-x86_64
+      - name: Verify the paired desktop identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_identity() {
+            jq -es --arg platform "$1" '
+              . == [{
+                schema: 1, repo: (env.GITHUB_REPOSITORY | ascii_downcase), platform: $platform,
+                revision: env.GITHUB_SHA, run: (env.GITHUB_RUN_NUMBER | tonumber),
+                attempt: (env.GITHUB_RUN_ATTEMPT | tonumber)
+              }]' || { echo "::error::Mismatched build identities. Re-run all jobs together."; exit 1; }
+          }
+          unzip -p "$WINDOWS_PACKAGE" BootHush/App/update.json | verify_identity windows-x64
+          tar -xOzf "$LINUX_PACKAGE" BootHush/App/update.json | verify_identity linux-x86_64
+      - name: Publish only the tested current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping this desktop release."
+            exit 0
+          fi
+          build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          gh release create "desktop-$build-$GITHUB_SHA" "$WINDOWS_PACKAGE" "$LINUX_PACKAGE" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "BootHush Desktop $build" \
+            --notes "Paired Windows and Linux portable builds from $GITHUB_SHA."
