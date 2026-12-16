@@ -86,7 +86,8 @@ def application(sdk, sample, launcher, demo):
     for folder in ("desktop", "sdk"):
         for file in (ROOT / folder).glob("*.py"):
             yield folder + "/" + file.name, file
-    for name in ("game-development.md", "cartridges.md", "ports.md", "desktop.md", "machine-player.md",
+    for name in ("game-development.md", "project-layout.md", "project.schema.json",
+                 "cartridges.md", "ports.md", "desktop.md", "machine-player.md",
                  "machines.md", "machine-sdk.md", "board-api.md", "cartridge-proposal.md"):
         source = ROOT / "docs" / name
         if source.is_file():

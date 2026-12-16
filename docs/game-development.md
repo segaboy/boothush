@@ -11,6 +11,10 @@ BootHush. Preserve the supplied machine. Prove the smallest piece of the
 game on that hardware, package it and run the packaged copy. Leave the
 project able to repeat that process with one command.
 
+**Make the project discoverable.** Follow the [project layout](project-layout.md)
+for both new games and migrations. Desktop recognizes a versioned `game.json`
+on the default branch. Run the project check before the first push.
+
 **Choose the deliverable.** Original games can ship a redistributable
 `.bhc`. For a game requiring the player's original media, distribute a
 [prepared port](ports.md) (`.bhp`) and assemble the private `.bhc` locally.
@@ -32,19 +36,37 @@ native runtime with verified temporary files. See [testing the cartridge](#5-tes
 
 ## 1. Accept the Workshop handoff
 
-Use this prompt in Workshop. Fill the braces before handing it to an agent.
-A developer can also supply these inputs directly.
-For an unpublished guide, use its local path and record its file digest.
-For GitHub use `https://raw.githubusercontent.com/segaboy/boothush/{commit}/docs/game-development.md`.
-Resolve linked BootHush documents against the same checkout or full commit.
+Workshop can offer **Copy project prompt** beside the machine download.
+Fill the braces using the chosen design and the full 40-character BootHush
+commit that supplied its catalog and guide. Quote user-entered labels as
+data. Use `false` for an original game and `true` for a port requiring
+original media. The developer gives the prompt and downloaded `.bhm` to
+their coding agent in the chosen workspace. No GitHub access is needed to
+write the prompt.
 
-> Create or continue {game title} in {project directory}. Use the attached
-> {filename.bhm} and follow {guide URL pinned to a full BootHush commit}.
-> The matching inventory is {pinned inventory URL} with canonical SHA-256
-> {base digest}. Target BootHush {runtime revision}. My first playable
-> goal is {one action and its visible or audible result}. Build a development
-> cartridge, test that file headlessly and give me the path, launch command,
-> evidence and remaining limitations. Leave publishing to me.
+```text
+Create or continue {game title} in Projects/{folder} in my BootHush workspace.
+Read https://raw.githubusercontent.com/segaboy/boothush/{commit}/docs/game-development.md
+and its linked project-layout.md at that same revision. Use the shared BootHush
+installation or selected source checkout. Keep the game in its own Git repo.
+Use the attached {filename.bhm}, preserving its console name, ID and hardware.
+Use https://raw.githubusercontent.com/segaboy/boothush/{commit}/boards/{inventory filename}
+and verify the canonical inventory SHA-256 matches {base digest}.
+Set requires_original_media to {true or false}.
+The first playable goal is {one action and its visible or audible result}.
+Create the v1 game.json and project.lock.json, the required documentation,
+ignore rules, build tools and tests. Preserve existing work, IDs and pins.
+Check the project using the shared sdk/project.py. Build a dev cartridge and
+test that file headlessly. Keep private inputs outside Git and outputs in
+Builds. Use a synthetic test if the required media is unavailable.
+Report the path, digest, launch command, observed result and any blockers.
+Leave the project local. Do not create a remote, push or publish.
+```
+
+For an existing checkout substitute its actual folder. For an unpublished
+guide use its local path, record its digest and use the same checkout for
+linked documents and inventory. The guide revision identifies the rules
+used to bootstrap the game. Establish runtime compatibility by testing.
 
 1. Inspect the destination, its instructions, Git root and pending work.
    For [portable Desktop](desktop.md), the extracted `BootHush/` folder
@@ -78,13 +100,14 @@ Resolve linked BootHush documents against the same checkout or full commit.
 
 ## 2. Lay out the repository
 
-Start small. Create each directory with its first real file. The table gives
-the default paths for a new game and the ownership of each kind of data.
+Start with the [required files](project-layout.md#required-files). Create
+each additional directory with its first real file. The table gives the
+production layout for a new game and the ownership of each kind of data.
 
 | Tracked path | What belongs there |
 | --- | --- |
 | `README.md`, `AGENTS.md`, `CHANGELOG.md` | Clean checkout instructions, continuing rules, controls, known limits and player-facing changes. |
-| `game.json` | Authored identity, next game version, default mode, presentation, player count and save policy. |
+| `game.json` | Desktop discovery marker, game identity and version, original media requirement, machine and build paths, and optional game settings. |
 | `project.lock.json` | Reproducible dependencies and canonical board identities. Only an intentional upgrade changes a pin. |
 | `board/machine.bhm`, `board/base.lock.json`, `board/board.lock.json` | Portable design, exact base and reviewed resolved board. Keep these small hardware descriptions in Git. |
 | `src/main/`, `src/workers/<id>/`, `src/shared/` | Boot program, optional per-processor jobs, shared message layouts and guest code. Share source across identical workers. |
@@ -110,9 +133,13 @@ guest settings, presentation files and the generated `cartridge.json`.
 
 ```json
 {
+  "schema_version": "boothush.project.v1",
   "game_id": "game.4176d81b663142c8b707e150baeceeca",
   "title": "Signal Garden",
   "version": "0.1.0",
+  "requires_original_media": false,
+  "machine": { "kind": "bhm", "path": "board/machine.bhm" },
+  "build": "tools/game.py",
   "default_mode": "garden",
   "players": { "min": 1, "max": 1 },
   "saves": { "enabled": false },
@@ -131,6 +158,7 @@ and revision in it so a new session can recover this workflow.
 ```text
 Read README.md and docs/hardware.md. Preserve game.json identity and board pins.
 Check minimum_boothush_revision in project.lock.json before building.
+Run the shared SDK project check on this checkout before pushing changes.
 Keep gameplay on the guest. Document each new processor's job and test its result.
 After changes run python tools/game.py build and report the new .bhc and SHA-256.
 Test the actual package headlessly with isolated saves. Never replace a passing
@@ -141,7 +169,8 @@ Use play only on request. Never promote, sign or publish as part of build.
 
 ## 3. Establish the hardware contract
 
-Pin the full guide and BootHush source revisions, SDK and runtime artifacts
+Start with the [v1 lockfile](project-layout.md#lockfile). Pin the full
+guide and BootHush source revisions, SDK and runtime artifacts
 with per-host digests, guest compilers, importers, packager, base origin,
 canonical base and resolved hashes in `project.lock.json`.
 
@@ -154,7 +183,7 @@ builds use the recorded release revision and digests. Ancestry alone cannot
 prove behavior, so test the required capabilities on the selected runtime.
 
 When a game needs uncommitted engine changes, keep the last verified pin
-(or leave it unset for a new project). Allow local development with the
+(or set the field to JSON `null` if untested). Allow local development with the
 explicitly selected checkout. Record its base commit, dirty state and
 actual runtime and SDK digests in the private build report. Mark the
 dependency as pending. Before qualifying a release, rebuild and test from
@@ -368,7 +397,9 @@ separate. A `release` channel never makes private data distributable.
 | Stable | `release` | Promote the exact candidate digest after native console installation, human play, upgrade and rollback qualification and release authorization. |
 
 **Every push and pull request.** Run the same build and test entry points
-on Windows and Linux from the same commit. Build independently. A cartridge
+on Windows and Linux from the same commit. Start each job with the
+[project check](project-layout.md#check-a-checkout) on a clean clone.
+Build independently. A cartridge
 hash mismatch blocks promotion. Run both hosts against one selected
 cartridge verified by digest. Compare observable
 guest results with documented tolerances. Check the required capability

@@ -34,8 +34,12 @@ Choose **Update** in the toolbar for subsequent versions. BootHush
 checks the latest tested Windows and Linux pair and restarts after a
 verified update. Developer Mode fast-forwards a clean local `main`.
 
-Use [Git](docs/desktop.md#commit-and-push-a-game) to sign in to GitHub,
-commit selected game files locally and review outgoing history before pushing.
+Sign in on the **Git** tab. Choose **Projects → My GitHub projects** to
+find your public and private games. Select **Clone & open** or **Open local**,
+then [review your commits and push](docs/desktop.md#commit-and-push-a-game).
+For a new game, use the [Workshop prompt](docs/game-development.md#1-accept-the-workshop-handoff)
+and [project layout](docs/project-layout.md). A versioned `game.json` on
+the default branch makes the game discoverable.
 
 To assemble a [prepared port](docs/ports.md), choose a local project,
 a public GitHub release or a `.bhp`, then supply your own original media.

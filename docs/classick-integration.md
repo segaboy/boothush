@@ -15,6 +15,12 @@ The toolbar's [Update](desktop.md#update-boothush) action changes BootHush
 itself. Relaunch a source build and check the pinned runtime before running
 the next ClasSICK comparison.
 
+Desktop [GitHub discovery](desktop.md#find-my-github-projects) applies to
+[marked game repositories](project-layout.md). Existing firmware checkouts
+can still use **Open folder** or the commands below without adding a marker.
+For a marked project, `python -B sdk/project.py check <game-folder>` checks
+its repository layout. Run the hardware comparisons separately.
+
 The custom board's [activity panel](board-activity.md), keyboard changes and
 60-second evidence option are specific to the custom machine. They leave
 Mac, PC, NES and x64 run and input contracts unchanged.

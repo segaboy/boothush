@@ -1,4 +1,4 @@
-"""Git tools for a single trusted project. No tokens or Git configuration in BootHush."""
+"""Git tools for a single trusted project. Git manages credential storage."""
 from dataclasses import dataclass
 import json
 import os

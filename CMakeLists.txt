@@ -84,7 +84,7 @@ install(FILES include/boothush/board.h DESTINATION include/boothush)
 install(EXPORT BootHushBoardTargets NAMESPACE BootHush:: DESTINATION lib/cmake/BootHushBoard)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfigVersion.cmake" DESTINATION lib/cmake/BootHushBoard)
 install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py sdk/cartridge.py
-    sdk/_bhc_archive.py sdk/port.py DESTINATION share/boothush)
+    sdk/_bhc_archive.py sdk/port.py sdk/project.py docs/project.schema.json DESTINATION share/boothush)
 install(FILES boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
     boards/nes-genesis.bhm boards/mips-16bit.bhm DESTINATION share/boothush/boards)
 configure_package_config_file(cmake/BootHushNESConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfig.cmake" INSTALL_DESTINATION lib/cmake/BootHushNES)

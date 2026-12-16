@@ -19,7 +19,9 @@ class GitPanel:
         if not self.repo:
             ui.intro("Choose a game to get started",
                      "Open or clone a project in Projects. You can sign in before cloning a private game.")
-            ui.button(ui.row(), "Go to projects", lambda: ui.show(0), True).pack(side="left")
+            actions = ui.row()
+            ui.button(actions, "My GitHub projects", ui.find_projects, True).pack(side="left")
+            ui.button(actions, "Go to projects", lambda: ui.show(0)).pack(side="left", padx=8)
             ui.note("Browser sign-in uses Git Credential Manager. Existing Git credentials also work.")
             return
         if not (self.repo / ".git").exists():
@@ -80,7 +82,7 @@ class GitPanel:
             self.managed = True
             self.auth.configure(text="Sign in again")
             self.ui.note(message)
-        self.ui.submit("Finish sign-in in your browser. BootHush never needs your token.",
+        self.ui.submit("Finish sign-in in your browser. Git Credential Manager saves your login.",
                        git.sign_in, connected)
 
     def initialize(self):

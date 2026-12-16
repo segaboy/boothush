@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BootHush game project v1",
+  "description": "The game.json marker in the root of a game repository. Use sdk/project.py check to validate this file, its companion project.lock.json and their local references.",
+  "type": "object",
+  "required": ["schema_version", "game_id", "title", "version", "requires_original_media", "machine", "build"],
+  "properties": {
+    "schema_version": { "const": "boothush.project.v1" },
+    "game_id": { "$ref": "#/$defs/game_id" },
+    "title": {
+      "type": "string", "maxLength": 128,
+      "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f])(?=.*\\S)"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2}$"
+    },
+    "requires_original_media": { "type": "boolean" },
+    "machine": {
+      "type": "object",
+      "required": ["kind", "path"],
+      "properties": {
+        "kind": { "enum": ["bhm", "generator", "inventory"] },
+        "path": { "$ref": "#/$defs/path" }
+      },
+      "if": { "properties": { "kind": { "const": "bhm" } } },
+      "then": { "properties": { "path": { "pattern": "\\.bhm$" } } }
+    },
+    "build": {
+      "$ref": "#/$defs/path",
+      "description": "Path to a build entry file in this repository. Discovery never runs the file."
+    }
+  },
+  "$defs": {
+    "game_id": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)(?!.*\\.$)[a-z0-9][a-z0-9._-]{0,127}$"
+    },
+    "path": {
+      "description": "Portable repository-relative path with exact case, forward slashes and at most 240 UTF-8 bytes. The SDK also checks NFC, reserved names and file types.",
+      "type": "string", "maxLength": 240,
+      "pattern": "^(?!.*(?:^|/)\\.[Gg][Ii][Tt](?:/|$))(?!.*[. ](?:/|$))[^/\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+(?:/[^/\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f]+){0,31}$"
+    },
+    "lock": {
+      "title": "BootHush project.lock.json v1",
+      "type": "object",
+      "required": ["schema_version", "game_id", "minimum_boothush_revision"],
+      "properties": {
+        "schema_version": { "const": "boothush.project-lock.v1" },
+        "game_id": { "$ref": "#/$defs/game_id" },
+        "minimum_boothush_revision": {
+          "description": "Earliest supported and tested BootHush commit. Use null while the dependency remains unverified.",
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    }
+  }
+}

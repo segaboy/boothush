@@ -14,6 +14,7 @@ ROOT = HERE.parent
 sys.path[:0] = [str(ROOT / "sdk"), str(ROOT)]
 from boothush import BootHush
 from desktop.git_panel import GitPanel
+from desktop import github_projects
 from desktop.workspace import Workspace, configured_root, portable_workspace, probe, fetch_port, handoff, HIDDEN
 
 
@@ -64,7 +65,7 @@ def project_source(folder):
     packages = list(folder.glob("*.bhp"))
     if len(packages) == 1:
         return packages[0]
-    raise ValueError("This project needs port.json and prepared guest code. You can also open a released .bhp.")
+    raise ValueError("This project has no prepared port.json or single .bhp. See its README for source build steps.")
 
 
 def test_game(bh, path):
@@ -199,19 +200,26 @@ class Workbench:
         self.label(self.page, title, 17, TEXT, True).pack(anchor="w")
         self.label(self.page, subtitle).pack(anchor="w", pady=(4, 14))
 
-    def show(self, page):
+    def prepare_page(self, page):
         self.current = page
         for i, tab in enumerate(self.tabs):
             tab.configure(bg=MINT if i == page else BG, fg=INK if i == page else DIM)
         for item in self.page.winfo_children():
             item.destroy()
+
+    def show(self, page):
+        self.prepare_page(page)
         (self.projects_page, self.build_page, self.test_page, self.git.show)[page]()
 
     def projects_page(self):
-        self.intro("Open a game project", "Each game has its own folder. All projects share this copy of BootHush.")
+        top = self.row(0)
+        self.button(top, "My GitHub projects", self.find_projects, True).pack(side="right")
+        self.label(top, "Open a game project", 17, TEXT, True).pack(side="left")
+        self.label(self.page, "Sign in on the Git tab to find your games, or clone by address below.").pack(
+            anchor="w", pady=(4, 14))
         self.label(self.page, "GITHUB URL  /  OWNER/REPOSITORY", 9, MINT, True).pack(anchor="w")
         line = self.row()
-        self.button(line, "Clone project", self.clone, True).pack(side="right", padx=(10, 0))
+        self.button(line, "Clone project", self.clone).pack(side="right", padx=(10, 0))
         entry = self.tk.Entry(line, textvariable=self.url, font=(FONT, 11), bg=BG, fg=TEXT,
                               insertbackground=MINT, relief="flat", width=36, highlightthickness=1,
                               highlightbackground=LINE, highlightcolor=MINT)
@@ -226,10 +234,85 @@ class Workbench:
         if self.repo:
             self.button(actions, "Copy AI instructions", self.copy_prompt).pack(side="left")
             self.button(actions, "Show files", lambda: reveal(self.repo)).pack(side="left", padx=8)
-            self.button(actions, "Build cartridge", self.from_project, True).pack(side="right")
+            self.button(actions, "Git & push", lambda: self.show(3), True).pack(side="right")
+            self.button(actions, "Build cartridge", self.from_project).pack(side="right", padx=8)
         else:
             self.button(actions, "Show projects", lambda: reveal(self.ws.projects)).pack(side="left")
             self.button(actions, "Try the demo", self.demo).pack(side="right")
+
+    def find_projects(self):
+        def find():
+            return github_projects.discover(self.git.managed,
+                                            lambda msg: self.tasks.put((None, msg, None)))
+
+        self.submit("Checking your GitHub repositories for BootHush projects.", find, self.project_list)
+
+    def project_list(self, catalog):
+        self.prepare_page(0)
+        top = self.row(0)
+        self.button(top, "Refresh", self.find_projects).pack(side="right")
+        self.label(top, f"GitHub  /  {catalog.owner}", 15, TEXT, True).pack(side="left")
+        count = len(catalog.games)
+        details = f"{count} BootHush project{'s' if count != 1 else ''} in {catalog.scanned} repositories"
+        if catalog.skipped:
+            details += f"   /   {catalog.skipped} could not be checked"
+        self.label(self.page, details, 10, MINT).pack(anchor="w", pady=(5, 8))
+        actions = self.tk.Frame(self.page, bg=PANEL)
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        self.button(actions, "Back", lambda: self.show(0)).pack(side="left")
+        if not catalog.games:
+            self.label(self.page, "To appear here, a game needs a BootHush game.json on its default branch.").pack(
+                anchor="w", pady=12)
+            self.note("Create or open a project, then use Copy AI instructions for the repository layout.")
+            return
+        info = self.label(self.page, "", 10, TEXT)
+        info.pack(side="bottom", anchor="w", fill="x", pady=(8, 0))
+        box = self.tk.Frame(self.page, bg=PANEL)
+        box.pack(fill="both", expand=True)
+        scroll = self.tk.Scrollbar(box)
+        scroll.pack(side="right", fill="y")
+        games = self.tk.Listbox(box, height=5, exportselection=False, bg=BG, fg=TEXT, activestyle="none",
+                                selectbackground=MINT, selectforeground=INK, borderwidth=0,
+                                highlightthickness=1, highlightbackground=LINE, font=(FONT, 11),
+                                yscrollcommand=scroll.set)
+        scroll.configure(command=games.yview)
+        games.pack(fill="both", expand=True)
+        for game in catalog.games:
+            visibility = "Private" if game.private else "Public"
+            archived = "   /   Archived" if game.archived else ""
+            games.insert("end", f"  {game.marker['title']}    /    {game.repository}    /    {visibility}{archived}")
+
+        selected = None
+
+        def select(_=None):
+            nonlocal selected
+            if not games.curselection():
+                selected = None
+                return
+            game = catalog.games[games.curselection()[0]]
+            folder = github_projects.local_folder(self.ws, game, self.dev)
+            media = "Original media required" if game.marker["requires_original_media"] else "Original game"
+            info.configure(text=f"{game.marker['game_id']}   /   v{game.marker['version']}   /   {media}")
+            choose.configure(text="Open local" if folder else "Clone & open")
+            self.note(folder or self.ws.projects / game.repository.split("/")[1])
+            selected = game, folder
+
+        def open_game():
+            if not selected:
+                return
+            game, folder = selected
+            self.submit("Checking the local project." if folder else "Cloning and checking the project.",
+                        lambda: github_projects.acquire(self.ws, game, self.dev, self.git.managed, folder),
+                        self.select_project)
+
+        choose = self.button(actions, "Clone & open", open_game, True)
+        choose.pack(side="right")
+        games.bind("<<ListboxSelect>>", select)
+        games.bind("<Double-Button-1>", lambda _: choose.invoke())
+        games.bind("<Return>", lambda _: choose.invoke())
+        games.selection_set(0)
+        games.focus_set()
+        select()
 
     def build_page(self):
         self.intro("Build a private cartridge", "Use a trusted port and original media stored outside Git. Files stay local.")

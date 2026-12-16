@@ -8,8 +8,9 @@ creates no registry entries, saved settings or shortcuts.
 - **Linux x86-64** — Run `./BootHush` with Python 3.10+ and Tk available.
   ALSA is optional for sound.
 
-Git is required for cloning, signing in and version control. GitHub release downloads use
-system curl. Local cartridges and prepared ports work offline.
+Git is required for cloning, signing in and version control. GitHub project
+discovery and release downloads use system curl. Local cartridges and
+prepared ports work offline.
 
 ## Work from a source checkout
 
@@ -45,6 +46,33 @@ against the engine's local commit history when opening a project. A missing
 pin or incomplete history needs review. The check cannot certify uncommitted
 changes. Keep the game and engine histories independent.
 
+## Find my GitHub projects
+
+Sign in on the **Git** tab, then choose **My GitHub projects** on the
+**Projects** tab. Desktop lists games in public and private repositories
+owned by the signed-in account. It checks each default branch for the
+[v1 marker](project-layout.md#discovery-marker). You can keep using
+`owner/repository` for an organization, a collaborator's game or a
+repository without a marker. If access is limited, check the account
+and repository permissions before refreshing.
+
+Select a game to see its version, media requirement and destination.
+**Clone & open** uses a new `Projects/<repository>` folder.
+**Open local** reuses the checkout there. Developer Mode also recognizes
+an existing checkout directly under the workspace. Desktop checks the
+Git origin, identity, lock and required files before opening the selected
+game. If a folder conflicts, inspect it with **Open folder**. Desktop
+leaves it intact. **Refresh** checks GitHub again and leaves local
+branches alone.
+
+Discovery reads the saved GitHub credential through Git for the duration
+of the request and sends it to `api.github.com` over HTTPS. Desktop keeps
+no copy on disk. The lookup reads account and repository metadata and
+root `game.json` files. It never uploads local files, runs the game's
+build script or requests original media. A source checkout can use its
+own build process. Follow its README to build. **Build cartridge**
+requires a prepared `port.json` or `.bhp`.
+
 ## Commit and push a game
 
 1. In **Git**, choose **Sign in to GitHub** to use Git Credential Manager's
@@ -52,8 +80,8 @@ changes. Keep the game and engine histories independent.
    this action. The manager handles credentials outside the portable folder.
    A configured Git helper or an existing GitHub SSH origin can also work
    without using this button. Set up any SSH keys and host trust in Git first.
-2. In **Projects**, open a trusted game folder or clone `owner/repository`.
-   Sign in first for a private GitHub repo. Return to **Git**. For a new
+2. In **Projects**, [find your games](#find-my-github-projects), open a
+   trusted folder or clone `owner/repository`. Choose **Git & push**. For a new
    independent game folder, choose **Initialize Git** to start `main`.
    **Link GitHub repo** adds an existing repository as `origin`. For a new
    project create an empty repository on GitHub first.
@@ -140,7 +168,7 @@ It contains those imported bytes.
 
 ## Develop a game
 
-Under **Projects**, create an empty folder, clone a public GitHub project
+Under **Projects**, create an empty folder, clone a GitHub project
 or open an existing checkout. Choose **Copy AI instructions**. Give the
 assistant write access to the game folder and `Builds/`, plus read and
 execute access to `App/`. Developers supply their guest compilers.

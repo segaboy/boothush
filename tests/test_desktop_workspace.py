@@ -41,6 +41,9 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             Workspace.prepare(folder / "nested")
         message = workspace.handoff(ws, folder, ROOT, self.bh.executable)
+        for required in ("project-layout.md", "boothush.project.v1", "game.json", "project.lock.json",
+                         "project.py", " check "):
+            self.assertIn(required, message)
         for path in (folder, ws.builds, ROOT / "sdk", self.bh.executable):
             self.assertIn(str(path), message)
         self.assertNotIn("Starfield.bin", message)
