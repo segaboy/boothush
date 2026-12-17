@@ -10,7 +10,8 @@ altered input to establish what that work actually changed.
 
 A launch command with `--play-window --dashboard` opens the instruments beside
 the 4:3 game. F2 hides or restores the panel. Page Up and Page Down cycle
-additional rows. F11 switches the window size. All are host controls. The
+additional rows. F11 switches the window size. F3 cycles the
+[game scanline filter](machine-player.md#display-filter). All are host controls. The
 launch must opt in before the counters and display are available.
 
 For headless capture, use a newly built executable with the v10 lock, images
@@ -34,6 +35,7 @@ Get-FileHash baseline/run_manifest.json, observed/run_manifest.json
 | `--dashboard-labels FILE` | Optional UTF-8 JSON object with up to 512 entries in 64 KiB. Use with any of the activity outputs, including the live panel. |
 | `--long-audio` | Up to 30 seconds of 44.1 kHz stems with evidence, unchanged from the previous limit. |
 | `--extended-audio` | Up to 60 seconds of stems with evidence, including the NES APU. Increases the video sample limit from 1,200 to 1,800. Select only one audio option. |
+| `--capture-seconds N` | Set the recording capacity to 1 through 240 seconds for stems and video. Requires evidence. Choose this in place of either fixed audio option. The run still stops at the guest, tick or wall limit. |
 
 Disk usage can be substantial. At 30 samples per second a minute of panel BMPs
 alone needs about 4.12 GiB. Check the reported dropped frames, per-stem missing
@@ -70,7 +72,7 @@ press Esc to exit, F11 for the compact size or F2 for a 4:3 game alone.
 The headless composite is 1920 by 1080 with 1440 game columns followed by
 480 instrument columns. Panel-only frames are 480 by 1080. The display
 accepts a native 320×240 or 640×480 publication. Run
-`python tests/verify_dashboard.py EVIDENCE DASHBOARD.bmp [PANEL_DIR]`
+`python tests/verify_dashboard.py EVIDENCE DASHBOARD.bmp [PANEL_DIR] --boothush EXE`
 to compare every scaled guest pixel. The default layout stays 1920 by 960.
 
 Page Up and Page Down cycle through the views. Set `page` to a zero-based
@@ -114,6 +116,12 @@ publication. Job, traffic and board pages always retain instance ID order.
 The `panel_sample` object in an instrumented display capture records both
 orders, the latest ranking time, the publication time and active and pinned counts.
 
+For a guest with a known polling loop, add integer `idle_begin` and
+`idle_end` addresses to the CPU label. The wide overview uses spare space
+below the banks for modeled MHz, the share of cycles outside that loop in
+the last frame and three seconds of history. See [idle-loop profiling](idle-profile.md)
+for address bounds, counter meanings and sampling limits.
+
 Set `simulation` to a monotonic guest counter with 1–4 little-endian bytes.
 Use a one-byte `phase` with an optional array of names. A job's `request`
 and `reply` must be equally wide 1–4 byte tags in guest memory. These
@@ -135,6 +143,12 @@ published frames painted per wall second and Real Time shows elapsed guest
 seconds per wall second. Both averages use the same starting publication.
 Painting a frame does not verify monitor scanout. Headless replay shows
 dashes for unavailable host readings.
+
+With [paired Genesis and TurboGrafx-16 video](machine-player.md#paired-video)
+the strip shows HuC6270 X and Y scroll registers, VDC and VCE byte writes
+and Genesis VDP control and data word writes. Writes accumulate from boot.
+The run manifest records these under `devices`. Video memory reads include
+the tile, sprite and palette fetches made at publication.
 
 The PS1 GP0 counters track accepted packet headers and completed commands.
 An upload completes at its last pixel. A reset or abort cancels a partial

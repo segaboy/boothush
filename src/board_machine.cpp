@@ -211,8 +211,9 @@ struct Assembly {
         for (const auto &entry : items(spec, "memory")) {
             fields(entry, {"id","bytes"}, "memory");
             const auto &id = required(entry, "id");
-            if (installed(id).at("backend_kind").as_string() != "memory_bank" || !resized.insert(id).second)
-                reject("Expected one size per installed writable bank", id);
+            const auto &backend = installed(id).at("backend_kind").as_string();
+            if ((backend != "memory_bank" && backend != "memory_rom") || !resized.insert(id).second)
+                reject("Expected one size per installed ROM or RAM bank", id);
             const auto bytes = number(entry, "bytes", 1, 128ULL << 20);
             auto &device = chips.at(id);
             const uint64_t cap = device.at("capacity_bytes").as_u64();
@@ -272,12 +273,12 @@ struct Assembly {
         }
     }
 
-    // The v10-v17 display and local processors share one fixed ABI. Select
+    // The v10-v18 display and local processors share one fixed ABI. Select
     // their complete socket group when requested, keeping ordinary memory
     // and CPU boards independent of the game's display stack.
     bool display_group() {
         const int version = static_cast<int>(base.at("guest_abi").at("version").as_int());
-        if (!automatic || version < 10 || version > 17) return false;
+        if (!automatic || version < 10 || version > 18) return false;
         static const Ids sockets{"ps1_gpu", "pvr2_display", "pvr2_ta", "ps1_gte", "n64_rsp_scalar",
                                  "jaguar_gpu", "sega32x_vdp_direct", "saturn_vdp1", "saturn_vdp2"};
         const bool needed = std::any_of(selected.begin(), selected.end(), [&](const auto &id) {
@@ -434,7 +435,7 @@ struct Assembly {
         }
         if (spec.has("player")) {
             const auto &p = spec.at("player");
-            fields(p, {"cpu","memory","port","offset"}, "player");
+            fields(p, {"cpu","memory","port","offset","video"}, "player");
             const auto &cpu = required(p, "cpu");
             installed(cpu);
             installed(required(p, "memory"));

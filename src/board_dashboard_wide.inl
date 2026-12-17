@@ -101,10 +101,23 @@ inline void BoardDashboard::draw_wide() {
     }
     // Keep the three-row GPU strip. Detail pages retain the complete GP0 view.
     const bool show_ta = gpu.ta && page < summary;
-    band(105, show_ta ? "PVR2 TILE ACCELERATOR" :
+    band(105, gpu.pce_mixed ? "GENESIS + TURBOGRAFX-16" : show_ta ? "PVR2 TILE ACCELERATOR" :
          gpu.present ? (gpu.saturn ? "PS1  PVR2  VDP1  32X" : gpu.sega32x ? "GPU / PS1 + PVR2 + 32X" : gpu.dreamcast ? "GPU   /   PS1 + PVR2" : "GPU   /   PS1") : "GPU   /   UNAVAILABLE",
          f.last_interval_ns ? "FRAME   " + fixed(f.last_interval_ns / 1e6, 2) + " ms" : "FRAME   -", gold);
-    if (show_ta) {
+    if (gpu.pce_mixed) {
+        key(12, 156, 140, "HuC6270 SCROLL X");
+        num(156, 230, 140, std::to_string(gpu.scroll_x), cyan);
+        key(250, 394, 140, "HuC6270 SCROLL Y");
+        num(394, 468, 140, std::to_string(gpu.scroll_y), cyan);
+        key(12, 156, 165, "VDC WRITES");
+        num(156, 230, 165, count_label(gpu.vdc_writes));
+        key(250, 394, 165, "VCE WRITES");
+        num(394, 468, 165, count_label(gpu.vce_writes));
+        key(12, 156, 190, "VDP CTRL WRITES");
+        num(156, 230, 190, count_label(gpu.vdp_ctrl_writes), gold);
+        key(250, 394, 190, "VDP DATA WRITES");
+        num(394, 468, 190, count_label(gpu.vdp_data_writes), gold);
+    } else if (show_ta) {
         // Six glyphs fit each cell in 720p captures. Round through unit
         // boundaries before formatting, e.g. 999,999,999 becomes 1.0G.
         auto total = [&](int x, int end, uint64_t n) {
@@ -141,8 +154,8 @@ inline void BoardDashboard::draw_wide() {
         key(351, 404, 165, "RECT");
         num(404, 468, 165, count_label(gpu.rectangles));
     }
-    int y = 198;
-    if (gpu.dreamcast) {
+    int y = gpu.pce_mixed ? 218 : 198;
+    if (gpu.dreamcast && !gpu.pce_mixed) {
         key(12, 154, 190, gpu.sega32x ? "32X SWAPS" : "PVR2 REG WRITES");
         num(147, 232, 190, count_label(gpu.sega32x ? gpu.overlay_swaps : gpu.pvr_commands), gold);
         key(243, 385, 190, gpu.saturn ? "VDP1 SPRITES" : "SCAN PIXELS");
@@ -198,6 +211,45 @@ inline void BoardDashboard::draw_wide() {
             box(325, y+21, int(std::round(pct*0.88)), 2, green);
             lamp(436, y+11, cyan, reads_.at(b.id).glow(f.time_ns));
             lamp(462, y+11, gold, writes_.at(b.id).glow(f.time_ns));
+        }
+        // Use spare overview space only. Never displace a CPU or RAM row.
+        const int graphs = int(cycle_history_.size());
+        if (graphs && y + 44 + 80 * graphs <= 1032) {
+            band(y + 8, "NON-IDLE CYCLES", "3 s HISTORY     LAST FRAME", cyan);
+            y += 44;
+            const int h = std::min(110, (1032 - y) / graphs);
+            constexpr COLORREF colors[] = {cyan, green, gold};
+            int row = 0;
+            for (auto idx : cpu_order_) {
+                const auto &c = f.cpus[idx];
+                if (!c.profile.end) continue;
+                const auto &history = cycle_history_.at(c.id);
+                const auto &latest = history.latest;
+                const auto color = colors[row++ % 3];
+                const auto pct = latest.share() * 100;
+                const auto value = !latest.total() ? "-" : pct > 0 && pct < 0.1 ? "<0.1%" :
+                    pct < 100 && pct >= 99.95 ? ">99.9%" : fixed(pct, 1) + "%";
+                text(Body, 12, 250, y, 27, id(c.id), white);
+                num(250, 354, y, fixed(c.hz / 1e6, 2) + " MHz", faint);
+                text(Title, 355, 468, y, 27, value, color, DT_RIGHT);
+                const int floor_y = y + h - 10, height = h - 45;
+                box(48, floor_y - height, 420, height, alt);
+                for (int i = 0; i <= 2; ++i) {
+                    const int line = floor_y - i * height / 2;
+                    text(Label, 5, 40, line-10, 20, std::to_string(i * 50), faint, DT_RIGHT);
+                    box(48, line, 420, 1, border);
+                }
+                for (size_t i = 0; i < history.bars.size(); ++i) {
+                    const auto &bar = history.bars[i];
+                    const int x = 48 + 7 * int(i);
+                    if (i % 20 == 0) box(x, floor_y - height, 1, height, border);
+                    if (!bar.total()) continue;
+                    const int fill = bar.other ? std::max(1, int(std::round(height * bar.share()))) : 0;
+                    if (fill) box(x + 1, floor_y - fill, 6, fill, mix(ink, color, 115));
+                    box(x + 1, floor_y - fill, 6, 1, color);
+                }
+                y += h;
+            }
         }
     } else if (page < jobs) {
         band(y, "GUEST JOBS", "CYCLES INCLUDE WAITS", cyan);

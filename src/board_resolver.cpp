@@ -51,7 +51,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "lynx_mikey_audio",
         "odyssey2_audio",
         "console_dsp_audio",
-        "genesis_vdp",
+        "genesis_vdp", "pce_vdc", "pce_vce",
         "genesis_psg_sn76489",
         "genesis_fm_ym2612",
         "gb_apu",
@@ -188,6 +188,20 @@ bool validate_player_io(ResolveReport &r, const JsonValue &lock,
         !enabled(cpu) || !is_cpu_role(instances.at(cpu)->at("role").as_string()) ||
         !enabled(memory) || instances.at(memory)->at("backend_kind").as_string() != "memory_bank")
         return reject("player_io requires an enabled CPU, byte bridge and writable memory bank");
+    if (player.has("video")) {
+        if (player.at("video").as_string() != "pce_genesis")
+            return reject("unknown player video mode");
+        auto has = [&](const char *key, const char *kind, uint64_t minimum = 0) {
+            if (!enabled(key)) return false;
+            const auto &part = *instances.at(key);
+            return part.at("backend_kind").as_string() == kind &&
+                part.at("usable_bytes").as_u64(part.at("capacity_bytes").as_u64()) >= minimum;
+        };
+        if (!has("pce.vdc_huc6270","pce_vdc") || !has("pce.vce_huc6260","pce_vce") ||
+            !has("pce.vram_64k","memory_bank",65536) || !has("genesis.vdp_315_5313","genesis_vdp") ||
+            !has("genesis.vram_64k","memory_bank",65536) || !has("genesis.cram_128b","memory_bank",128))
+            return reject("pce_genesis needs both video systems and complete video memory banks");
+    }
     const auto &ram = *instances.at(memory);
     const auto bytes = ram.at("usable_bytes").as_u64(ram.at("capacity_bytes").as_u64());
     if (!unsigned_field(player, "offset", bytes) || bytes - player.at("offset").as_u64() < 320 * 240)
@@ -284,7 +298,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 17 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 18 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -584,7 +598,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 17) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 18) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||

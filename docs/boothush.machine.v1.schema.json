@@ -63,6 +63,7 @@
         "cpu": { "$ref": "#/$defs/id" },
         "memory": { "$ref": "#/$defs/id" },
         "offset": { "$ref": "#/$defs/uint32" },
+        "video": { "const": "pce_genesis" },
         "port": { "type": "integer", "minimum": 0, "maximum": 4294967292 }
       }
     }

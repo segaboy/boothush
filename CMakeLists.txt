@@ -85,7 +85,7 @@ install(EXPORT BootHushBoardTargets NAMESPACE BootHush:: DESTINATION lib/cmake/B
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfigVersion.cmake" DESTINATION lib/cmake/BootHushBoard)
 install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py sdk/cartridge.py
     sdk/_bhc_archive.py sdk/port.py sdk/project.py docs/project.schema.json DESTINATION share/boothush)
-install(FILES boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
+install(FILES boards/idea0002-full-v18.lock.json boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
     boards/nes-genesis.bhm boards/mips-16bit.bhm DESTINATION share/boothush/boards)
 configure_package_config_file(cmake/BootHushNESConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfig.cmake" INSTALL_DESTINATION lib/cmake/BootHushNES)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfigVersion.cmake" VERSION 0.1.1 COMPATIBILITY SameMinorVersion)
@@ -122,12 +122,15 @@ if(BUILD_TESTING)
     add_test(NAME board_public_api COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/board_api_fixture.py" "$<TARGET_FILE:boothush_board_api_test>")
     set_tests_properties(board_public_api PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
-    foreach(suite IN ITEMS examples player sdk validation cartridge)
+    add_test(NAME board_present COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_board_present.py" "$<TARGET_FILE:boothush>")
+    set_tests_properties(board_present PROPERTIES TIMEOUT 45)
+    foreach(suite IN ITEMS examples player sdk validation cartridge dual_video)
         add_test(NAME machine_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_${suite}.py" "$<TARGET_FILE:boothush>")
         set_tests_properties(machine_${suite} PROPERTIES TIMEOUT 90)
     endforeach()
-    set_tests_properties(machine_player machine_cartridge PROPERTIES
+    set_tests_properties(machine_player machine_cartridge machine_dual_video PROPERTIES
         ENVIRONMENT "BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
     add_test(NAME machine_bhc COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -v
         -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_bhc_*.py")
@@ -233,6 +236,13 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_rsp_test PRIVATE -static)
     endif()
     add_test(NAME board_rsp COMMAND boothush_rsp_test)
+    add_executable(boothush_pce_test tests/test_pce_video.cpp)
+    target_compile_features(boothush_pce_test PRIVATE cxx_std_20)
+    target_include_directories(boothush_pce_test PRIVATE src)
+    if(MINGW)
+        target_link_options(boothush_pce_test PRIVATE -static)
+    endif()
+    add_test(NAME pce_video COMMAND boothush_pce_test)
     add_executable(boothush_board_activity_test tests/test_board_activity.cpp)
     target_compile_features(boothush_board_activity_test PRIVATE cxx_std_20)
     target_include_directories(boothush_board_activity_test PRIVATE src)

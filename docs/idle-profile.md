@@ -1,0 +1,44 @@
+# Measuring cycles outside a guest's idle loop
+
+In the [dashboard labels](board-activity.md), supply the instruction address
+where a processor starts polling and the first address past its polling loop.
+For example, a Z80 program waiting for a mailbox at addresses 32 through 42
+could use these labels.
+
+```json
+{
+  "$panel": {"details": true},
+  "genesis.cpu_z80a": {
+    "system": "Genesis", "name": "Z80A", "role": "Audio",
+    "idle_begin": 32, "idle_end": 43
+  }
+}
+```
+
+Use integer addresses from the guest's current build, including its load
+origin. Each active processor can declare one half-open range. Both fields
+must be present and satisfy `0 <= idle_begin < idle_end <= 4294967296`.
+Update the addresses whenever the code moves.
+
+For each completed dispatch, BootHush charges the selected processor's
+modeled cycle delta, including memory wait states, to `idle_cycles` if the
+instruction starts within that range or `non_idle_cycles` otherwise.
+`--activity-json` reports both totals and the configured bounds under the
+processor ID. Clock adjustments made outside dispatch, such as releasing a
+gated CPU, do not contribute to either total.
+
+When the wide overview has space below the memory rows, it shows each
+profiled processor's modeled MHz and the percentage of counted cycles
+outside its loop since the previous frame publication. The first interval
+includes boot. A publication made inside a store precedes completion of that
+instruction, which counts toward the following interval. A dash means
+there were no completed cycles to measure.
+
+The graph spans 60 guest-time buckets of 50 ms each. The newest bucket is
+on the right. Each publication contributes its interval's cycle totals to
+its current bucket. Empty buckets stay blank. The scale runs from 0 to 100
+percent, with a one-pixel minimum for any positive share.
+
+This measure depends on the supplied polling range. Other waits, unmarked
+polling loops and initialization count as non-idle. The result cannot establish
+useful work, physical CPU utilization or host processor load.

@@ -13,12 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep guest images and local evidence out of the artifact. Use the same
 # relative layout as the checkout so the examples can find the SDK and locks.
 FILES = (
-    "boards/idea0002-full-v17.lock.json", "boards/all-chips.bhm",
+    "boards/idea0002-full-v18.lock.json", "boards/idea0002-full-v17.lock.json", "boards/all-chips.bhm",
     "boards/atari-dreamcast.bhm", "boards/mips-16bit.bhm", "boards/nes-genesis.bhm",
     "docs/boothush.machine.v1.schema.json", "docs/machines.md", "docs/board-api.md",
     "docs/machine-player.md", "docs/machine-sdk.md", "docs/cartridges.md",
     "docs/cartridge-proposal.md", "docs/game-development.md", "docs/desktop.md", "docs/ports.md",
-    "docs/project-layout.md", "docs/project.schema.json",
+    "docs/project-layout.md", "docs/project.schema.json", "docs/idle-profile.md",
     "sdk/boothush.py", "sdk/cartridge.py", "sdk/_bhc_archive.py", "sdk/port.py", "sdk/project.py",
     "desktop/app.py", "desktop/workspace.py", "desktop/player.py", "desktop/sound.py",
     "desktop/project_git.py", "desktop/git_panel.py", "desktop/github_projects.py",

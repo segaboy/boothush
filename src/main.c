@@ -2651,6 +2651,8 @@ int wmain(int argc, wchar_t **argv)
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
         return dispatch_utf8_cli(argc, argv, boothush_board_validate_cli);
     }
+    if (argc >= 2 && wcscmp(argv[1], L"--board-present") == 0)
+        return dispatch_utf8_cli(argc, argv, boothush_custom_board_cli);
     for (int i = 1; i + 1 < argc; ++i) {
         if (wcscmp(argv[i], L"--machine") == 0 && wcscmp(argv[i + 1], L"custom") == 0) {
             SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -2704,10 +2706,12 @@ int wmain(int argc, wchar_t **argv)
              "Custom board: --board-catalog LOCK.json\n"
              "              --board-resolve MACHINE.bhm|SELECTION.json --output LOCK.json\n"
              "              --board-validate MACHINE.bhm|LOCK.json [--report REPORT.json]\n"
+             "              --board-present DIR --height N [--scanlines off|soft|strong] [--still] (BGR0 stdout)\n"
              "              --machine custom --board MACHINE.bhm|LOCK.json --images IMAGES.json [--input REPLAY.json]\n"
-             "              --ticks N --timeout-ms N [--evidence DIR [--long-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
+             "              --ticks N --timeout-ms N [--evidence DIR [--long-audio|--extended-audio|--capture-seconds N]] [--mute-audio ID] [--overlay BANK:OFF:HEX] [--strict-full]\n"
              "              [--video-fps 1..60] [--inspect-bank BANK:OFFSET:LENGTH] [--until-us N]\n"
              "              [--coalesce-polls] [--look-controls] [--play-window | --check-stream]\n"
+             "              [--scanlines off|soft|strong] (play window or --dashboard-bmp)\n"
              "Inspect only: --verify-x64-media DISK [--expect-efi EFI_FILE] (no execution)\n"
              "Map only: --map-x64-media DISK --load-base ADDRESS (no execution)\n"
              "Experimental x64 instruction probe: --probe-x64-software DISK --steps N (no firmware)\n"

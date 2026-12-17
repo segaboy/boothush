@@ -67,10 +67,10 @@ controller on an unused port. Place it alongside the base lock.
 | `board_id` | Optional 1–96 characters from ASCII letters, digits, dot, underscore and hyphen. Defaults to `custom` on a subset. |
 | `console` | Optional identity for grouping games under a named console. Include both `id` and `name`. See [console identity](#console-identity). |
 | `boot_cpu` | Explicit installed processor ID. A single requested CPU is inferred. Use an explicit boot CPU for a multi-processor board. The full board defaults to its original boot socket. |
-| `memory` | List of `{"id":"…","bytes":65536}` entries. Each writable bank can be sized once, between one byte and 128 MiB. A cap reduces usable bytes. An expansion changes modeled capacity and marks physical layout unresolved. |
+| `memory` | List of `{"id":"…","bytes":65536}` entries. Each RAM or ROM bank can be sized once, between one byte and 128 MiB. A cap reduces usable bytes. An expansion changes modeled capacity and marks physical layout unresolved. |
 | `wiring` | `auto` by default. `explicit` keeps chip dependencies and uses only the supplied windows and optional player port. |
 | `windows` | CPU address windows described below. A custom CPU/target pair replaces the inherited windows and route for that pair. Supply each desired alias explicitly. |
-| `player` | Optional [input and framebuffer port](machine-player.md) with a CPU, writable physical memory, byte offset and port address. |
+| `player` | Optional [input and display port](machine-player.md) with a CPU, writable memory, byte offset and port address. Omit `video` for RGB332 or select `"pce_genesis"` for paired video. |
 
 Unknown keys, duplicate JSON keys, duplicate IDs within a list, disabled or
 unknown selections, and fractional numeric fields are rejected. Use JSON
@@ -164,6 +164,51 @@ windows and [all-chips.bhm](../boards/all-chips.bhm) for a lossless
 reference selection. Selecting `"all"` without overrides returns the exact
 base lock. Existing `boothush.selection.v1` catalog builds remain supported
 by `--board-resolve`.
+
+## Genesis and TurboGrafx-16
+
+Use the [v18 lock](../boards/idea0002-full-v18.lock.json) for the HuC6270
+and HuC6260 models. To verify the checked-in catalog, selection, lock and
+generated files from a source checkout, run this after building BootHush.
+
+```powershell
+$bh = 'out/windows/boothush.exe'
+python -B scripts/generate_idea0002_v18.py --boothush $bh --check
+```
+
+To create a fresh set instead, replace `--check` with `--out-dir out/v18`.
+The generator reads v17 and refuses to overwrite differing files. Existing
+v17 machines keep their original fingerprints.
+
+Save this as `paired.bhm` beside the v18 lock. Both complete donors are
+selected. The 68000 can load TurboGrafx-16 VRAM at `$220000`, set colors at
+`$230000` and drive the Genesis VDP at its inherited `$c00000` port. The
+HuC6280 controls scrolling at `$e000`. Both processors see the same VRAM.
+
+```json
+{
+  "schema_version": "boothush.machine.v1",
+  "base": "idea0002-full-v18.lock.json",
+  "base_sha256": "4cd8e3703e81e8580cb5f8945a550abac7e1365384e48f4f65a961bc67b88b6e",
+  "hardware": [],
+  "donors": ["genesis", "pce"],
+  "boot_cpu": "genesis.cpu_m68000",
+  "windows": [
+    {"cpu":"genesis.cpu_m68000","target":"pce.vram_64k","base":2228224,"size":65536,"widths":[1,2,4]},
+    {"cpu":"genesis.cpu_m68000","target":"pce.vce_huc6260","base":2293760,"size":8},
+    {"cpu":"pce.cpu_huc6280","target":"pce.vdc_huc6270","base":57344,"size":4}
+  ],
+  "player": {
+    "cpu": "genesis.cpu_m68000", "memory": "genesis.svp_dram_128k",
+    "offset": 0, "port": 5242880, "video": "pce_genesis"
+  }
+}
+```
+
+Run `& $bh --board-validate boards/paired.bhm` if using the checkout's
+`boards` folder. Bind your guest images to the resulting board hash. See
+[paired video](machine-player.md#paired-video) for the register and timing
+contract. Selecting both donors alone leaves the default player mode intact.
 
 ## Growing the inventory
 

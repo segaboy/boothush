@@ -4,6 +4,7 @@
 // The same DIB renderer feeds play, stopped snapshots and replay sidecars.
 #include "board_activity.h"
 #include "board_model.h"
+#include <array>
 #include <chrono>
 #include <numeric>
 #include <tuple>
@@ -110,11 +111,41 @@ struct BoardPulse {
     }
 };
 
+// A publication supplies all completed dispatches since the last sample.
+// Group their cycle totals, not averages of frame percentages, in 50 ms
+// guest-time buckets. Gaps in publication leave empty buckets.
+struct BoardCycleHistory {
+    struct Sample {
+        uint64_t idle = 0, other = 0;
+        uint64_t total() const { return idle + other; }
+        double share() const { return total() ? double(other) / total() : 0; }
+    };
+    Sample previous{}, latest{};
+    std::array<Sample, 60> bars{};
+    uint64_t bucket = 0;
+
+    void sample(uint64_t ns, const IdleProfile &p) {
+        const auto now = ns / 50000000;
+        if (now < bucket || p.idle < previous.idle || p.other < previous.other) *this = {};
+        const auto delta = std::min<uint64_t>(now - bucket, bars.size());
+        if (delta) {
+            for (size_t i = delta; i < bars.size(); ++i) bars[i - delta] = bars[i];
+            std::fill(bars.end() - delta, bars.end(), Sample{});
+            bucket = now;
+        }
+        latest = {p.idle - previous.idle, p.other - previous.other};
+        previous = {p.idle, p.other};
+        bars.back().idle += latest.idle;
+        bars.back().other += latest.other;
+    }
+};
+
 class BoardDashboard {
     ActivityFrame frame_;
     JsonValue labels_;
     std::map<std::string, BoardPulse> events_, reads_, writes_;
     std::map<std::string, BoardPulse> stores_, replies_, traffic_;
+    std::map<std::string, BoardCycleHistory> cycle_history_;
     std::vector<size_t> cpu_order_, bank_order_;
     uint64_t ranked_ns_ = 0;
     int active_ = 0, pinned_ = 0;
@@ -427,8 +458,10 @@ public:
             }
             if (live_) elapsed_s_ = std::chrono::duration<double>(Clock::now() - start_).count();
         }
-        for (const auto &c : frame_.cpus)
+        for (const auto &c : frame_.cpus) {
             events_[c.id].sample(frame.time_ns, c.probed ? c.changes : c.writes);
+            if (detailed_ && c.profile.end) cycle_history_[c.id].sample(frame.time_ns, c.profile);
+        }
         for (const auto &b : frame_.banks) {
             reads_[b.id].sample(frame.time_ns, b.reads);
             writes_[b.id].sample(frame.time_ns, b.writes);

@@ -39,6 +39,7 @@
 #endif
 
 #include "board_dashboard.h"
+#include "board_display.h"
 
 namespace boothush::board {
 
@@ -49,7 +50,14 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled);
 
 // Optional owner-thread display. Only focused window messages feed the guest.
 class BoardPlayWindow {
+    Scanlines scanlines_ = Scanlines::off;
+    bool paired_ = false;
 public:
+    void set_display(bool paired, Scanlines mode) {
+        paired_ = paired;
+        scanlines_ = mode;
+    }
+    Scanlines scanlines() const { return scanlines_; }
     // Optional v10 play-port extension. Keep host aliases above the 16-bit guest word.
     static constexpr uint32_t look_up = 1024, look_down = 2048, look_center = 4096;
     static constexpr uint32_t look_mask = look_up | look_down | look_center;
@@ -79,7 +87,10 @@ public:
             err = "dashboard needs a 320x240 or 640x480 publication and an offscreen canvas";
             return false;
         }
-        latch(rgb, 320*scale, 240*scale);
+        if (!display_.latch(rgb.data(), 320*scale, 240*scale, paired_)) {
+            err = "unexpected display geometry";
+            return false;
+        }
         draw(canvas_.dc, 1920, h, dashboard_.detailed() ? 480 : 640);
         return canvas_.save(path, err);
     }
@@ -134,6 +145,8 @@ public:
         title += L"F / LCtrl fire  |  R restart  |  Esc quit";
         if (dashboard_.detailed()) title = dashboard_.title() + L"  |  Esc quit";
         if (configured_) title += L"  |  F2 panel  |  F11 size";
+        base_title_ = title + L"  |  F3 scanlines: ";
+        title = display_title();
         RECT area{};
         if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
             area = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
@@ -198,7 +211,7 @@ public:
     {
         if (!hwnd_ || width <= 0 || height <= 0 ||
             static_cast<uint64_t>(width) * height * 3 != rgb.size()) return;
-        latch(rgb, width, height);
+        if (!display_.latch(rgb.data(), width, height, paired_)) return;
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
         // A hidden HWND need not receive WM_PAINT. In the explicit profiling
         // mode, exercise the identical composition path in a private DIB.
@@ -330,8 +343,12 @@ private:
         m68k_pad_taps_ |= keys & ~pad_;
         pad_ = keys;
     }
-    std::vector<uint32_t> pixels_;
-    int width_ = 0, height_ = 0;
+    BoardDisplay display_;
+    std::wstring base_title_;
+    std::wstring display_title() const {
+        return base_title_ + (scanlines_ == Scanlines::off ? L"off" :
+                              scanlines_ == Scanlines::soft ? L"soft" : L"strong");
+    }
     uint32_t held_ = 0, taps_ = 0, m68k_taps_ = 0, turn_ = 0;
     uint32_t play_mask_ = 511;
     static constexpr uint32_t ctrl_fire = 1u << 18, mouse_fire = 1u << 19;
@@ -384,15 +401,6 @@ private:
         end_drag();
     }
 
-    void latch(const std::vector<uint8_t> &rgb, int width, int height) {
-        pixels_.resize(rgb.size() / 3);
-        for (size_t i = 0; i < pixels_.size(); ++i) {
-            pixels_[i] = (uint32_t(rgb[3*i]) << 16) | (uint32_t(rgb[3*i+1]) << 8) | rgb[3*i+2];
-        }
-        width_ = width;
-        height_ = height;
-    }
-
     void draw(HDC dc, int width, int height, int panel) {
         const bool wide = panel && dashboard_.detailed();
         const int fit = std::min(width/16, height/9);
@@ -402,19 +410,23 @@ private:
         const int x = wide ? (width-16*fit)/2 : (left-w)/2;
         const int y = (height-h)/2;
         if (wide) panel = fit*4;
-        if (width != w+panel || height != h || pixels_.empty())
+        if (width != w+panel || height != h || display_.empty())
             PatBlt(dc, 0, 0, width, height, BLACKNESS);
-        if (!pixels_.empty()) {
+        if (!display_.empty() && w > 0 && h > 0) {
+            const auto *scaled = (paired_ || scanlines_ != Scanlines::off)
+                               ? display_.render(w, h, scanlines_) : nullptr;
+            const int sw = scaled ? w : display_.width();
+            const int sh = scaled ? h : display_.height();
             BITMAPINFO dib{};
             dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            dib.bmiHeader.biWidth = width_;
-            dib.bmiHeader.biHeight = -height_;
+            dib.bmiHeader.biWidth = sw;
+            dib.bmiHeader.biHeight = -sh;
             dib.bmiHeader.biPlanes = 1;
             dib.bmiHeader.biBitCount = 32;
             dib.bmiHeader.biCompression = BI_RGB;
             SetStretchBltMode(dc, COLORONCOLOR);
             StretchDIBits(dc, x, y, w, h,
-                          0, 0, width_, height_, pixels_.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
+                          0, 0, sw, sh, scaled ? scaled : display_.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
         }
         if (panel) dashboard_.draw(dc, wide ? x+w : left, panel, wide ? h : height, wide ? y : 0);
     }
@@ -450,6 +462,14 @@ private:
             if (self->focused() && !(data & (1L << 30))) {
                 if (key == VK_ESCAPE) {
                     DestroyWindow(hwnd);
+                    return 0;
+                }
+                if (key == VK_F3) {
+                    auto &mode = self->scanlines_;
+                    mode = mode == Scanlines::off ? Scanlines::soft :
+                           mode == Scanlines::soft ? Scanlines::strong : Scanlines::off;
+                    SetWindowTextW(hwnd, self->display_title().c_str());
+                    InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
                 if (self->configured_ && (key == VK_F2 || key == VK_F11)) {

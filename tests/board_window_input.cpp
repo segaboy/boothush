@@ -56,6 +56,9 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled)
     switch (frame) {
     case 0:
         post(WM_SETFOCUS);
+        post(WM_KEYDOWN, VK_F3);
+        post(WM_KEYDOWN, VK_F3, 1L << 30); // auto-repeat must not change strength
+        post(WM_KEYUP, VK_F3);
         post(WM_KEYDOWN, VK_F2);
         post(WM_KEYDOWN, VK_F2, 1L << 30); // auto-repeat cannot toggle twice
         post(WM_KEYDOWN, VK_F2);

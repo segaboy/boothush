@@ -31,6 +31,7 @@
 #include "board_sh4.h"
 #include "board_spc700.h"
 #include "board_vdp.h"
+#include "board_pce_video.h"
 #include "board_z80.h"
 #include "nes_apu.h"
 #include "Moira.h"
@@ -58,6 +59,7 @@
 #include "board_play_sound.h"
 #include "board_stream_mix.h"
 #include "board_battery.h"
+#include "board_present.h"
 
 namespace fs = std::filesystem;
 
@@ -570,6 +572,8 @@ public:
     std::map<std::string, SimpleMailbox> extra_mailboxes;
 
     GenesisVdp vdp;
+    PceVideo pce_video;
+    bool pce_mixed = false, pce_vdc = false, pce_vce = false;
     bool vdp_present = false;
     bool ps1_gpu_present = false;
     bool pvr_present = false;
@@ -678,10 +682,12 @@ public:
     BoardPlayWindow *activity_view = nullptr;
     bool track_activity = false;
     bool extended_audio = false;
+    unsigned recording_seconds = 0;
     fs::path panel_frames_dir;
     std::map<std::string, uint64_t> store_counts;
     std::map<std::string, ActivityProbe> probes;
     std::map<std::string, JobProbe> jobs;
+    std::map<std::string, IdleProfile> idle_profiles;
     ActivityField phase, simulation;
     std::vector<ChipActivity> roster;
     bool detailed = false;
@@ -751,6 +757,20 @@ public:
             std::sort(roster.begin(), roster.end(), [](const auto &a, const auto &b){return a.id < b.id;});
         }
         for (const auto &[id, label] : labels.as_object()) {
+            if (label.has("idle_begin") || label.has("idle_end")) {
+                const auto &lo = label.at("idle_begin"), &hi = label.at("idle_end");
+                const auto extra = extra_cpus.find(id);
+                const bool active = (m68k_active && id == m68k_id) || (z80_active && id == z80_id) ||
+                    (cpu_6507_active && id == cpu_6507_id) || (cpu_nes_active && id == cpu_nes_id) ||
+                    (spc700_active && id == spc700_id) || (sh4_active && id == sh4_id) ||
+                    (extra != extra_cpus.end() && extra->second->active);
+                if (!active || !lo.is_int() || !hi.is_int() || lo.as_int() < 0 ||
+                    lo.as_int() >= hi.as_int() || hi.as_int() > (int64_t{1} << 32)) {
+                    err = "expected an active CPU and integer 0 <= idle_begin < idle_end <= 2^32 for " + id;
+                    return false;
+                }
+                idle_profiles[id] = {lo.as_u64(), hi.as_u64()};
+            }
             if (detailed && (label.has("request") || label.has("reply"))) {
                 auto &job = jobs[id];
                 if (!field(label.at("request"), id + " request", job.request) ||
@@ -806,6 +826,15 @@ public:
             f.gpu.vdp1_sprites = vdp1.sprites;
             f.gpu.sega32x = has_32x_video;
             f.gpu.overlay_swaps = vdp32x.swaps;
+            if (pce_mixed) {
+                f.gpu.pce_mixed = true;
+                f.gpu.scroll_x = pce_video.regs[7];
+                f.gpu.scroll_y = pce_video.regs[8];
+                f.gpu.vdc_writes = pce_video.vdc_writes;
+                f.gpu.vce_writes = pce_video.vce_writes;
+                f.gpu.vdp_ctrl_writes = vdp.ctrl_writes;
+                f.gpu.vdp_data_writes = vdp.data_writes;
+            }
         }
         auto cpu = [&](const std::string &id, const RationalClock &clock) {
             const auto writes = id == spc700_id ? spc700.store_count : store_counts[id];
@@ -813,6 +842,7 @@ public:
             f.cpus.push_back({id, clock.hz, clock.cycles, writes,
                               it == probes.end() ? writes : it->second.changes, it != probes.end()});
             if (auto job = jobs.find(id); job != jobs.end()) f.cpus.back().job = job->second.state;
+            if (auto p = idle_profiles.find(id); p != idle_profiles.end()) f.cpus.back().profile = p->second;
         };
         if (m68k_active) cpu(m68k_id, m68k_clock);
         if (cpu_6507_active) cpu(cpu_6507_id, cpu_6507_clock);
@@ -887,6 +917,12 @@ public:
             auto &row = doc["cpus"][cpu.id];
             row["clock_hz"] = cpu.hz;
             row["cycles"] = cpu.cycles;
+            if (cpu.profile.end) {
+                row["idle_begin"] = cpu.profile.begin;
+                row["idle_end"] = cpu.profile.end;
+                row["idle_cycles"] = cpu.profile.idle;
+                row["non_idle_cycles"] = cpu.profile.other;
+            }
             row["writes"] = cpu.writes;
             if (cpu.command_driven) row["commands"] = cpu.changes;
             else if (cpu.probed) row["changed_publications"] = cpu.changes;
@@ -1221,6 +1257,10 @@ public:
                 extra_mailboxes[id] = SimpleMailbox{};
             } else if (bk == "nes_apu") {
                 nes_apu_present = true;
+            } else if (bk == "pce_vdc" && id == "pce.vdc_huc6270") {
+                pce_vdc = true;
+            } else if (bk == "pce_vce" && id == "pce.vce_huc6260") {
+                pce_vce = true;
             } else if (bk == "genesis_vdp") {
                 vdp_present = true;
             } else if (bk == "ps1_gpu" && id == "ps1.gpu") {
@@ -1249,6 +1289,7 @@ public:
                 err = "player_io requires a complete 320x240 RGB332 surface in writable RAM";
                 return false;
             }
+            pce_mixed = port.at("video").as_string() == "pce_genesis";
             player_ram = &bank->second;
             player_offset = static_cast<size_t>(offset);
         }
@@ -1295,6 +1336,17 @@ public:
                 return false;
             }
             master_windows[w.master_id].push_back(std::move(w));
+        }
+
+        if (pce_vdc || pce_vce) {
+            auto *ram = banks.count("pce.vram_64k") ? &banks.at("pce.vram_64k") : nullptr;
+            if (pce_vdc && (!ram || ram->data.size() < 65536)) {
+                err = "PCE VDC requires 64 KiB VRAM";
+                return false;
+            }
+            pce_video.reset(pce_vdc ? ram->data.data() : nullptr, ram,
+                pce_mixed ? &banks.at("genesis.vram_64k") : nullptr,
+                pce_mixed ? &banks.at("genesis.cram_128b") : nullptr);
         }
 
         // Wire VDP directly to board's physical VRAM and CRAM banks (no duplicate store).
@@ -1565,6 +1617,8 @@ public:
         }
         if (player_ram && w->target_id == "board.player_io") {
             const auto off = addr - w->base;
+            if (play_bus && pce_mixed && width == 1 && off == 3)
+                return static_cast<uint8_t>(now_ns * 60 / 1000000000ULL);
             if (!play_bus || width != 1 || off > 1) {
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                               "read player buttons at +0 or +1", pc, addr, width, now_ns);
@@ -1681,6 +1735,19 @@ public:
             record_trace(now_ns, master, w->target_id, "spc_port_read", pc, addr, v, 1, waits_out,
                          "port=" + std::to_string(port));
             return v;
+        }
+        if ((pce_vdc && w->target_id == "pce.vdc_huc6270") ||
+            (pce_vce && w->target_id == "pce.vce_huc6260")) {
+            const bool is_vdc = w->target_id == "pce.vdc_huc6270";
+            const unsigned port = unsigned(addr - w->base);
+            if (width != 1 || port >= (is_vdc ? 4u : 8u)) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "expected PCE byte port", pc, addr, width, now_ns);
+                return 0;
+            }
+            auto data = is_vdc ? pce_video.read_vdc(port) : pce_video.read_vce(port);
+            record_trace(now_ns, master, w->target_id, "pce_video_read", pc, addr, data, width, waits_out);
+            return data;
         }
         if (w->target_id == "genesis.vdp_315_5313") {
             uint64_t rel = addr - w->base;
@@ -1923,10 +1990,27 @@ public:
         if (player_ram && w->target_id == "board.player_io") {
             constexpr size_t pixels = 320 * 240;
             const auto &ram = player_ram->data;
+            if (play_bus && pce_mixed && width == 1 && addr - w->base < 2) {
+                const auto layer = addr - w->base;
+                pce_video.set_gain(layer, static_cast<uint8_t>(val));
+                record_trace(now_ns, master, w->target_id, layer ? "vdp_gain" : "vce_gain",
+                             pc, addr, val, width, waits_out);
+                return;
+            }
+            if (play_bus && pce_mixed && width == 1 && addr - w->base == 3) {
+                pce_video.mixer = static_cast<uint8_t>(val);
+                record_trace(now_ns, master, w->target_id, "video_mix", pc, addr, val, width, waits_out);
+                return;
+            }
             if (!play_bus || width != 1 || addr - w->base != 2 ||
                 player_offset > ram.size() || pixels > ram.size() - player_offset) {
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
                               "publish the RGB332 surface with a byte write at +2", pc, addr, width, now_ns);
+                return;
+            }
+            if (pce_mixed) {
+                play_rgb = pce_video.compose(vdp);
+                publish_frame(*w, now_ns, pc, addr, val, width, waits_out);
                 return;
             }
             mark_bank_read(*player_ram, player_offset, pixels);
@@ -2099,6 +2183,20 @@ public:
             spc700.host_write_port(port, static_cast<uint8_t>(val & 0xFF));
             record_trace(now_ns, master, w->target_id, "spc_port_write", pc, addr, val & 0xFF, 1, waits_out,
                          "port=" + std::to_string(port));
+            return;
+        }
+        if ((pce_vdc && w->target_id == "pce.vdc_huc6270") ||
+            (pce_vce && w->target_id == "pce.vce_huc6260")) {
+            const bool is_vdc = w->target_id == "pce.vdc_huc6270";
+            const unsigned port = unsigned(addr - w->base);
+            if (width != 1 || port >= (is_vdc ? 4u : 8u)) {
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "expected PCE byte port", pc, addr, width, now_ns);
+                return;
+            }
+            if (is_vdc) pce_video.write_vdc(port, uint8_t(val));
+            else pce_video.write_vce(port, uint8_t(val));
+            record_trace(now_ns, master, w->target_id, "pce_video_write", pc, addr, val, width, waits_out);
             return;
         }
         if (w->target_id == "genesis.vdp_315_5313") {
@@ -2368,7 +2466,7 @@ public:
                 return true;
             }
             if (id == "nes.apu_2a03" && nes_apu_present) {
-                if (!nes_apu.capture(extended_audio)) {
+                if (!nes_apu.capture(extended_audio, recording_seconds)) {
                     err = "cannot allocate NES audio capture";
                     return false;
                 }
@@ -2667,7 +2765,7 @@ public:
                 cpu_nes_active = true;
                 const auto *apu_window = find_window(cpu_nes_id, 0x4015, 1);
                 if (nes_apu_present && apu_window && apu_window->target_id == "nes.apu_2a03") {
-                    if (!nes_apu.capture(extended_audio)) {
+                    if (!nes_apu.capture(extended_audio, recording_seconds)) {
                         err = "cannot allocate NES audio capture";
                         return false;
                     }
@@ -3251,7 +3349,8 @@ public:
     void maybe_capture_video_frame(uint64_t now_ns) {
         if (video_capture_fps == 0 || video_frames_dir.empty()) return;
         video_frames_due = static_cast<uint64_t>((static_cast<__uint128_t>(now_ns) * video_capture_fps) / 1000000000);
-        const unsigned limit = extended_audio ? 1800 : 1200;
+        const unsigned limit = recording_seconds ? recording_seconds * video_capture_fps
+                                                  : (extended_audio ? 1800 : 1200);
         while (captured_video_frames < video_frames_due && captured_video_frames < limit) {
             char name[32];
             std::snprintf(name, sizeof(name), "frame_%04u.ppm", captured_video_frames++);
@@ -3282,6 +3381,16 @@ public:
     std::string run(uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
         std::vector<ExtraCpu *> active;
         for (auto *cpu : extra_cpu_order) if (cpu->active) active.push_back(cpu);
+        // Bind once in scheduler slot order. No string lookup in the hot path.
+        std::vector<IdleProfile *> profiles;
+        if (!idle_profiles.empty()) {
+            auto bind = [&](const std::string &id) {
+                auto it = idle_profiles.find(id);
+                profiles.push_back(it == idle_profiles.end() ? nullptr : &it->second);
+            };
+            for (const auto *id : {&m68k_id, &cpu_6507_id, &spc700_id, &cpu_nes_id, &sh4_id, &z80_id}) bind(*id);
+            for (auto *cpu : active) bind(cpu->instance_id);
+        }
         BoardScheduler scheduler;
         if (m68k_active) scheduler.add(0, m68k_clock);
         if (cpu_6507_active) scheduler.add(1, cpu_6507_clock);
@@ -3417,6 +3526,15 @@ public:
                 }
             }
 
+            if (!profiles.empty() && profiles[chosen]) {
+                // The cores retain the instruction PC after step(). Use the
+                // selected clock's delta so MMIO and polling waits count once.
+                const uint32_t pc = chosen == 0 ? m68k->last_pc : chosen == 1 ? cpu_6507.instruction_pc :
+                    chosen == 2 ? spc700.instruction_pc : chosen == 3 ? cpu_nes.instruction_pc :
+                    chosen == 4 ? sh4.instruction_pc : chosen == 5 ? z80.instruction_pc :
+                    active[size_t(chosen - 6)]->current_pc();
+                profiles[chosen]->account(pc, master.clock->cycles - best.cycles);
+            }
             ++steps_completed;
             if (external) gates_changed = true;
             else scheduler.refresh();
@@ -3651,7 +3769,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     bool coalesce_polls = false;
     bool window_requested = false, check_stream = false, look_controls = false, gamepad = false;
     unsigned stem_seconds = 0;
+    unsigned recording_seconds = 0;
     bool dashboard = false;
+    Scanlines scanlines = Scanlines::off;
+    bool filter_set = false;
     std::string labels, dashboard_bmp, panel_frames, activity_json;
     std::set<std::string> mute_audio;
     std::vector<std::string> overlays;
@@ -3700,12 +3821,27 @@ static int run_custom_board(int argc, const char *const *argv) {
         }
         else if (arg == "--strict-full") strict_full = true;
         else if (arg == "--coalesce-polls") coalesce_polls = true;
+        else if (arg == "--scanlines" && i + 1 < argc) {
+            if (filter_set || !parse_scanlines(argv[++i], scanlines)) {
+                print_error_json("invalid_arguments", "supply --scanlines off|soft|strong once");
+                return 2;
+            }
+            filter_set = true;
+        }
         else if (arg == "--play-window") window_requested = true;
         else if (arg == "--gamepad") gamepad = true;
         else if (arg == "--look-controls") look_controls = true;
         else if (arg == "--check-stream") check_stream = true;
         else if (arg == "--long-audio" && !stem_seconds) stem_seconds = 30;
         else if (arg == "--extended-audio" && !stem_seconds) stem_seconds = 60;
+        else if (arg == "--capture-seconds" && i+1<argc && !stem_seconds) {
+            uint64_t seconds = 0;
+            if (!parse_board_number(argv[++i], seconds, 240) || !seconds) {
+                print_error_json("invalid_arguments", "--capture-seconds must be in 1..240");
+                return 2;
+            }
+            recording_seconds = stem_seconds = static_cast<unsigned>(seconds);
+        }
         else if (arg == "--dashboard") dashboard = true;
         else if (arg == "--dashboard-labels" && i + 1 < argc) labels = argv[++i];
         else if (arg == "--dashboard-bmp" && i + 1 < argc) dashboard_bmp = argv[++i];
@@ -3718,6 +3854,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     const bool capture_panel = !dashboard_bmp.empty() || !panel_frames.empty();
+    if (filter_set && !window_requested && dashboard_bmp.empty()) {
+        print_error_json("invalid_arguments", "--scanlines requires --play-window or --dashboard-bmp");
+        return 2;
+    }
     if (battery_spec.empty() != battery_path.empty()) {
         print_error_json("invalid_arguments", "--battery BANK:OFFSET:LENGTH requires --battery-file PATH and vice versa");
         return 2;
@@ -3783,6 +3923,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     CustomBoardMachine machine;
     machine.track_activity = track_activity;
     machine.extended_audio = stem_seconds == 60;
+    machine.recording_seconds = recording_seconds;
     machine.coalesce_polls = coalesce_polls;
     std::string err;
     if (!machine.init_from_lock(vr.lock_doc, err)) {
@@ -3904,6 +4045,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     BoardPlayWindow window;
+    window.set_display(machine.pce_mixed, scanlines);
     BoardPlaySound sound;
     if (capture_panel) {
         if (!window.configure_dashboard(labels, err)) {
@@ -3971,6 +4113,11 @@ static int run_custom_board(int argc, const char *const *argv) {
     JsonValue manifest;
     manifest["schema_version"] = "boothush.custom_run.v1";
     manifest["status"] = stop_status;
+    if (window_requested || (!dashboard_bmp.empty() && (filter_set || machine.pce_mixed))) {
+        manifest["presentation"]["scanlines"] = std::string(scanline_name(window.scanlines()));
+        manifest["presentation"]["source_width"] = int64_t(machine.pce_mixed ? 256 : machine.screen_width());
+        manifest["presentation"]["source_height"] = int64_t(machine.pce_mixed ? 224 : machine.screen_height());
+    }
     if (window_requested || check_stream) {
         manifest["play"]["input"] = window_requested ? "window_messages" : "headless";
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
@@ -4029,7 +4176,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         manifest["input_accounting"]["controls_reads"] = static_cast<int64_t>(machine.key_reads);
         if (machine.player_ram) {
             manifest["video"]["player_io"] = vr.lock_doc.at("guest_abi").at("player_io");
-            manifest["video"]["source_format"] = "RGB332";
+            manifest["video"]["source_format"] = machine.pce_mixed ? "PCE_VDC_GENESIS_VDP" : "RGB332";
             manifest["video"]["width"] = int64_t(machine.screen_width());
             manifest["video"]["height"] = int64_t(machine.screen_height());
         }
@@ -4154,6 +4301,14 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["devices"]["atari2600.tia_co10444"]["wsync_writes"] = static_cast<int64_t>(machine.tia.wsync_writes);
     manifest["devices"]["atari2600.tia_co10444"]["scanlines_rendered"] = static_cast<int64_t>(machine.tia.scanlines_rendered);
     manifest["devices"]["atari2600.tia_audio"]["audio_writes"] = static_cast<int64_t>(machine.tia.audio_writes);
+    if (machine.pce_vdc) {
+        auto &v = manifest["devices"]["pce.vdc_huc6270"];
+        v["writes"] = static_cast<int64_t>(machine.pce_video.vdc_writes);
+        v["scroll_x"] = static_cast<int64_t>(machine.pce_video.regs[7]);
+        v["scroll_y"] = static_cast<int64_t>(machine.pce_video.regs[8]);
+    }
+    if (machine.pce_vce)
+        manifest["devices"]["pce.vce_huc6260"]["writes"] = static_cast<int64_t>(machine.pce_video.vce_writes);
     manifest["devices"]["genesis.vdp_315_5313"]["ctrl_writes"] = static_cast<int64_t>(machine.vdp.ctrl_writes);
     manifest["devices"]["genesis.vdp_315_5313"]["data_writes"] = static_cast<int64_t>(machine.vdp.data_writes);
     manifest["devices"]["bank_selector_writes"] = static_cast<int64_t>(machine.bank_selector_writes);
@@ -4572,6 +4727,13 @@ static int run_custom_board(int argc, const char *const *argv) {
 
 extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {
     using namespace boothush::board;
+    if (argc > 1 && std::string_view(argv[1]) == "--board-present") {
+        try { return present_capture(argc, argv); }
+        catch (const std::exception &error) {
+            std::cerr << "board-present: " << error.what() << '\n';
+            return 2;
+        }
+    }
     try {
         return run_custom_board(argc, argv);
     } catch (const EvidenceWriteFailure &failure) {

@@ -10,7 +10,13 @@
 class NesApu {
 public:
     void set_pal(bool value) { pal=value; }
-    bool capture(bool extended=false) {capture_limit=44100u*(extended?60:30);try {pcm.reserve(capture_limit);} catch(...) {return false;}capture_enabled=true;return true;}
+    bool capture(bool extended=false, unsigned seconds=0) {
+        if (seconds>240) return false;
+        capture_limit=44100u*(seconds?seconds:(extended?60:30));
+        try {pcm.reserve(capture_limit);} catch(...) {return false;}
+        capture_enabled=true;
+        return true;
+    }
     void write(uint16_t addr,uint8_t value) {
         ++writes;
         if(addr>=0x4000 && addr<=0x4007) {

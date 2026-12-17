@@ -104,6 +104,38 @@ components, whole donor systems or the entire inventory. Set memory limits,
 wire a shared bank, add wait states or assign a page selector. The
 [format guide](docs/machines.md) explains automatic wiring and its limits.
 
+### Combine Genesis and TurboGrafx-16 video
+
+The [v18 machine example](docs/machines.md#genesis-and-turbografx-16) selects
+both complete donors. The HuC6270 scrolls a tile background, the HuC6260
+supplies its palette, and the Genesis VDP draws sprites and an overlay.
+The [player port](docs/machine-player.md#paired-video) publishes the result
+as a 4:3 frame. Use the [wide dashboard](docs/board-activity.md#wide-view)
+to see both video systems, RAM traffic and optional
+[CPU idle-loop profiles](docs/idle-profile.md) alongside the game.
+
+The player and [offline renderer](docs/machine-player.md#display-filter)
+scale the original paired 256×224 raster directly to the 4:3 game area.
+Add `--scanlines soft` to a custom play session or dashboard BMP capture.
+F3 cycles through soft, strong and off. Telemetry stays unfiltered.
+
+Paired video also supports a per-line Genesis Plane A scroll table and a
+guest-controlled additive mixer with black and white fades. Independent
+eight-bit gains on the TurboGrafx-16 and Genesis inputs allow crossfades
+under guest control. See the [port addresses and example](docs/machine-player.md#paired-video).
+Optional [paired raster tables](docs/machine-player.md#paired-raster-tables)
+let a guest scroll the VDC background and Genesis Plane B independently
+on every row. The board combines the two palettes for 15-bit color and
+can average both layers behind ordinary sprites and text.
+The independent [paired sprite color mode](docs/machine-player.md#paired-sprite-colors)
+uses the same board to display selected Genesis sprites in RGB555 or
+RGB666 with a guest-provided two-bit tone per pixel.
+
+Custom machines can select a larger read-only program ROM and map it into the address spaces
+of multiple processors. For longer sequences use `--capture-seconds N` with
+an evidence directory to bound both sound and video recording at up to
+240 seconds. Allow enough disk space for every uncompressed panel image.
+
 ## Package a game for a console
 
 Name your console in a `.bhm`, then build a **BootHush Cartridge** (`.bhc`).
@@ -182,12 +214,13 @@ build, optional shared library and host limitations.
 
 ## What the numbers mean
 
-The v17 inventory has **254 entries from 26 donor systems and board helpers**.
-BootHush recognizes implementations for **229**. The count includes memory,
-bridges and subfunctions. It measures available models. It says nothing
-about how much work a particular game assigns to each chip.
+The v17 and v18 inventories each have **254 entries from 26 donor systems
+and board helpers**. BootHush recognizes **231** implementations in v18,
+including the two TurboGrafx-16 video models. The v17 examples retain
+their original locks and **229** implementations. These counts include
+memory, bridges and subfunctions.
 
-- **25 entries lack a backend.** Use `--strict-full` to reject boards with
+- **23 entries in v18 lack a backend.** Use `--strict-full` to reject boards with
   unsupported entries. Check runtime evidence for actual processor, memory,
   video and sound activity.
 - Some devices require a specific group of processors, banks and registers.

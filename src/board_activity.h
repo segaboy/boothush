@@ -63,6 +63,19 @@ struct GpuActivity {
     uint64_t overlay_swaps = 0;
     bool ta = false;
     uint64_t ta_triangles = 0, ta_pixels = 0, ta_tiles = 0, ta_texture_reads = 0;
+    bool pce_mixed = false;
+    uint16_t scroll_x = 0, scroll_y = 0;
+    uint64_t vdc_writes = 0, vce_writes = 0, vdp_ctrl_writes = 0, vdp_data_writes = 0;
+};
+
+// Classify completed dispatches by their instruction address. A zero end
+// means that this processor did not opt into idle-loop profiling.
+struct IdleProfile {
+    uint64_t begin = 0, end = 0;
+    uint64_t idle = 0, other = 0;
+    void account(uint32_t pc, uint64_t elapsed) {
+        (pc >= begin && pc < end ? idle : other) += elapsed;
+    }
 };
 
 // Immutable by convention after publication. Counts are cumulative since
@@ -73,6 +86,7 @@ struct CpuActivity {
     bool probed = false;
     JobActivity job{};
     bool command_driven = false; // changes counts commands, cycles is a parent-clock subset
+    IdleProfile profile{};
 };
 
 struct BankActivity {
