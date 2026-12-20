@@ -2,7 +2,8 @@
 
 The [cartridge SDK](cartridges.md) and optional console names apply to
 custom boards. [Polling acceleration and verification suites](cli-reference.md#headless-custom-board-checks)
-also target custom boards. Fixed-profile ClasSICK jobs retain their
+and the [dual playthrough SDK](machine-sdk.md#dual-playthrough) also
+target custom boards. Fixed-profile ClasSICK jobs retain their
 existing inputs, clock behavior and capture commands.
 For a [portable Desktop](desktop.md) build, use the CLI in
 `BootHush/App/bin/` for those jobs. The top-level `BootHush.exe` or

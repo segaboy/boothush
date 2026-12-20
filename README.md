@@ -169,7 +169,9 @@ and use `--warp-idle --skip-media` to check guest state. Use
 `--verify-suite` to run independent cases in parallel. For visual and
 audio checks, `--inspect-snes` reads an offline reference dump and
 `--compare-snes` measures differences against either a recording or a
-running custom board. See the [command reference](docs/cli-reference.md#headless-custom-board-checks)
+running custom board. Use [dual playthrough](docs/machine-sdk.md#dual-playthrough)
+to stream live reference frames directly into a second guest run, compare
+selected scenes and locate the worst matching frames. See the [command reference](docs/cli-reference.md#headless-custom-board-checks)
 for the input formats and timing limits.
 
 ### See input reach a guest

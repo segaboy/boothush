@@ -61,6 +61,13 @@ event, a possible change from another processor or the next tick of a
 polled 60 Hz counter bounds the jump. Inputs and observed writes break
 the wait. Polling the microsecond timer prevents a jump.
 
+An idle 68000 loop that only reads immutable boot ROM and the 60 Hz
+clock can advance to its next timer or input boundary even while a worker
+is busy. Reading ordinary RAM or a device cancels that optimization. A
+worker may follow the primary timer boundary when its readable windows
+are isolated from other writers. Possible shared writes, unsupported
+devices and aliases keep the conservative scheduling barrier.
+
 Do not label delay loops with register countdowns, arithmetic work or
 code whose result depends on how many times a loop runs. The scheduler
 cannot prove that a supplied range is safe. A bad range can change the

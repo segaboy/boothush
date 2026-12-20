@@ -69,6 +69,56 @@ or comparison still needs the sampled pictures even with `--skip-video`.
 `--video-fps` can be used with `--evidence`, `--video-rgb` or
 `--compare-snes`. Use new output paths and keep private captures outside Git.
 
+### Live source and port
+
+Use [dual_playthrough](machine-sdk.md#dual-playthrough) for two concurrent,
+headless programs. The source adapter supplies the reference frames. The
+custom board executes its own guest instructions and controller script.
+Both run as fast as the host and the slower participant permit. The adapter
+belongs with the source platform or game. BootHush does not execute arbitrary
+commands from a cartridge, JSON suite or board definition.
+
+For a binary-safe shell on Linux, a one-second run has this shape.
+
+~~~sh
+source-adapter --frames 60 | boothush --machine custom --board board.bhm \
+  --images images.json --ticks 50000000 --until-us 1001000 --timeout-ms 30000 \
+  --compare-snes - --snes-range first:0:0:60 --snes-audio --capture-seconds 2
+~~~
+
+Use the SDK on Windows to avoid text conversion by the shell and on either
+host to check both exit codes under a shared timeout. Each source packet
+contains **172,032** bytes of packed RGB24 at 256 by 224 followed by
+**2,940** bytes of stereo S16LE PCM (735 pairs at 44.1 kHz). Include the
+PCM block even when audio comparison is disabled. The first packet is
+frame zero. Supply exactly `floor((60 * until_us - 1) / 1000000)` frames
+and close the stream. The reader rejects missing, partial or extra data.
+The producer must send diagnostics on stderr. Use separate translated
+controller schedules for each machine and start at the same scene.
+
+- `--snes-stride N` compares frames 0, N, 2N and so on from the full
+  timeline. Configure the same sample interval on the producer. Both guests
+  still execute the intervening frames. For N greater than one use
+  `--skip-audio` and omit `--snes-audio`. `frames_compared` counts actual
+  samples. Requested ranges always use the original frame numbers.
+- Live ranges require equal offsets, no alternate directory and at least
+  one sampled frame. With no explicit ranges the comparator covers the
+  entire timeline. Overlapping ranges can share the same pixel calculations.
+  Offline captures still allow arbitrary offsets.
+- `--snes-audio --capture-seconds N` sets the mix buffer without writing
+  frames or WAVs. Allow room for the entire comparison, up to 240 seconds.
+  The live run rejects incomplete audio. For longer video checks, disable
+  audio. `--snes-report` writes just the measurements.
+- The pipe excludes battery files, evidence directories, raw RGB outputs
+  and parallel suite cases. One comparison worker consumes an ordered queue
+  of up to eight port images. The scheduler pauses when this queue fills.
+  Unaligned scenes need a different input schedule or an offline comparison.
+- Each segment identifies the first different port frame when present and
+  the worst source and port frames by mean absolute channel error. Ties
+  retain the earliest frame. `status: ok` means the measurements completed.
+  Set acceptance thresholds in the game test and inspect local differences
+  even when aggregate image agreement is high.
+
 ### SNES dump inspection and comparison
 
 The standalone commands read existing captures. They require no machine

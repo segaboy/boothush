@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sdk"))
@@ -15,6 +17,67 @@ from boothush import BoardError, BootHush
 CPU = "atari7800.cpu_6502c"
 RAM = "dreamcast.main_ram_16m"
 LOCK = ROOT / "boards" / "idea0002-full-v17.lock.json"
+
+
+class DualPlaythroughTests(unittest.TestCase):
+    """Exercise real process and pipe lifetimes with a stand-in for the CLI."""
+
+    VALID = {"snes_comparison": {"status": "ok", "segments": {"scene": {"frames_compared": 1}}}}
+
+    def setUp(self):
+        self.bh = BootHush(sys.executable)
+        self.port = ["--board", Path("test dir") / "test.bhm", "--snes-range", "scene:0:0:1"]
+
+    def paired(self, source, consumer, timeout=10):
+        run = subprocess.run
+
+        def test_cli(args, **kwargs):
+            self.assertEqual(args, [str(self.bh.executable), "--machine", "custom",
+                                    *map(str, self.port), "--compare-snes", "-"])
+            return run([sys.executable, "-c", "import sys; " + consumer], **kwargs)
+
+        with patch("boothush.subprocess.run", side_effect=test_cli):
+            return self.bh.dual_playthrough([sys.executable, "-c", "import sys; " + source],
+                                            self.port, timeout=timeout)
+
+    def test_binary_pipe_and_bounded_diagnostics(self):
+        result = self.paired(
+            "sys.stderr.write('a' * 200000 + 'done'); sys.stdout.buffer.write(bytes(range(256)) * 5000)",
+            f"assert sys.stdin.buffer.read() == bytes(range(256)) * 5000; print({json.dumps(self.VALID)!r})")
+        info = result["dual_playthrough"]
+        self.assertTrue(info["source_stderr_truncated"])
+        self.assertEqual(len(info["source_stderr"]), 4096)
+        self.assertTrue(info["source_stderr"].endswith("done"))
+        self.assertEqual(info["source_exit_code"], 0)
+        self.assertGreater(info["wall_seconds"], 0)
+
+    def test_errors_from_either_process(self):
+        with self.assertRaises(BoardError) as error:
+            self.paired("sys.stderr.write('bad input'); sys.exit(7)",
+                        f"sys.stdin.buffer.read(); print({json.dumps(self.VALID)!r})")
+        self.assertEqual(error.exception.returncode, 7)
+        self.assertIn("bad input", error.exception.stderr)
+        with self.assertRaises(BoardError) as error:
+            self.paired("import time; time.sleep(60)", """print('{"error":"bad range"}'); sys.exit(2)""")
+        self.assertEqual(error.exception.report["error"], "bad range")
+        self.assertNotEqual(error.exception.report["dual_playthrough"]["source_exit_code"], 0)
+        with self.assertRaisesRegex(BoardError, "incomplete"):
+            self.paired("pass", "print('{}')")
+
+    def test_deadline_reaps_blocked_reader_and_writer(self):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.paired("import time; time.sleep(60)", "sys.stdin.buffer.read()", timeout=.25)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.paired("import time; time.sleep(60)", f"print({json.dumps(self.VALID)!r})", timeout=.5)
+
+    def test_reject_ambiguous_commands(self):
+        with self.assertRaises(ValueError):
+            self.bh.dual_playthrough("source arg", self.port)
+        for arg in ("--machine", "--compare-snes", "--play-window", "--gamepad"):
+            with self.assertRaises(ValueError):
+                self.bh.dual_playthrough(["source"], [*self.port, arg])
+        with self.assertRaises(ValueError):
+            self.bh.dual_playthrough(["source"], self.port, timeout=float("inf"))
 
 
 class MachineSDKTests(unittest.TestCase):
@@ -127,6 +190,16 @@ class MachineSDKTests(unittest.TestCase):
         self.assertEqual(live["segments"]["white"]["pixel_fraction_exact"], 1)
         self.assertEqual(json.loads(report.read_bytes()), live)
         self.assertEqual(self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1"), live)
+        # One RGB frame and 735 silent stereo samples. A truncated packet
+        # must fail even if the producer exits successfully.
+        source = [sys.executable, "-c", "import sys; sys.stdout.buffer.write("
+                  "b'\\xff' * (256 * 224 * 3) + bytes(735 * 4))"]
+        port = ["--board", self.board, "--images", self.images, "--ticks", 100000,
+                "--timeout-ms", 5000, "--until-us", 20000, "--snes-range", "white:0:0:1"]
+        pair = self.bh.dual_playthrough(source, port, timeout=10)
+        self.assertEqual(pair["snes_comparison"]["segments"], live["segments"])
+        with self.assertRaises(BoardError):
+            self.bh.dual_playthrough([sys.executable, "-c", "print('short')"], port, timeout=10)
         suite = self.root / "suite.json"
         case = dict(name="white", argv=["--board", str(self.board), "--images", str(self.images),
                                         "--ticks", "100", "--timeout-ms", "5000"],

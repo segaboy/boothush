@@ -74,7 +74,7 @@ inline void validate(const JsonValue &suite) {
         for (const auto &arg : args) {
             if (!arg.is_string() || arg.as_string().find('\0') != std::string::npos)
                 throw std::invalid_argument(name + ": argv must contain strings without NULs");
-            if (forbidden.contains(arg.as_string()))
+            if (forbidden.contains(arg.as_string()) || arg.as_string() == "-")
                 throw std::invalid_argument(name + ": unavailable in a headless suite: " + arg.as_string());
         }
     }

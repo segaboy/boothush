@@ -63,7 +63,7 @@
 #include "board_stream_mix.h"
 #include "board_battery.h"
 #include "board_present.h"
-#include "board_snes_compare.h"
+#include "board_snes_live.h"
 #include "board_verify_suite.h"
 
 namespace fs = std::filesystem;
@@ -333,6 +333,8 @@ public:
     void reset_cpu();
     unsigned step_one();
     void bind_write_counter(uint64_t *w) { ram_.set_writes(w); }
+    uint64_t idle_rom_end = UINT64_MAX;
+    const AddrWindow *idle_rom_window = nullptr;
 
 private:
     CustomBoardMachine &board_;
@@ -734,6 +736,7 @@ public:
     std::ofstream video_rgb_out;
     bool video_rgb_crop_256 = false;
     std::unique_ptr<SnesComparator> snes_comparator;
+    std::unique_ptr<SnesLiveStream> snes_pipe;
     std::string snes_compare_error;
     uint8_t step_io_reads = 0;
     uint64_t step_bus_writes = 0;
@@ -1621,6 +1624,12 @@ public:
 
         waits_out = w->wait_states;
         if (w->via_id == "board.addr_decoder_m68k") ++decoder_transactions;
+        // A timer-only wait may run ahead of an active peer. Every other
+        // decoded read disqualifies it, even one with no side effects.
+        if (warp_idle && !(m68k && m68k->idle_rom_window == w) &&
+            !(player_ram && play_bus && pce_mixed && width == 1 &&
+              addr - w->base == 3 && w->target_id == "board.player_io"))
+            step_io_reads |= 16;
 
         // Banked window out-of-range check BEFORE side effects
         if (w->bank_count > 0 && w->bank_size > 0) {
@@ -3476,6 +3485,9 @@ public:
             : (recording_seconds ? recording_seconds * video_capture_fps : (extended_audio ? 1800 : 1200));
         while (captured_video_frames < video_frames_due && captured_video_frames < limit) {
             const uint32_t frame_idx = captured_video_frames++;
+            const auto requested_ns = next_video_capture_ns;
+            next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
+            if (snes_pipe && frame_idx % snes_comparator->stride != 0) continue;
             auto comp_rgb = render_composited_rgb();
             const uint32_t sw = screen_width();
             const uint32_t sh = screen_height();
@@ -3486,7 +3498,7 @@ public:
                 write_ppm_file(video_frames_dir / name, sw, sh, comp_rgb, dummy_sha);
                 JsonValue sample;
                 sample["file"] = name;
-                sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
+                sample["requested_ns"] = static_cast<int64_t>(requested_ns);
                 sample["observed_ns"] = static_cast<int64_t>(now_ns);
                 if (ps1_gpu_present || player_ram) sample["publication"] = play_frames;
                 sample["sha256"] = dummy_sha;
@@ -3518,11 +3530,12 @@ public:
                 }
                 if (!video_rgb_out) throw EvidenceWriteFailure{video_rgb_path};
             }
-            if (snes_comparator &&
+            if (snes_pipe) {
+                snes_pipe->submit(frame_idx, sw, sh, std::move(comp_rgb));
+            } else if (snes_comparator &&
                 !snes_comparator->observe_frame(frame_idx, comp_rgb.data(), sw, sh, snes_compare_error)) {
                 throw std::runtime_error(snes_compare_error);
             }
-            next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
         }
         if (captured_video_frames == limit)
             next_video_capture_ns = ((video_frames_due + 1) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
@@ -3550,6 +3563,7 @@ public:
     // the timer, input changes and writes by other processors.
     struct WarpSlot {
         bool eligible = false, settled = false, at_anchor = false;
+        bool timer_capable = false, timer_only = false, primary_only = false;
         uint32_t streak = 0, anchor_pc = 0;
         uint64_t anchor_cycles = 0, period = 0, wake_ns = UINT64_MAX;
         uint64_t wake_epoch = 0;
@@ -3629,6 +3643,45 @@ public:
                         counts.insert(&b->second.write_count);
                 }
                 ws.watched.assign(counts.begin(), counts.end());
+                // FlatMemory rejects overlapping windows. Restrict fast
+                // reads in a timer-only poll to the immutable boot ROM.
+                if (s == 0 && (skip_audio || m68k_audio_ticks.empty())) {
+                    for (const auto &w : master_windows[ids[s]]) {
+                        auto b = banks.find(w.target_id);
+                        if (w.allow_read && !w.base && !w.bank_count && !w.bank_register &&
+                            !w.bank_size && !w.alias_mask && w.cartridge == CartridgeBus::Kind::None &&
+                            b != banks.end() && b->second.read_only && profiles[s]->end <= w.size) {
+                            m68k->idle_rom_end = w.size;
+                            m68k->idle_rom_window = &w;
+                            ws.timer_capable = true;
+                        }
+                    }
+                }
+                // Workers polling local memory or a private latch need
+                // only the primary clock if no other worker can write a
+                // readable target. Unknown devices retain the full barrier.
+                ws.primary_only = s != 0 && on[0] && controlled.empty() && !sh4_active;
+                if (!ws.primary_only) continue;
+                for (const auto &w : master_windows[ids[s]]) if (w.allow_read) {
+                    // Video ports can also modify backing memory indirectly.
+                    if (w.cartridge != CartridgeBus::Kind::None ||
+                        w.target_id.find(".vram") != std::string::npos ||
+                        w.target_id.find(".cram") != std::string::npos ||
+                        (!banks.count(w.target_id) && !extra_mailboxes.count(w.target_id) &&
+                         w.target_id != "board.bridge_m68k_to_z80" && !is_output_only_target(w.target_id)))
+                        ws.primary_only = false;
+                    for (int writer : scheduled) if (writer && size_t(writer) != s) {
+                        for (const auto &out : master_windows[ids[size_t(writer)]]) {
+                            if (!out.allow_write) continue;
+                            if (out.target_id == w.target_id || out.target_id == w.via_id ||
+                                (!banks.count(out.target_id) && !extra_mailboxes.count(out.target_id) &&
+                                 !bank_selectors.count(out.target_id) && !is_output_only_target(out.target_id) &&
+                                 out.target_id != "board.bridge_m68k_to_z80"))
+                                ws.primary_only = false;
+                        }
+                    }
+                    if (!ws.primary_only) break;
+                }
             }
         }
         auto wake_epoch = [&](const WarpSlot &ws) {
@@ -3737,7 +3790,15 @@ public:
                 if (ws.settled && ws.at_anchor && dispatch_ns < ws.wake_ns &&
                     wake_epoch(ws) == ws.wake_epoch) {
                     uint64_t target = std::min(next_event_ns, ws.wake_ns);
-                    for (int s : scheduled) {
+                    // A settled ROM loop polling only the 60 Hz clock
+                    // cannot observe another CPU. A worker isolated from
+                    // its peers can also skip to that primary timer edge.
+                    const bool timer_wait = ws.timer_only && ws.wake_ns != UINT64_MAX;
+                    const auto &primary = warp[0];
+                    const bool primary_wait = ws.primary_only && primary.settled &&
+                        primary.timer_only && primary.wake_ns != UINT64_MAX;
+                    if (primary_wait) target = std::min(target, primary.wake_ns);
+                    if (!timer_wait && !primary_wait) for (int s : scheduled) {
                         if (s == chosen) continue;
                         const auto &other = warp[size_t(s)];
                         const uint64_t horizon = other.settled && wake_epoch(other) == other.wake_epoch
@@ -3850,7 +3911,9 @@ public:
                             ws.wake_ns = UINT64_MAX;
                             ws.anchor_pc = pc;
                             ws.period = 0;
+                            ws.timer_only = ws.timer_capable;
                         }
+                        if (step_io_reads & (2 | 4 | 8 | 16)) ws.timer_only = false;
                         if ((step_io_reads & 1) && ws.wake_ns == UINT64_MAX) {
                             const uint64_t tick = dispatch_ns * 60 / 1000000000ULL + 1;
                             ws.wake_ns = (tick * 1000000000ULL + 59) / 60;
@@ -3931,7 +3994,10 @@ unsigned BoardM68k::step_one() {
 
 moira::u8 BoardM68k::read8(moira::u32 addr) const {
     uint32_t fast;
-    if (!board_.fault.active && ram_.read(addr & 0xffffffu, 1, fast)) return static_cast<moira::u8>(fast);
+    if (!board_.fault.active && ram_.read(addr & 0xffffffu, 1, fast)) {
+        if ((addr & 0xffffffu) >= idle_rom_end) board_.step_io_reads |= 16;
+        return static_cast<moira::u8>(fast);
+    }
     uint32_t waits = 0;
     uint32_t v = board_.bus_read(master_id_, addr & 0xFFFFFFu, 1, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
@@ -3941,8 +4007,10 @@ moira::u8 BoardM68k::read8(moira::u32 addr) const {
 }
 moira::u16 BoardM68k::read16(moira::u32 addr) const {
     uint32_t fast;
-    if (!board_.fault.active && ram_.read(addr & 0xffffffu, 2, fast))
+    if (!board_.fault.active && ram_.read(addr & 0xffffffu, 2, fast)) {
+        if ((addr & 0xffffffu) >= idle_rom_end) board_.step_io_reads |= 16;
         return static_cast<moira::u16>((fast << 8) | (fast >> 8));
+    }
     uint32_t waits = 0;
     uint32_t v = board_.bus_read(master_id_, addr & 0xFFFFFFu, 2, true, waits);
     const_cast<BoardM68k *>(this)->wait_cycles += waits;
@@ -4100,6 +4168,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t video_fps = 0;
     bool warp_idle = false, skip_audio = false, skip_video = false;
     bool rgb_256 = false, snes_audio = false;
+    uint64_t snes_stride = 0;
     std::string idle_labels, rgb_path, dump_dir, snes_report;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
@@ -4134,6 +4203,12 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--skip-media") skip_audio = skip_video = true;
         else if (arg == "--video-rgb-256") rgb_256 = true;
         else if (arg == "--snes-audio") snes_audio = true;
+        else if (arg == "--snes-stride" && i + 1 < argc) {
+            if (snes_stride || !parse_board_number(argv[++i], snes_stride, 216000) || !snes_stride) {
+                print_error_json("invalid_arguments", "supply --snes-stride once, in 1..216000");
+                return 2;
+            }
+        }
         else if (arg == "--idle-range" && i + 1 < argc) idle_ranges.emplace_back(argv[++i]);
         else if (arg == "--snes-range" && i + 1 < argc) snes_ranges.emplace_back(argv[++i]);
         else if ((arg == "--idle-labels" || arg == "--video-rgb" || arg == "--compare-snes" ||
@@ -4210,6 +4285,13 @@ static int run_custom_board(int argc, const char *const *argv) {
 
     const bool capture_panel = !dashboard_bmp.empty() || !panel_frames.empty();
     const bool capture_stream = !rgb_path.empty() || !dump_dir.empty();
+    const bool live_snes = dump_dir == "-";
+    if ((snes_stride && !live_snes) ||
+        (live_snes && (!until_us || !rgb_path.empty() || !evidence_dir.empty() || !battery_path.empty()))) {
+        print_error_json("invalid_arguments", "--compare-snes - requires --until-us and excludes evidence, RGB files and saves. "
+                         "--snes-stride requires a live source");
+        return 2;
+    }
     if (!video_fps && capture_stream) video_fps = 60;
     if ((rgb_256 && rgb_path.empty()) ||
         (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_ranges.empty())) ||
@@ -4257,7 +4339,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         return 2;
     }
     if (board_path.empty() || images_path.empty() || ticks == 0 || timeout_ms == 0 ||
-        ((stem_seconds || (video_fps && !capture_stream) || !panel_frames.empty()) && evidence_dir.empty()) ||
+        (((stem_seconds && !snes_audio) || (video_fps && !capture_stream) || !panel_frames.empty()) && evidence_dir.empty()) ||
         inspect_specs.size() > 128 || overlays.size() > 128) {
         print_error_json("invalid_arguments",
                          "usage: --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json] "
@@ -4393,6 +4475,8 @@ static int run_custom_board(int argc, const char *const *argv) {
         auto &comp = *machine.snes_comparator;
         comp.default_dump_dir = board_path_utf8(dump_dir);
         comp.compare_audio = snes_audio;
+        comp.live = live_snes;
+        comp.stride = snes_stride ? static_cast<uint32_t>(snes_stride) : 1;
         for (const auto &spec : snes_ranges) {
             SnesCompareRange range;
             if (!SnesComparator::parse_range_spec(spec, comp.default_dump_dir, range, err)) {
@@ -4503,7 +4587,10 @@ static int run_custom_board(int argc, const char *const *argv) {
         machine.activity_view = &window;
         window.activity(machine.activity_frame(0));
     }
+    if (live_snes)
+        machine.snes_pipe = std::make_unique<SnesLiveStream>(*machine.snes_comparator, timeout_ms);
     std::string stop_status = machine.run(ticks, timeout_ms, until_us);
+    if (machine.snes_pipe) machine.snes_pipe->finish();
     if (machine.video_rgb_out.is_open()) {
         machine.video_rgb_out.close();
         if (!machine.video_rgb_out) throw EvidenceWriteFailure{machine.video_rgb_path};

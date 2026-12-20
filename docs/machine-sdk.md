@@ -139,3 +139,47 @@ checks = bh.verify_suite(suite_path, jobs=2, timeout=180)
 The frame dimensions default to 256 × 224. Omit `port_wav` and the
 audio bounds for a video-only check. Paths in suite arguments use
 the caller's working directory.
+
+### Dual playthrough
+
+Use `bh.dual_playthrough(source_argv, port_argv, timeout=120)` to run a
+trusted source emulator and a custom board together. The SDK connects
+the source's binary stdout directly to the board's stdin through an OS
+pipe. It launches both commands without a shell. Supply the source
+executable and its arguments in the first list. In the second, supply
+custom board options only. The SDK adds `--machine custom` and
+`--compare-snes -`. Both processes use the caller's working directory.
+
+For example, configure the source adapter to emit 60 consecutive frames
+starting at frame zero and map the same controller actions to each guest.
+Use the frame timing and button layout of each platform when preparing
+`source_argv` and `port_input`.
+
+```python
+result = bh.dual_playthrough(
+    source_argv,
+    ["--board", machine, "--images", images, "--input", port_input,
+     "--ticks", 50000000, "--timeout-ms", 30000, "--until-us", 1001000,
+     "--warp-idle", "--idle-labels", labels,
+     "--snes-range", "opening:0:0:60", "--snes-audio"],
+    timeout=45,
+)
+opening = result["snes_comparison"]["segments"]["opening"]
+print(opening["frames_compared"], opening["mean_abs_channel_error_0_to_255"])
+print(result["dual_playthrough"]["wall_seconds"])
+```
+
+For each frame write 256 × 224 packed RGB24 pixels in row order, then
+735 stereo S16LE sample pairs at 44.1 kHz. Include the audio block even
+for video-only comparisons. Write diagnostics to stderr. The SDK keeps
+the final 4,096 bytes as UTF-8 in `dual_playthrough.source_stderr` and
+records `source_stderr_truncated` and `source_exit_code`. Keep reports
+private if diagnostic text includes local paths.
+
+The single wall-clock timeout in seconds covers both processes. A
+`subprocess.TimeoutExpired` stops the pair. A failed runner, invalid
+manifest or incomplete comparison raises `BoardError`. Check its
+`report` for native diagnostics and the source exit code. A successful
+comparison means the requested measurements ran. Apply game-specific
+thresholds to the recorded metrics to decide whether a difference is a
+regression.

@@ -425,6 +425,8 @@ struct SnesCompareRange {
     uint64_t exact_pixels = 0;
     uint64_t q3_pixels = 0;
     uint32_t max_channel_err = 0;
+    uint32_t first_different = UINT32_MAX, worst_frame = 0;
+    uint64_t worst_abs = 0;
     std::array<bool, 256> port_peaks{};
     std::array<bool, 256> snes_peaks{};
     uint64_t port_prev_sum = 0, snes_prev_sum = 0;
@@ -437,6 +439,9 @@ public:
     std::filesystem::path default_dump_dir;
     std::vector<SnesCompareRange> ranges;
     bool compare_audio = false;
+    bool live = false;
+    uint32_t stride = 1, live_frames = 0;
+    std::vector<double> source_envelopes;
     uint32_t audio_first = 0;
     uint32_t audio_count = 0;
     std::array<uint8_t, 256> q3_lut{};
@@ -503,6 +508,19 @@ public:
     bool open(uint32_t max_port_frames, std::string &err) {
         namespace fs = std::filesystem;
         std::error_code ec;
+        if (live) {
+            if (!max_port_frames || !stride || (stride != 1 && compare_audio)) {
+                err = "live comparison requires a whole 60 Hz sample and stride 1 for audio";
+                return false;
+            }
+            live_frames = max_port_frames;
+            if (ranges.empty()) {
+                SnesCompareRange r;
+                r.name = "full";
+                r.count = live_frames;
+                ranges.push_back(std::move(r));
+            }
+        }
         if (ranges.empty()) {
             const fs::path frames_path = default_dump_dir / "frames.rgb";
             if (!fs::is_regular_file(frames_path, ec)) {
@@ -530,6 +548,15 @@ public:
                 return false;
             }
             if (r.dump_dir.empty()) r.dump_dir = default_dump_dir;
+            if (live) {
+                if (r.dump_dir != default_dump_dir || r.snes_first != r.port_first ||
+                    r.count + r.port_first > live_frames ||
+                    ((uint64_t(r.port_first) + stride - 1) / stride) * stride >= r.port_first + r.count) {
+                    err = "live ranges need aligned timelines, at least one sample and no alternate dump";
+                    return false;
+                }
+                continue;
+            }
             const fs::path fp = r.dump_dir / "frames.rgb";
             const uint64_t sz = fs::file_size(fp, ec);
             if (ec || (sz % SnesDumpLayout::kFrameBytes) != 0) {
@@ -557,57 +584,86 @@ public:
     }
 
     uint32_t max_requested_port_frame() const {
+        if (live) return live_frames;
         uint32_t m = 0;
         for (const auto &r : ranges) m = std::max(m, r.port_first + r.count);
         return m;
     }
 
-    bool observe_frame(uint32_t port_frame_idx, const uint8_t *port_rgb, uint32_t w, uint32_t h, std::string &err) {
-        for (auto &r : ranges) {
-            if (port_frame_idx < r.port_first || port_frame_idx >= r.port_first + r.count) continue;
-            const uint32_t offset = port_frame_idx - r.port_first;
-            const uint32_t snes_idx = r.snes_first + offset;
-            if (r.snes_buf.size() != SnesDumpLayout::kFrameBytes) r.snes_buf.resize(SnesDumpLayout::kFrameBytes);
-            if (r.next_file_frame != snes_idx) {
-                if (!detail::read_file_exact(r.frames_in, uint64_t(snes_idx) * SnesDumpLayout::kFrameBytes,
-                                             r.snes_buf.data(), r.snes_buf.size())) {
-                    err = "failed reading SNES reference frame in range " + r.name;
-                    return false;
-                }
-            } else if (!r.frames_in.read(reinterpret_cast<char *>(r.snes_buf.data()),
-                                         static_cast<std::streamsize>(r.snes_buf.size()))) {
-                err = "failed reading SNES reference frame in range " + r.name;
-                return false;
-            }
-            r.next_file_frame = uint64_t(snes_idx) + 1;
-            prepare_luts(w, h);
+    bool observe_frame(uint32_t port_frame_idx, const uint8_t *port_rgb, uint32_t w, uint32_t h,
+                       std::string &err, const uint8_t *live_rgb = nullptr) {
+        // Overlapping segments frequently examine the same frame. Compute its
+        // pixel statistics once, retaining independent temporal state per range.
+        struct Stats {
+            uint64_t abs_err_sum = 0, sq_err_sum = 0, exact_pixels = 0, q3_pixels = 0;
+            uint32_t max_channel_err = 0;
             uint8_t p_peak = 0, s_peak = 0;
             uint64_t p_sum = 0, s_sum = 0;
-            for (uint32_t y = 0; y < SnesDumpLayout::kHeight; ++y) {
-                const uint8_t *port_row = port_rgb + size_t(row_lut[y]) * w * 3;
-                const uint8_t *snes_row = r.snes_buf.data() + size_t(y) * SnesDumpLayout::kWidth * 3;
-                for (uint32_t x = 0; x < SnesDumpLayout::kWidth; ++x) {
-                    const uint8_t *pp = port_row + size_t(col_lut[x]) * 3;
-                    const uint8_t *sp = snes_row + size_t(x) * 3;
-                    const int dr = std::abs(int(pp[0]) - int(sp[0]));
-                    const int dg = std::abs(int(pp[1]) - int(sp[1]));
-                    const int db = std::abs(int(pp[2]) - int(sp[2]));
-                    r.abs_err_sum += uint64_t(dr + dg + db);
-                    r.sq_err_sum += uint64_t(dr * dr + dg * dg + db * db);
-                    const uint32_t mx = static_cast<uint32_t>(std::max({dr, dg, db}));
-                    if (mx > r.max_channel_err) r.max_channel_err = mx;
-                    if ((dr | dg | db) == 0) ++r.exact_pixels;
-                    if (q3_lut[pp[0]] == q3_lut[sp[0]] &&
-                        q3_lut[pp[1]] == q3_lut[sp[1]] &&
-                        q3_lut[pp[2]] == q3_lut[sp[2]]) {
-                        ++r.q3_pixels;
+        } stats;
+        const SnesCompareRange *cached = nullptr;
+        uint32_t cached_idx = 0;
+        for (auto &r : ranges) {
+            if (port_frame_idx < r.port_first || port_frame_idx >= r.port_first + r.count) continue;
+            const uint32_t snes_idx = r.snes_first + (port_frame_idx - r.port_first);
+            if (!cached || cached_idx != snes_idx || cached->dump_dir != r.dump_dir) {
+                cached = &r;
+                cached_idx = snes_idx;
+                const uint8_t *ref = live_rgb;
+                if (!ref) {
+                    if (r.next_file_frame != snes_idx) {
+                        r.frames_in.clear();
+                        r.frames_in.seekg(static_cast<std::streamoff>(
+                            uint64_t(snes_idx) * SnesDumpLayout::kFrameBytes), std::ios::beg);
                     }
-                    p_peak = std::max({p_peak, pp[0], pp[1], pp[2]});
-                    s_peak = std::max({s_peak, sp[0], sp[1], sp[2]});
-                    p_sum += uint64_t(pp[0]) + pp[1] + pp[2];
-                    s_sum += uint64_t(sp[0]) + sp[1] + sp[2];
+                    if (!r.frames_in.read(reinterpret_cast<char *>(r.snes_buf.data()),
+                                           static_cast<std::streamsize>(r.snes_buf.size()))) {
+                        err = "failed reading SNES reference frame in range " + r.name;
+                        return false;
+                    }
+                    r.next_file_frame = uint64_t(snes_idx) + 1;
+                    ref = r.snes_buf.data();
+                }
+                prepare_luts(w, h);
+                stats = {};
+                auto &[abs_sum, sq_sum, exact, q3, max_diff, p_peak, s_peak, p_sum, s_sum] = stats;
+                for (uint32_t y = 0; y < SnesDumpLayout::kHeight; ++y) {
+                    const uint8_t *port_row = port_rgb + size_t(row_lut[y]) * w * 3;
+                    const uint8_t *snes_row = ref + size_t(y) * SnesDumpLayout::kWidth * 3;
+                    for (uint32_t x = 0; x < SnesDumpLayout::kWidth; ++x) {
+                        const uint8_t *pp = port_row + size_t(col_lut[x]) * 3;
+                        const uint8_t *sp = snes_row + size_t(x) * 3;
+                        const int dr = std::abs(int(pp[0]) - int(sp[0]));
+                        const int dg = std::abs(int(pp[1]) - int(sp[1]));
+                        const int db = std::abs(int(pp[2]) - int(sp[2]));
+                        abs_sum += uint64_t(dr + dg + db);
+                        sq_sum += uint64_t(dr * dr + dg * dg + db * db);
+                        const uint32_t mx = static_cast<uint32_t>(std::max({dr, dg, db}));
+                        if (mx > max_diff) max_diff = mx;
+                        if ((dr | dg | db) == 0) ++exact;
+                        if (q3_lut[pp[0]] == q3_lut[sp[0]] &&
+                            q3_lut[pp[1]] == q3_lut[sp[1]] &&
+                            q3_lut[pp[2]] == q3_lut[sp[2]]) {
+                            ++q3;
+                        }
+                        p_peak = std::max({p_peak, pp[0], pp[1], pp[2]});
+                        s_peak = std::max({s_peak, sp[0], sp[1], sp[2]});
+                        p_sum += uint64_t(pp[0]) + pp[1] + pp[2];
+                        s_sum += uint64_t(sp[0]) + sp[1] + sp[2];
+                    }
                 }
             }
+            r.abs_err_sum += stats.abs_err_sum;
+            r.sq_err_sum += stats.sq_err_sum;
+            r.exact_pixels += stats.exact_pixels;
+            r.q3_pixels += stats.q3_pixels;
+            r.max_channel_err = std::max(r.max_channel_err, stats.max_channel_err);
+            if (stats.abs_err_sum && r.first_different == UINT32_MAX) r.first_different = port_frame_idx;
+            if (!r.frames_compared || stats.abs_err_sum > r.worst_abs) {
+                r.worst_abs = stats.abs_err_sum;
+                r.worst_frame = port_frame_idx;
+            }
+            const auto p_peak = stats.p_peak, s_peak = stats.s_peak;
+            const auto p_sum = stats.p_sum, s_sum = stats.s_sum;
             r.port_peaks[p_peak] = true;
             r.snes_peaks[s_peak] = true;
             if (r.have_prev_luma) {
@@ -631,6 +687,11 @@ public:
         doc["schema_version"] = "boothush.snes_comparison.v1";
         doc["status"] = "ok";
         doc["default_dump_dir"] = board_path_text(default_dump_dir);
+        if (live) {
+            doc["source"] = "stdin-rgb24-s16le";
+            doc["timeline_frames"] = uint64_t(live_frames);
+            doc["stride"] = uint64_t(stride);
+        }
         JsonValue segments;
         for (const auto &r : ranges) {
             JsonValue seg;
@@ -638,6 +699,12 @@ public:
             seg["snes_first"] = uint64_t(r.snes_first);
             seg["requested_frames"] = uint64_t(r.count);
             seg["frames_compared"] = r.frames_compared;
+            if (r.first_different != UINT32_MAX) seg["first_different_port_frame"] = uint64_t(r.first_different);
+            if (r.frames_compared) {
+                seg["worst_port_frame"] = uint64_t(r.worst_frame);
+                seg["worst_snes_frame"] = uint64_t(r.worst_frame - r.port_first + r.snes_first);
+                seg["worst_frame_mae"] = double(r.worst_abs) / SnesDumpLayout::kFrameBytes;
+            }
             const uint64_t pixels = r.frames_compared * uint64_t(SnesDumpLayout::kWidth) * SnesDumpLayout::kHeight;
             const double mean_abs = pixels ? double(r.abs_err_sum) / double(pixels * 3) : 0.0;
             const double mse = pixels ? double(r.sq_err_sum) / double(pixels * 3) : 0.0;
@@ -664,8 +731,9 @@ public:
             std::string dummy;
             std::string &aerr = audio_err ? *audio_err : dummy;
             std::error_code ec;
-            if (fs::is_regular_file(ap, ec)) {
-                const uint64_t snes_audio_frames = fs::file_size(ap, ec) / SnesDumpLayout::kAudioFrameBytes;
+            if (live || fs::is_regular_file(ap, ec)) {
+                const uint64_t snes_audio_frames = live ? source_envelopes.size()
+                    : fs::file_size(ap, ec) / SnesDumpLayout::kAudioFrameBytes;
                 std::vector<double> port_env;
                 if (port_mono_pcm && !port_mono_pcm->empty()) {
                     const uint64_t port_frames = port_mono_pcm->size() / SnesDumpLayout::kAudioSamplesPerFrame;
@@ -691,7 +759,7 @@ public:
                     port_env = detail::wav_mono_envelopes(*port_wav_path, audio_first, count, aerr);
                 }
                 if (!port_env.empty()) {
-                    const auto snes_env = detail::snes_audio_envelopes(
+                    const auto snes_env = live ? source_envelopes : detail::snes_audio_envelopes(
                         ap, audio_first, static_cast<uint32_t>(port_env.size()), aerr);
                     if (!snes_env.empty()) {
                         JsonValue au;
@@ -702,6 +770,9 @@ public:
                     }
                 }
             }
+            if (live && (!port_mono_pcm || port_mono_pcm->size() / SnesDumpLayout::kAudioSamplesPerFrame < live_frames ||
+                         source_envelopes.size() != live_frames))
+                aerr = "incomplete live audio, increase --capture-seconds or shorten the comparison";
             if (aerr.empty() && !doc.has("audio"))
                 aerr = "expected overlapping complete audio frames in audio.pcm and port mix";
             if (aerr.empty() && audio_count && doc.at("audio").at("frames").as_u64() != audio_count)

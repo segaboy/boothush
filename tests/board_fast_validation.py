@@ -138,6 +138,41 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(fast["memory_banks"][ZRAM]["writes"], 4)
         self.assertLess(fast["ticks_completed"] * 10, normal["ticks_completed"])
 
+    def test_timer_can_advance_past_busy_worker(self):
+        # A busy, unprofiled Z80 should not force the 68000 to poll its
+        # immutable ROM clock loop instruction by instruction.
+        busy = self.root / "busy.bin"
+        busy.write_bytes(bytes.fromhex("18 fe"))
+        BootHush(self.exe).write_images(self.root / "busy.json", self.root / "paired.bhm", [
+            dict(target_id="genesis.boot_rom_128k", path=self.root / "wait.bin"),
+            dict(target_id=ZRAM, path=busy, entry_pc=0)])
+        guest = self.guest(103000, "busy.json")
+        normal = self.invoke(*guest)
+        fast = self.invoke(*guest, *IDLE, "--skip-media")
+        self.assertEqual(fast["status"], "guest_time_limit")
+        self.assertEqual(normal["inspections"], fast["inspections"])
+        self.assertEqual(normal["masters"][Z80], fast["masters"][Z80])
+        for field in ("cycles", "pc", "d0", "d1"):
+            self.assertEqual(normal["masters"][CPU][field], fast["masters"][CPU][field])
+        self.assertLess(fast["masters"][CPU]["instructions"] * 5, normal["masters"][CPU]["instructions"])
+
+    def test_timer_with_shared_data_observes_early_write(self):
+        # The host reads both the 60 Hz counter and a shared byte. The
+        # worker's store occurs well before the first timer edge.
+        mixed, signal = self.root / "mixed.bin", self.root / "signal.bin"
+        mixed.write_bytes(struct.pack(">II", 0x110000, 0x100).ljust(256, b"\0") + bytes.fromhex(
+            "1039 00500003 1439 00100001 67f2 13c2 00100000 60fe"))
+        signal.write_bytes(bytes.fromhex("06 ff 10 fe 3e 07 32 01 80 18 fe"))
+        BootHush(self.exe).write_images(self.root / "mixed.json", self.root / "paired.bhm", [
+            dict(target_id="genesis.boot_rom_128k", path=mixed),
+            dict(target_id=ZRAM, path=signal, entry_pc=0)])
+        guest = self.guest(3000, "mixed.json")
+        normal = self.invoke(*guest)
+        fast = self.invoke(*guest, "--warp-idle", "--idle-range", CPU + ":0x100:0x10e", "--skip-media")
+        self.assertEqual(normal["inspections"][0]["bytes"], "0707")
+        self.assertEqual(fast["inspections"], normal["inspections"])
+        self.assertEqual(fast["masters"], normal["masters"])
+
     def test_live_comparison(self):
         manifest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                                "--video-fps", "60", "--video-rgb", "live.rgb", "--video-rgb-256",
@@ -150,6 +185,39 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(report["segments"]["red"]["pixel_fraction_exact"], 1)
         self.assertEqual(report["audio"]["frames"], 2)
         self.assertGreater(manifest["warp"]["jumps"], 0)
+
+    def test_binary_reference_stream(self):
+        video = (self.root / "frames.rgb").read_bytes()
+        pcm = (self.root / "audio.pcm").read_bytes()
+        packets = [video[i*len(RED):(i+1)*len(RED)] + pcm[i*2940:(i+1)*2940] for i in range(3)]
+        guest = self.guest(52000) + IDLE
+        ranges = ["--snes-range", "full:0:0:3", "--snes-range", "end:1:1:2"]
+
+        def pipe(blob, *extra, fail=False):
+            result = subprocess.run([self.exe, *guest, "--compare-snes", "-", *ranges, *extra],
+                                    cwd=self.root, timeout=10, input=blob, capture_output=True)
+            self.assertEqual(bool(result.returncode), fail, result.stdout[:250])
+            report = json.loads(result.stdout)
+            if fail:
+                self.assertEqual(report["status"], "error")
+                return
+            self.assertEqual(report["status"], "guest_time_limit")
+            return report["snes_comparison"]
+
+        blob = b"".join(packets)
+        disk = self.invoke(*guest, "--compare-snes", ".", *ranges, "--snes-audio", "--capture-seconds", "1")
+        live = pipe(blob, "--snes-audio", "--capture-seconds", "1")
+        for field in ("segments", "audio"):
+            self.assertEqual(disk["snes_comparison"][field], live[field])
+        self.assertEqual(live["segments"]["full"]["worst_port_frame"], 0)
+        self.assertNotIn("first_different_port_frame", live["segments"]["end"])
+        sampled = pipe(packets[0]+packets[2], "--snes-stride", "2", "--skip-audio")
+        self.assertEqual(sampled["segments"]["full"]["frames_compared"], 2)
+        self.assertEqual(sampled["segments"]["end"]["frames_compared"], 1)
+        for invalid in (blob[:-1], blob+b"x", b""):
+            pipe(invalid, fail=True)
+        pipe(b"", "--snes-stride", "2", "--snes-audio", fail=True)
+        pipe(b"", "--snes-range", "displaced:0:1:1", fail=True)
 
     def test_parallel_suite(self):
         cases = [dict(name=f"stop-{us}", argv=self.guest(us)[2:] + IDLE + ["--skip-media"],

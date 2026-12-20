@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
+import time
 
 if __package__:
     from .cartridge import CartridgeSDK
@@ -55,6 +58,20 @@ def _snes_range_args(ranges):
         yield spec
 
 
+def _read_report(result):
+    try:
+        report = json.loads(result.stdout or result.stderr)
+        if not isinstance(report, dict):
+            raise ValueError("expected an object")
+    except ValueError as exc:
+        raise BoardError(result.returncode, {
+            "error": "invalid BootHush JSON response", "stdout": result.stdout,
+        }, result.stderr) from exc
+    if result.returncode:
+        raise BoardError(result.returncode, report, result.stderr)
+    return report
+
+
 class BootHush(CartridgeSDK):
     """Use an explicit BootHush executable. File arguments are caller paths."""
 
@@ -68,17 +85,7 @@ class BootHush(CartridgeSDK):
             encoding="utf-8", errors="replace", timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        try:
-            report = json.loads(result.stdout or result.stderr)
-            if not isinstance(report, dict):
-                raise ValueError("expected an object")
-        except ValueError as exc:
-            raise BoardError(result.returncode, {
-                "error": "invalid BootHush JSON response", "stdout": result.stdout,
-            }, result.stderr) from exc
-        if result.returncode:
-            raise BoardError(result.returncode, report, result.stderr)
-        return report
+        return _read_report(result)
 
     def catalog(self, lock):
         """Return the base lock's selectable donors, instances and capabilities."""
@@ -119,6 +126,79 @@ class BootHush(CartridgeSDK):
         if report is not None:
             args.extend(("--report", report))
         return self._call(*args, timeout=timeout)
+
+    def dual_playthrough(self, source_argv, port_argv, *, timeout=120):
+        """Pipe a trusted reference runner into one headless custom board.
+
+        source_argv includes its executable. port_argv supplies only the
+        custom board options. Both processes share one wall-clock deadline.
+        """
+        if not all(isinstance(args, (tuple, list)) and args for args in (source_argv, port_argv)):
+            raise ValueError("expected nonempty source and port argument lists")
+        if type(timeout) not in (float, int) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("expected a positive finite timeout in seconds")
+        port = list(map(str, port_argv))
+        if {"--machine", "--compare-snes", "--play-window", "--gamepad", "--board-present"}.intersection(port):
+            raise ValueError("pass only headless custom board options without --machine or --compare-snes")
+
+        started = time.monotonic()
+
+        def remaining():
+            return max(0, timeout - (time.monotonic() - started))
+
+        # Keep the frame stream entirely in the OS pipe. Drain diagnostics
+        # concurrently so a noisy source cannot block before its next frame.
+        diagnostics = bytearray()
+        limit = 4096
+
+        def drain(stream):
+            for chunk in iter(lambda: stream.read(8192), b""):
+                diagnostics.extend(chunk)
+                del diagnostics[:-(limit + 1)]
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        with subprocess.Popen(list(map(str, source_argv)), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              creationflags=flags) as source:
+            reader = threading.Thread(target=drain, args=(source.stderr,), daemon=True)
+            try:
+                reader.start()
+                with source.stdout:
+                    result = subprocess.run(
+                        [str(self.executable), "--machine", "custom", *port, "--compare-snes", "-"],
+                        stdin=source.stdout, capture_output=True, encoding="utf-8", errors="replace",
+                        timeout=remaining(), creationflags=flags,
+                    )
+                if result.returncode and source.poll() is None:
+                    source.kill()
+                source.wait(timeout=remaining())
+            except subprocess.TimeoutExpired:
+                raise subprocess.TimeoutExpired("BootHush dual playthrough", timeout) from None
+            finally:
+                if source.poll() is None:
+                    source.kill()
+                source.wait()
+                if reader.ident is not None:
+                    reader.join()
+
+        info = dict(wall_seconds=time.monotonic() - started, source_exit_code=source.returncode,
+                    source_stderr=diagnostics[-limit:].decode("utf-8", errors="replace"),
+                    source_stderr_truncated=len(diagnostics) > limit)
+        try:
+            report = _read_report(result)
+        except BoardError as exc:
+            exc.report["dual_playthrough"] = info
+            raise
+        report["dual_playthrough"] = info
+        comparison = report.get("snes_comparison")
+        if source.returncode:
+            report["error"] = "reference runner failed"
+            raise BoardError(source.returncode, report, info["source_stderr"])
+        if (not isinstance(comparison, dict) or comparison.get("status") != "ok"
+                or not comparison.get("segments")):
+            report["error"] = "missing or incomplete SNES comparison"
+            raise BoardError(1, report, result.stderr)
+        return report
 
     def verify_suite(self, path, *, jobs=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
