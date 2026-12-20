@@ -129,6 +129,9 @@ if(BUILD_TESTING)
     add_test(NAME board_present COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_board_present.py" "$<TARGET_FILE:boothush>")
     set_tests_properties(board_present PROPERTIES TIMEOUT 45)
+    add_test(NAME machine_audio COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_audio.py")
+    set_tests_properties(machine_audio PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     foreach(suite IN ITEMS examples player sdk validation cartridge dual_video)
         add_test(NAME machine_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_${suite}.py" "$<TARGET_FILE:boothush>")

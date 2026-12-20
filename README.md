@@ -72,6 +72,8 @@ python -B examples/machine_guests.py $bh mips-16bit out/relay --run
 The first three runs deliberately stop at a scheduler tick limit. Read
 `run.inspections` in the JSON result for the memory examples. The sound
 example writes WAVs under `out/sound/evidence`.
+The [PC Engine sound ports](docs/machines.md#pc-engine-waveforms) also
+let a guest program a separate 32-sample waveform for each PSG channel.
 
 ## Design your own machine
 

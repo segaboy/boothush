@@ -1328,7 +1328,9 @@ public:
                 ay_psgs[id].reset();
                 ay_psgs[id].chip_hz = inst.at("clock_hz").as_u64(0);
             } else if (bk == "wavetable_psg") {
-                wave_psgs[id].reset();
+                auto &psg_device = wave_psgs[id];
+                psg_device.huc6280 = id == "pce.psg_huc6280";
+                psg_device.reset();
             } else if (bk == "lynx_mikey_audio") {
                 mikey_audios[id].reset();
             } else if (bk == "odyssey2_audio") {

@@ -129,6 +129,23 @@ into another. Declare the intended protocol in the guest.
   Supply additional windows for expanded space. Fixed cartridge sizes,
   alias masks, reset vectors and display buffer requirements still apply.
 
+### PC Engine waveforms
+
+For `pce.psg_huc6280`, select a channel from 0 through 5 at port offset
+`$00`. Write `$40` then `$00` to `$04` to silence the voice and rewind its
+write address. Write 32 unsigned samples to `$06`. Each write stores the
+low five bits and advances the address modulo 32. Set the 12-bit period at
+`$02` (low byte) and `$03` (high nibble). Write `$80` plus the level (0 to
+31) to `$04` to play the loop. Select a different channel to load a second
+instrument. The [guest audio test](../tests/test_machine_audio.py) checks
+the output of both channels in the WAV capture and playback stream.
+
+This model uses mono output, linear levels and the existing approximate
+pitch clock. Waveform writes require both playback and direct-data mode
+off. Direct sample playback, stereo balance, noise and LFO are outside
+this model. Channels with no uploaded samples retain their original
+diagnostic tone. Other donors using `wavetable_psg` keep their own behavior.
+
 ### Explicit examples
 
 This configuration keeps 2 MiB of Dreamcast RAM on the Atari CPU,

@@ -63,7 +63,8 @@ public:
     }
 };
 
-// Shared diagnostic oscillator. Guest wavetable uploads and chip-specific mixers are not implemented.
+// The PC Engine accepts per-channel waveform uploads. Other donors and
+// channels without an upload keep the original diagnostic oscillator.
 class WavetablePsgAudio {
 public:
     struct Ch {
@@ -71,8 +72,13 @@ public:
         uint8_t vol = 0;
         bool on = false;
         double phase = 0.0;
+        std::array<uint8_t, 32> wave{};
+        uint8_t write_index = 0;
+        bool direct = false;
+        bool uploaded = false;
     };
     std::array<Ch, 6> ch{};
+    bool huc6280 = false;
     uint8_t sel = 0;
     uint64_t reg_writes = 0;
     bool muted = false;
@@ -91,7 +97,23 @@ public:
         if (reg == 0) sel = val % 6;
         else if (reg == 2) ch[sel].freq = static_cast<uint16_t>((ch[sel].freq & 0xF00u) | val);
         else if (reg == 3) ch[sel].freq = static_cast<uint16_t>((ch[sel].freq & 0x0FFu) | ((val & 0x0Fu) << 8));
-        else if (reg == 4) { ch[sel].on = (val & 0x80) != 0; ch[sel].vol = val & 0x1Fu; }
+        else if (reg == 4) {
+            auto &c = ch[sel];
+            c.on = (val & 0x80) != 0;
+            c.vol = val & 0x1Fu;
+            if (huc6280) {
+                // Leaving direct-data mode rewinds the waveform write address.
+                if (c.direct && !(val & 0x40)) c.write_index = 0;
+                c.direct = (val & 0x40) != 0;
+            }
+        } else if (huc6280 && reg == 6) {
+            auto &c = ch[sel];
+            if (c.on || c.direct) return;
+            c.wave[c.write_index] = val & 0x1Fu;
+            c.write_index = (c.write_index + 1) & 31;
+            c.uploaded = true;
+            c.phase = 0.0;
+        }
     }
 
     int16_t step_sample(double sample_rate = 44100.0) {
@@ -101,8 +123,12 @@ public:
             if (!c.on || c.vol == 0) continue;
             double hz = 111860.0 / static_cast<double>(c.freq > 16 ? c.freq : 256);
             double amp = static_cast<double>(c.vol) * 52.0;
-            // Warm wavetable (fundamental + 3rd harmonic soft-saw)
-            acc += (std::sin(c.phase) + 0.30 * std::sin(c.phase * 3.0)) * amp;
+            if (c.uploaded) {
+                const auto index = static_cast<unsigned>(c.phase * (32.0 / kTwoPi)) & 31;
+                acc += (static_cast<int>(c.wave[index]) - 16) * (amp / 16.0);
+            } else {
+                acc += (std::sin(c.phase) + 0.30 * std::sin(c.phase * 3.0)) * amp;
+            }
             c.phase += kTwoPi * hz / sample_rate;
             if (c.phase >= kTwoPi) c.phase -= kTwoPi;
         }
