@@ -101,6 +101,40 @@ class MachineSDKTests(unittest.TestCase):
                                  [dict(images[0], sha256=manifest["images"][0]["sha256"])])
         self.assertFalse((self.root / "other.json").exists())
 
+    def test_fast_run_reference_and_suite(self):
+        # Publish one white RGB332 frame and wait forever at $0205.
+        self.bh.write_machine(self.board, LOCK, [CPU, RAM], boot_cpu=CPU,
+                              player=dict(cpu=CPU, memory=RAM, offset=0x4000, port=0x6000))
+        guest = self.root / "program.bin"
+        code = bytearray(0x4000)
+        code[0x200:0x208] = bytes.fromhex("a9 01 8d 02 60 4c 05 02")
+        guest.write_bytes(code + b"\xff" * (320 * 240))
+        self.bh.write_images(self.images, self.board, [
+            dict(target_id=RAM, cpu_id=CPU, path=guest, entry_pc=512)])
+        reference = b"\xff" * (256 * 224 * 3)
+        (self.root / "frames.rgb").write_bytes(reference)
+        dump = self.bh.inspect_snes(self.root, hash_streams=True)
+        self.assertEqual(dump["video"]["frames_rgb_sha256"], hashlib.sha256(reference).hexdigest())
+        rgb = self.root / "port.rgb"
+        report = self.root / "metrics.json"
+        result = self.bh.run(self.board, self.images, ticks=100000, until_us=20000,
+                             warp_idle=True, idle_ranges=[(CPU, 0x205, 0x208)], skip_media=True,
+                             video_rgb=rgb, video_rgb_256=True, compare_snes=self.root,
+                             snes_ranges=["white:0:0:1"], snes_report=report)
+        self.assertGreater(result["warp"]["jumps"], 0)
+        self.assertEqual(rgb.read_bytes(), reference)
+        live = result["snes_comparison"]
+        self.assertEqual(live["segments"]["white"]["pixel_fraction_exact"], 1)
+        self.assertEqual(json.loads(report.read_bytes()), live)
+        self.assertEqual(self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1"), live)
+        suite = self.root / "suite.json"
+        case = dict(name="white", argv=["--board", str(self.board), "--images", str(self.images),
+                                        "--ticks", "100", "--timeout-ms", "5000"],
+                    expect=dict(status="tick_limit"))
+        suite.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=[case])),
+                         encoding="utf-8")
+        self.assertEqual(self.bh.verify_suite(suite, jobs=1)["passed"], 1)
+
     def test_reject_bad_form_data_without_outputs(self):
         for options in ({"unknown": 1}, {"base_sha256": "0" * 64}, {"boot_cpu": "missing"}):
             with self.subTest(options=options), self.assertRaises(BoardError) as error:

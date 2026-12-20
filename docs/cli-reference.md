@@ -43,6 +43,121 @@ throughout the first four MiB after the startup overlay clears.
 See the [Macintosh RAM address map](mac128k-ram.md) for overlay addresses,
 physical inspection offsets and executable qualification.
 
+## Headless custom-board checks
+
+Use `--machine custom --board FILE --images FILE --ticks N --timeout-ms N`.
+Set `--until-us N` for a common guest deadline across runs. The
+[operator guide](idea0002-operator-guide.md#custom-machine-evidence)
+explains the stop reasons and capture timing.
+
+| Option | Effect |
+| --- | --- |
+| `--warp-idle` | Accelerate declared polling loops. Check `warp.enabled`, `warp.jumps` and `warp.cycles` in the run report. |
+| `--idle-labels FILE` | Load only the polling ranges from a dashboard labels file. |
+| `--idle-range CPU:BEGIN:END` | Specify a half-open instruction address range. Repeat for different active CPU IDs. |
+| `--skip-audio`, `--skip-video`, `--skip-media` | Suppress audio work, defer paired video composition, or request both. The report records `warp.skip_audio` and `warp.skip_video`. |
+| `--video-rgb FILE` | Write consecutive headerless RGB24 samples at the board's output dimensions. Defaults to 60 Hz. |
+| `--video-rgb-256` | Resample the `--video-rgb` stream to 256 × 224 using the comparison mapping. |
+| `--compare-snes DIR` | Compare timed samples against `DIR/frames.rgb` during the run. Requires 60 Hz. |
+| `--snes-range SPEC` | Compare one named frame range. Repeat for multiple segments. |
+| `--snes-audio` | Compare the mixed audio against `DIR/audio.pcm`. Leave audio enabled. |
+| `--snes-report FILE` | Save a separate copy of the run's `snes_comparison` object. |
+
+Supply an active [idle profile](idle-profile.md#accelerating-polling-loops)
+to enable warp. Use these controls for headless tests. A timed capture
+or comparison still needs the sampled pictures even with `--skip-video`.
+`--video-fps` can be used with `--evidence`, `--video-rgb` or
+`--compare-snes`. Use new output paths and keep private captures outside Git.
+
+### SNES dump inspection and comparison
+
+The standalone commands read existing captures. They require no machine
+file or ROM. For a reference directory named `ref` and a raw 320 × 240
+recording named `port.rgb`, run the following in a private work directory.
+
+```sh
+boothush --inspect-snes ref --hash --report inspection.json
+boothush --compare-snes ref --port-frames port.rgb --port-width 320 --port-height 240 --snes-range intro:0:2:60 --report comparison.json
+```
+
+`--inspect-snes` returns `boothush.snes_dump_report.v1`. Supply a nonempty
+`frames.rgb` with 172,032 bytes per frame, 256 × 224 packed RGB24 in row
+order. Inspect nonblack runs with exclusive end indices, distinct peak
+levels and the largest change in frame mean. Optional `audio.pcm` contains
+44,100 stereo signed 16-bit little-endian sample pairs per second.
+Optional trace files include `cgram.bin`, `oam.bin`, `windows.bin`,
+`fixed.bin`, `bg1x.bin` through `bg4y.bin`, `log.csv` and `color.csv`.
+Check the binary traces' `aligned` fields. `--hash` adds binary stream hashes.
+
+The standalone comparator defaults to a 256 × 224 port stream. Both
+comparison modes accept `--snes-range NAME:PORT_FIRST:SNES_FIRST:COUNT[@DIR]`.
+Use unique names, zero-based decimal indices and positive counts. The example
+pairs port frames 0–59 with reference frames 2–61. An optional directory
+after `@` selects another video reference for just that segment. Omit all
+ranges to compare from zero under the name `full`. A live sample at
+index zero corresponds to the first timed capture, about 16.67 ms into
+the run. Set the guest deadline **past** the last requested sample.
+
+Read `segments[NAME]` in `boothush.snes_comparison.v1`. Check
+`frames_compared` against `requested_frames` before evaluating the measurements.
+For each reference pixel `(x,y)`, the comparator samples the port at
+`(ceil(x*width/256), ceil(y*height/224))`, clamped to the image edges.
+`pixel_fraction_exact` requires all three channels to match.
+`pixel_fraction_after_3bit_quantization` first maps each channel `v` to
+`floor((7*v+127)/255)`. Other fields report mean absolute and maximum
+channel errors, PSNR in dB (99 for zero error), distinct per-frame peak
+levels and the largest change between consecutive unweighted RGB means.
+Successful execution imposes no similarity threshold.
+
+For standalone audio analysis add `--port-wav MIX.wav` with a 44.1 kHz
+16-bit PCM mono or stereo WAV using the standard 44-byte header.
+`--snes-audio-first N` and `--snes-audio-count N` select a common audio
+interval starting at frame N or spanning N frames, respectively. Defaults
+use the common prefix. Both modes compare against the default directory
+independently of video offsets. Each envelope value is the RMS of 735
+mono samples after averaging stereo channels. Check `audio.frames` and
+`audio.envelope_correlation`. Pearson correlation is reported as zero
+for a constant envelope or fewer than two values.
+
+### Parallel verification
+
+Run `boothush --verify-suite suite.json [--jobs N]` with a trusted JSON
+file. The following case uses the files from the
+[ship example](machine-player.md#try-the-example) and the repository root
+as its working directory.
+
+```json
+{
+  "schema_version": "boothush.verify_suite.v1",
+  "jobs": 2,
+  "cases": [
+    {
+      "name": "ship",
+      "argv": ["--board", "out/player/player.bhm", "--images", "out/player/images.json",
+               "--input", "out/player/buttons.json", "--ticks", "1000000",
+               "--until-us", "650000", "--timeout-ms", "10000"],
+      "expect": {"status": "guest_time_limit", "video": {"published_frames": 7}},
+      "exit_code": 0
+    }
+  ]
+}
+```
+
+Give each case a unique name, bounded custom-board `argv` and at least
+`expect.status`. Omit the executable. `--machine custom` is implicit.
+Use paths relative to the invoking process or absolute paths. Keep cases
+independent. Window, controller, battery and file output options are
+excluded. Objects match the listed fields recursively. Arrays must match
+in length and order, and scalars exactly. `exit_code` defaults to zero.
+
+Use 1–1,024 cases and 1–512 argument strings per case. `--jobs` overrides
+the file's `jobs` (1–32). By default at most four workers run concurrently,
+limited by available host threads and case count. Each worker needs memory
+for its own board. `boothush.verify_report.v1` includes `passed` and
+`failed` counts, elapsed milliseconds and per-case status, exit code,
+time and errors. Exit 0 means all assertions passed, 1 means a case failed,
+and 2 signals invalid suite input.
+
 ## Build and test
 
 Use CMake 3.21 or later with a Windows C11/C++20 toolchain. Install or select Python 3 for tests. The current Windows build was verified with LLVM-MinGW and Ninja. From the source checkout with the tools on PATH:

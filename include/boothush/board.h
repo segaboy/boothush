@@ -83,6 +83,19 @@ BH_BOARD_API bh_board_result bh_board_read_rgb24(const bh_board *board, uint8_t 
 BH_BOARD_API bh_board_result bh_board_read_pcm(bh_board *board, int16_t *pcm,
                                               size_t capacity, size_t *samples);
 
+/* Optional fast-execution controls and direct physical memory writes (additive v1 extension). */
+enum {
+    BH_BOARD_RUN_WARP_IDLE = 1u << 0,
+    BH_BOARD_RUN_SKIP_AUDIO = 1u << 1,
+    BH_BOARD_RUN_SKIP_VIDEO = 1u << 2,
+    BH_BOARD_RUN_SKIP_MEDIA = BH_BOARD_RUN_SKIP_AUDIO | BH_BOARD_RUN_SKIP_VIDEO
+};
+BH_BOARD_API bh_board_result bh_board_set_run_flags(bh_board *board, uint32_t flags);
+BH_BOARD_API bh_board_result bh_board_set_idle_range(bh_board *board, const char *cpu_id,
+                                                     uint64_t idle_begin, uint64_t idle_end);
+BH_BOARD_API bh_board_result bh_board_write_bank(bh_board *board, const char *bank_id,
+                                                 uint64_t offset, const void *bytes, size_t length);
+
 #ifdef __cplusplus
 }
 #endif

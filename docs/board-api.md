@@ -105,6 +105,39 @@ No pointers into guest RAM, video or audio buffers escape the implementation.
   is active. The CLI's optional relative look extension, scripted input
   files and OS input are separate.
 
+## Fast runs and test setup
+
+The following calls extend API v1. Use a matching header and library.
+For dynamic loading, check these symbols individually because older v1
+libraries also report version 1. Configure before the first step or
+between completed calls. Keep the same guest deadline and wall and tick
+limits as in an ordinary test.
+
+- `bh_board_set_idle_range(b, cpu_id, begin, end)` replaces the active
+  processor's [polling range](idle-profile.md#accelerating-polling-loops).
+  Specify instruction addresses with `0 <= begin < end <= 2^32`. Invalid
+  bounds give `BH_BOARD_INVALID_ARGUMENT`. An inactive CPU gives
+  `BH_BOARD_UNSUPPORTED`.
+- `bh_board_set_run_flags(b, flags)` replaces the complete mask. Combine
+  `BH_BOARD_RUN_WARP_IDLE`, `BH_BOARD_RUN_SKIP_AUDIO` and
+  `BH_BOARD_RUN_SKIP_VIDEO` with bitwise OR. `BH_BOARD_RUN_SKIP_MEDIA`
+  combines the two media flags. Pass zero for normal execution. Unknown
+  bits give `BH_BOARD_INVALID_ARGUMENT`. Warp needs a valid range for
+  each eligible CPU that should skip polling.
+- `bh_board_write_bank(b, bank_id, offset, bytes, length)` copies a
+  nonempty physical byte range directly into the session's bank. No CPU
+  mapping, bus operation, MMIO behavior or source file write occurs.
+  Unknown banks give `BH_BOARD_UNSUPPORTED` and a span outside the bank
+  gives `BH_BOARD_OUT_OF_RANGE`. Check the result by reading the same
+  range back. Keep injected fixture state separate from guest behavior
+  established through buttons and replay.
+
+Skipping audio suspends PCM delivery and its drain check. Previously
+queued samples remain available. Skipping video allows paired composition
+to wait until a picture is needed. A deferred picture can reflect register
+changes since publication. Use a fresh ordinary session to check audio,
+publication-time pixels and exact instruction or bus activity.
+
 ## Observation and backpressure
 
 - `bh_board_read_bank` copies a nonempty range of the named physical bank

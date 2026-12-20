@@ -125,17 +125,18 @@ bh_board_result bh_board_run_until(bh_board *board, uint64_t deadline_us,
         !max_ticks || max_ticks > BH_BOARD_MAX_TICKS ||
         !timeout_ms || timeout_ms > BH_BOARD_MAX_TIMEOUT_MS) return BH_BOARD_INVALID_ARGUMENT;
     // Leave one maximum step of headroom for a host that has not polled sound.
-    if (session.pending.size() >= BH_BOARD_AUDIO_RATE) return BH_BOARD_DRAIN_AUDIO;
     auto &m = session.machine;
+    if (!m.skip_audio && session.pending.size() >= BH_BOARD_AUDIO_RATE) return BH_BOARD_DRAIN_AUDIO;
     try {
-        const std::string stop = m.run(max_ticks, timeout_ms, deadline_us);
+        // A stepping host can request the deferred picture via bh_board_read_rgb24.
+        const std::string stop = m.run_loop(max_ticks, timeout_ms, deadline_us);
         if (stop != "guest_time_limit") {
             if (stop == "timeout") return session.stop(BH_BOARD_TIMEOUT, "Wall time expired");
             if (stop == "tick_limit") return session.stop(BH_BOARD_TICK_LIMIT, "Tick budget exhausted");
             return session.stop(BH_BOARD_GUEST_FAULT, stop.c_str());
         }
         std::string detail;
-        if (!m.audio_clocks.empty() && !boothush::board::stream_board_audio(m, session, detail))
+        if (!m.skip_audio && !m.audio_clocks.empty() && !boothush::board::stream_board_audio(m, session, detail))
             return session.stop(BH_BOARD_AUDIO_FAULT, detail.c_str());
         session.deadline_us = deadline_us;
         session.boundary_ns = m.boundary_ns;
@@ -167,10 +168,15 @@ bh_board_result bh_board_read_bank(const bh_board *board, const char *bank_id,
 bh_board_result bh_board_read_rgb24(const bh_board *board, uint8_t *rgb,
                                     size_t capacity, size_t *bytes) {
     if (!board || !bytes || (!rgb && capacity)) return BH_BOARD_INVALID_ARGUMENT;
-    const auto &m = static_cast<const BoardSession *>(board)->machine;
+    auto &m = const_cast<BoardSession *>(static_cast<const BoardSession *>(board))->machine;
     *bytes = 0;
     if (!m.play_bus) return BH_BOARD_UNSUPPORTED;
     if (!m.play_frames) return BH_BOARD_NO_FRAME;
+    if (m.deferred_publish && m.pce_mixed) {
+        try { m.play_rgb = m.pce_video.compose(m.vdp); }
+        catch (...) { return BH_BOARD_INTERNAL_ERROR; }
+        m.deferred_publish = false;
+    }
     if (m.play_rgb.size() != size_t(m.screen_width()) * m.screen_height() * 3)
         return BH_BOARD_INTERNAL_ERROR;
     *bytes = m.play_rgb.size();
@@ -191,6 +197,54 @@ bh_board_result bh_board_read_pcm(bh_board *board, int16_t *pcm,
     std::memcpy(pcm, session.pending.data(), *samples * sizeof(*pcm));
     session.pending.clear();
     return BH_BOARD_OK;
+}
+
+bh_board_result bh_board_set_run_flags(bh_board *board, uint32_t flags) {
+    if (!board) return BH_BOARD_INVALID_ARGUMENT;
+    auto &session = *static_cast<BoardSession *>(board);
+    if (session.terminal) return session.terminal;
+    if (flags & ~uint32_t(BH_BOARD_RUN_WARP_IDLE | BH_BOARD_RUN_SKIP_AUDIO | BH_BOARD_RUN_SKIP_VIDEO))
+        return BH_BOARD_INVALID_ARGUMENT;
+    auto &m = session.machine;
+    m.warp_idle = (flags & BH_BOARD_RUN_WARP_IDLE) != 0;
+    m.skip_audio = (flags & BH_BOARD_RUN_SKIP_AUDIO) != 0;
+    m.skip_video = (flags & BH_BOARD_RUN_SKIP_VIDEO) != 0;
+    // run_loop binds the active processors' counters before the first step.
+    return BH_BOARD_OK;
+}
+
+bh_board_result bh_board_set_idle_range(bh_board *board, const char *cpu_id,
+                                        uint64_t idle_begin, uint64_t idle_end) {
+    if (!board || !cpu_id || !*cpu_id || idle_begin >= idle_end || idle_end > (uint64_t{1} << 32))
+        return BH_BOARD_INVALID_ARGUMENT;
+    auto &session = *static_cast<BoardSession *>(board);
+    if (session.terminal) return session.terminal;
+    auto &m = session.machine;
+    try {
+        const std::string id(cpu_id);
+        if (!m.is_cpu_active(id)) return BH_BOARD_UNSUPPORTED;
+        m.idle_profiles[id] = {idle_begin, idle_end};
+    } catch (...) {
+        return BH_BOARD_INTERNAL_ERROR;
+    }
+    return BH_BOARD_OK;
+}
+
+bh_board_result bh_board_write_bank(bh_board *board, const char *bank_id,
+                                    uint64_t offset, const void *bytes, size_t length) {
+    if (!board || !bank_id || !*bank_id || !bytes || !length) return BH_BOARD_INVALID_ARGUMENT;
+    auto &session = *static_cast<BoardSession *>(board);
+    if (session.terminal) return session.terminal;
+    auto &banks = session.machine.banks;
+    for (auto &[id, bank] : banks) {
+        if (id != bank_id) continue;
+        if (offset > bank.data.size() || length > bank.data.size() - offset)
+            return BH_BOARD_OUT_OF_RANGE;
+        std::memcpy(bank.data.data() + static_cast<size_t>(offset), bytes, length);
+        boothush::board::mark_bank_write(bank, offset, static_cast<uint32_t>(std::min<size_t>(length, UINT32_MAX)));
+        return BH_BOARD_OK;
+    }
+    return BH_BOARD_UNSUPPORTED;
 }
 
 } // extern "C"

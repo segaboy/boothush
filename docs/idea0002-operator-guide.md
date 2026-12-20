@@ -170,6 +170,45 @@ order. Legacy windows retain their existing lane conventions. Memory banks
 remain byte-addressable storage. Wait states are expressed in master cycles.
 CPU instructions and device interfaces model subsets of the physical parts.
 
+## Fast state checks and reference captures
+
+For an input-driven regression, choose the guest deadline and the exact
+bytes that demonstrate success. Record a normal run first. Substitute the
+paths to the current guest's labels, replay, machine and images below.
+`$probe` is the project's `BANK:OFFSET:LENGTH` observation.
+
+```powershell
+$common = @('--machine','custom','--board',$board,'--images',$images,
+            '--input',$replay,'--until-us','5000000','--ticks','100000000',
+            '--timeout-ms','30000','--inspect-bank',$probe)
+& $bh @common
+& $bh @common --warp-idle --idle-labels $labels --skip-media
+```
+
+Check `guest_time_limit` and the same `inspections` in both reports.
+Use `warp.jumps` and `warp.cycles` to distinguish requesting acceleration
+from actually skipping polls. Keep the [idle ranges](idle-profile.md)
+in sync with each guest build. Put independent bounded cases into a
+[verification suite](cli-reference.md#parallel-verification) to check
+expected manifest fields together.
+
+Run comparisons separately with media enabled. For an existing 60 Hz
+reference directory in `$ref`, the next command compares the first
+120 timed samples, checks the shared audio envelope and writes a raw
+256 × 224 stream that can be analyzed again without rerunning the guest.
+Use a fresh private directory in `$out`.
+
+```powershell
+& $bh --inspect-snes $ref
+& $bh @common --compare-snes $ref --snes-range intro:0:0:120 --snes-audio --video-rgb "$out/port.rgb" --video-rgb-256 --snes-report "$out/intro.json"
+& $bh --compare-snes $ref --port-frames "$out/port.rgb" --snes-range intro:0:0:120
+```
+
+The standalone invocation above rechecks video only. Check segment
+coverage and alignment before interpreting any error metric. See the
+[dump format and measurements](cli-reference.md#snes-dump-inspection-and-comparison)
+for offsets, transforms, audio inputs and reporting limits.
+
 ## Optional battery-backed RAM
 
 For a guest that reserves a writable RAM range for persistent data, add

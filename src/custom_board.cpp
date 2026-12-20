@@ -55,16 +55,48 @@
 #include <string>
 #include <vector>
 #include <thread>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #include "board_play_window.h"
 #include "board_play_sound.h"
 #include "board_stream_mix.h"
 #include "board_battery.h"
 #include "board_present.h"
+#include "board_snes_compare.h"
+#include "board_verify_suite.h"
 
 namespace fs = std::filesystem;
 
 namespace boothush::board {
 namespace {
+
+using ImageFileCache = std::map<std::string, std::vector<uint8_t>>;
+
+inline uint64_t mul_u64_div_ceil(uint64_t a, uint64_t b, uint64_t d) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    uint64_t hi = 0;
+    uint64_t lo = _umul128(a, b, &hi);
+    // Add (d - 1) and divide via 128-bit fallback only if MSVC path used.
+    unsigned char carry = _addcarry_u64(0, lo, d - 1, &lo);
+    hi += carry;
+    uint64_t remainder;
+    return _udiv128(hi, lo, d, &remainder);
+#else
+    return static_cast<uint64_t>((static_cast<__uint128_t>(a) * b + (d - 1)) / d);
+#endif
+}
+
+inline uint64_t mul_u64_div_floor(uint64_t a, uint64_t b, uint64_t d) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    uint64_t hi = 0;
+    uint64_t lo = _umul128(a, b, &hi);
+    uint64_t remainder;
+    return _udiv128(hi, lo, d, &remainder);
+#else
+    return static_cast<uint64_t>((static_cast<__uint128_t>(a) * b) / d);
+#endif
+}
 
 constexpr size_t kMaxTraceEvents = 65536;
 constexpr size_t kLongTraceEvents = 524288; // v11 has two video layers and additional independent buses
@@ -300,6 +332,7 @@ public:
 
     void reset_cpu();
     unsigned step_one();
+    void bind_write_counter(uint64_t *w) { ram_.set_writes(w); }
 
 private:
     CustomBoardMachine &board_;
@@ -692,12 +725,61 @@ public:
     std::vector<ChipActivity> roster;
     bool detailed = false;
     uint64_t last_interval_ns = 0;
-
-    uint64_t *write_counter(const std::string &id) {
-        return track_activity ? &store_counts[id] : nullptr;
+    bool warp_idle = false;
+    bool skip_audio = false;
+    bool skip_video = false;
+    bool deferred_publish = false;
+    uint32_t max_video_frames_override = 0;
+    fs::path video_rgb_path;
+    std::ofstream video_rgb_out;
+    bool video_rgb_crop_256 = false;
+    std::unique_ptr<SnesComparator> snes_comparator;
+    std::string snes_compare_error;
+    uint8_t step_io_reads = 0;
+    uint64_t step_bus_writes = 0;
+    // Bus writes that another processor might observe. Video and sound
+    // registers are output only and never end another processor's wait.
+    uint64_t step_wake_writes = 0;
+    uint64_t warp_jumps = 0, warp_cycles = 0;
+    static constexpr unsigned kWarpSettleSteps = 16;
+    static bool is_output_only_target(const std::string &id) {
+        return id.starts_with("genesis.vdp") || id.starts_with("genesis.fm_") || id.starts_with("genesis.psg_") ||
+               id.starts_with("pce.vdc") || id.starts_with("pce.vce") || id.starts_with("pce.psg");
     }
 
-    bool load_probes(const std::string &path, std::string &err) {
+    bool is_cpu_active(const std::string &id) const {
+        const auto extra = extra_cpus.find(id);
+        return (m68k_active && id == m68k_id) || (z80_active && id == z80_id) ||
+            (cpu_6507_active && id == cpu_6507_id) || (cpu_nes_active && id == cpu_nes_id) ||
+            (spc700_active && id == spc700_id) || (sh4_active && id == sh4_id) ||
+            (extra != extra_cpus.end() && extra->second->active);
+    }
+
+    uint64_t *write_counter(const std::string &id) {
+        return (track_activity || warp_idle) ? &store_counts[id] : nullptr;
+    }
+
+    bool add_idle_range(const std::string &spec, std::string &err) {
+        const auto c1 = spec.find(':');
+        const auto c2 = c1 == std::string::npos ? c1 : spec.find(':', c1 + 1);
+        if (c1 == std::string::npos || c2 == std::string::npos) {
+            err = "expected --idle-range CPU_ID:BEGIN:END";
+            return false;
+        }
+        const std::string id = spec.substr(0, c1);
+        uint64_t lo = 0, hi = 0;
+        if (!is_cpu_active(id) ||
+            !parse_board_number(spec.substr(c1 + 1, c2 - c1 - 1), lo, uint64_t{1} << 32) ||
+            !parse_board_number(spec.substr(c2 + 1), hi, uint64_t{1} << 32) ||
+            lo >= hi) {
+            err = "expected an active CPU and 0 <= begin < end <= 2^32 for --idle-range: " + spec;
+            return false;
+        }
+        idle_profiles[id] = {lo, hi};
+        return true;
+    }
+
+    bool load_probes(const std::string &path, std::string &err, bool idle_only = false) {
         if (path.empty()) return true;
         std::error_code ec;
         if (fs::file_size(path, ec) > 65536 || ec) {
@@ -728,13 +810,16 @@ public:
             result = {bank->second.data.data() + offset, static_cast<unsigned>(length)};
             return true;
         };
-        const auto &panel = labels.at("$panel");
-        if (labels.has("$panel") && (!panel.is_object() || !panel.at("details").is_bool())) {
-            err = "$panel requires a boolean details flag";
-            return false;
+        if (!idle_only) {
+            const auto &panel = labels.at("$panel");
+            if (labels.has("$panel") && (!panel.is_object() || !panel.at("details").is_bool())) {
+                err = "$panel requires a boolean details flag";
+                return false;
+            }
+            detailed = panel.at("details").as_bool();
         }
-        detailed = panel.at("details").as_bool();
-        if (detailed) {
+        if (detailed && !idle_only) {
+            const auto &panel = labels.at("$panel");
             if (panel.has("phase") && !field(panel.at("phase"), "phase", phase, 1)) return false;
             if (panel.has("simulation") && !field(panel.at("simulation"), "simulation", simulation)) return false;
             if (panel.has("phase_names")) {
@@ -759,11 +844,7 @@ public:
         for (const auto &[id, label] : labels.as_object()) {
             if (label.has("idle_begin") || label.has("idle_end")) {
                 const auto &lo = label.at("idle_begin"), &hi = label.at("idle_end");
-                const auto extra = extra_cpus.find(id);
-                const bool active = (m68k_active && id == m68k_id) || (z80_active && id == z80_id) ||
-                    (cpu_6507_active && id == cpu_6507_id) || (cpu_nes_active && id == cpu_nes_id) ||
-                    (spc700_active && id == spc700_id) || (sh4_active && id == sh4_id) ||
-                    (extra != extra_cpus.end() && extra->second->active);
+                const bool active = is_cpu_active(id);
                 if (!active || !lo.is_int() || !hi.is_int() || lo.as_int() < 0 ||
                     lo.as_int() >= hi.as_int() || hi.as_int() > (int64_t{1} << 32)) {
                     err = "expected an active CPU and integer 0 <= idle_begin < idle_end <= 2^32 for " + id;
@@ -771,6 +852,7 @@ public:
                 }
                 idle_profiles[id] = {lo.as_u64(), hi.as_u64()};
             }
+            if (idle_only) continue;
             if (detailed && (label.has("request") || label.has("reply"))) {
                 auto &job = jobs[id];
                 if (!field(label.at("request"), id + " request", job.request) ||
@@ -1551,6 +1633,7 @@ public:
         }
 
         if (w->cartridge != CartridgeBus::Kind::None) {
+            step_io_reads |= 8; // Can depend on the current bus time.
             const auto local = static_cast<uint16_t>(addr - w->base + w->target_offset);
             uint8_t value = 0;
             if (!cartridges.read(w->cartridge, local, now_ns, value)) {
@@ -1564,6 +1647,7 @@ public:
         }
 
         if (w->target_id == "n64.rsp" || w->target_id == "jaguar.tom_gpu") {
+            step_io_reads |= 8;
             auto it = extra_cpus.find(w->target_id);
             const auto off = uint32_t(addr - w->base);
             if (it != extra_cpus.end() && it->second->active) {
@@ -1617,8 +1701,10 @@ public:
         }
         if (player_ram && w->target_id == "board.player_io") {
             const auto off = addr - w->base;
-            if (play_bus && pce_mixed && width == 1 && off == 3)
+            if (play_bus && pce_mixed && width == 1 && off == 3) {
+                step_io_reads |= 1;
                 return static_cast<uint8_t>(now_ns * 60 / 1000000000ULL);
+            }
             if (!play_bus || width != 1 || off > 1) {
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                               "read player buttons at +0 or +1", pc, addr, width, now_ns);
@@ -1630,6 +1716,7 @@ public:
                 player_latch = play_window ? play_window->keys() : play_keys;
             player_high_pending = !off;
             ++key_reads;
+            step_io_reads |= 4;
             const uint32_t value = (player_latch >> (8 * off)) & 255;
             if (value != player_last_byte[off]) {
                 record_trace(now_ns, master, w->target_id, "controls_read", pc, addr, value, width, waits_out);
@@ -1639,9 +1726,13 @@ public:
         }
         if (w->target_id == "board.play_controls") {
             auto off = w->target_offset + addr - w->base;
-            if (width == 4 && off == 4) return static_cast<uint32_t>(now_ns / 1000);
+            if (width == 4 && off == 4) {
+                step_io_reads |= 2;
+                return static_cast<uint32_t>(now_ns / 1000);
+            }
             if ((width == 4 && off == 0) || (width == 2 && (off == 0 || off == 2))) {
                 ++key_reads;
+                step_io_reads |= 4;
                 uint32_t keys = play_keys;
                 // Live relative deltas are for the 32-bit reader. The 68000
                 // samples buttons separately and must not consume its taps early.
@@ -1698,14 +1789,17 @@ public:
 
         // Device & helper reads
         if (w->target_id == "atari2600.riot_6532") {
+            step_io_reads |= 8;
             uint8_t v = riot.read(static_cast<uint16_t>(addr - w->base));
             record_trace(now_ns, master, w->target_id, "read_io", pc, addr, v, 1, waits_out, "RIOT_SWCHA");
             return v;
         }
         if (w->target_id == "atari2600.tia_co10444") {
+            step_io_reads |= 8;
             return tia.read(static_cast<uint16_t>(addr - w->base));
         }
         if (w->target_id == "board.bridge_2600_to_m68k") {
+            step_io_reads |= 8;
             uint64_t rel = addr - w->base;
             if (master == cpu_6507_id) {
                 if (rel == 1) return latch_2600_to_m68k.ready ? 0x01 : 0x00;
@@ -1745,6 +1839,7 @@ public:
                               "expected PCE byte port", pc, addr, width, now_ns);
                 return 0;
             }
+            step_io_reads |= 8; // status reads can acknowledge video state
             auto data = is_vdc ? pce_video.read_vdc(port) : pce_video.read_vce(port);
             record_trace(now_ns, master, w->target_id, "pce_video_read", pc, addr, data, width, waits_out);
             return data;
@@ -1752,6 +1847,7 @@ public:
         if (w->target_id == "genesis.vdp_315_5313") {
             uint64_t rel = addr - w->base;
             if (rel >= 8) return 0; // HV counter unavailable, do not consume data.
+            step_io_reads |= 8;
             auto read_word = [&]() {
                 if (rel >= 4) return vdp.read_ctrl16();
                 uint8_t mode = vdp.cmd_code & 0x0F;
@@ -1769,6 +1865,7 @@ public:
             return sh4.reset_held ? 0u : 1u;
         }
         if (w->target_id == "dreamcast.tmu0") {
+            step_io_reads |= 2;
             ++tmu0_reads;
             const auto us = static_cast<uint32_t>(now_ns / 1000ULL);
             // The 68000 sees two independently sampled word ports, low
@@ -1794,6 +1891,7 @@ public:
             return mbox_m68k_to_nes.dev_to_host;
         }
         if (w->target_id == "nes.apu_2a03") {
+            step_io_reads |= 8;
             return ((addr - w->base) == 0x15) ? nes_apu.read_status() : 0u;
         }
         if (w->target_id == "genesis.fm_ym2612") {
@@ -1809,10 +1907,15 @@ public:
             return mb.host_to_dev;
         }
         if (extra_psgs.count(w->target_id)) return 0xFFu;
-        if (w->target_id == "snes.dsp_sdsp") return spc700.dsp.read_reg(static_cast<uint8_t>(addr - w->base));
+        if (w->target_id == "snes.dsp_sdsp") {
+            step_io_reads |= 8;
+            return spc700.dsp.read_reg(static_cast<uint8_t>(addr - w->base));
+        }
         if (w->target_id == "atari2600.tia_audio") return 0u;
-        if (gb_apus.count(w->target_id))
+        if (gb_apus.count(w->target_id)) {
+            step_io_reads |= 8;
             return gb_apus[w->target_id].read(static_cast<uint16_t>(0xFF00u | (addr & 0xFFu)));
+        }
         if (pokeys.count(w->target_id)) return 0xFFu;
         if (pwms.count(w->target_id)) return 0u;
         if (ps1_spus.count(w->target_id)) return 0u;
@@ -1885,6 +1988,8 @@ public:
         }
 
         waits_out = w->wait_states;
+        ++step_bus_writes;
+        if (warp_idle && !is_output_only_target(w->target_id)) ++step_wake_writes;
         if (w->via_id == "board.addr_decoder_m68k") ++decoder_transactions;
 
         if (w->bank_count > 0 && w->bank_size > 0) {
@@ -2009,7 +2114,12 @@ public:
                 return;
             }
             if (pce_mixed) {
-                play_rgb = pce_video.compose(vdp);
+                if (!skip_video || play_window || video_capture_fps > 0 || snes_comparator) {
+                    play_rgb = pce_video.compose(vdp);
+                    deferred_publish = false;
+                } else {
+                    deferred_publish = true;
+                }
                 publish_frame(*w, now_ns, pc, addr, val, width, waits_out);
                 return;
             }
@@ -2505,7 +2615,8 @@ public:
         return false;
     }
 
-    bool load_images(const std::string &images_manifest_path, std::string &err) {
+    bool load_images(const std::string &images_manifest_path, std::string &err,
+                     const ImageFileCache *file_cache = nullptr) {
         std::string text;
         if (!read_text_file(images_manifest_path, text, err)) return false;
         JsonValue man;
@@ -2598,27 +2709,37 @@ public:
                 return false;
             }
             fs::path img_path = (base_dir / board_path_utf8(rel_path)).lexically_normal();
-            std::ifstream in(img_path, std::ios::binary | std::ios::ate);
-            if (!in) {
-                err = "cannot open guest image: " + board_path_text(img_path);
-                return false;
+            std::vector<uint8_t> cached_storage;
+            const std::vector<uint8_t> *bytes_ptr = nullptr;
+            if (file_cache) {
+                auto it = file_cache->find(board_path_text(img_path));
+                if (it != file_cache->end()) bytes_ptr = &it->second;
             }
-            const auto end = in.tellg();
-            if (end <= 0) {
-                err = "guest image is empty/truncated: " + board_path_text(img_path);
-                return false;
+            if (!bytes_ptr) {
+                std::ifstream in(img_path, std::ios::binary | std::ios::ate);
+                if (!in) {
+                    err = "cannot open guest image: " + board_path_text(img_path);
+                    return false;
+                }
+                const auto end = in.tellg();
+                if (end <= 0) {
+                    err = "guest image is empty/truncated: " + board_path_text(img_path);
+                    return false;
+                }
+                cached_storage.resize(static_cast<size_t>(end));
+                if (!in.seekg(0).read(reinterpret_cast<char *>(cached_storage.data()), static_cast<std::streamsize>(end))) {
+                    err = "failed to read complete guest image: " + rel_path;
+                    return false;
+                }
+                bytes_ptr = &cached_storage;
             }
+            const auto &bytes = *bytes_ptr;
+            const auto length = static_cast<uint64_t>(bytes.size());
             MemoryBank &bank = bit->second;
-            const auto length = static_cast<uint64_t>(end);
             if (offset > bank.usable_bytes || length > bank.usable_bytes - offset) {
                 err = "guest image '" + rel_path + "' (" + std::to_string(length) +
                       " bytes at offset " + std::to_string(offset) + ") exceeds bank '" + target +
                       "' usable_bytes (" + std::to_string(bank.usable_bytes) + ")";
-                return false;
-            }
-            std::vector<uint8_t> bytes(static_cast<size_t>(length));
-            if (!in.seekg(0).read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(length))) {
-                err = "failed to read complete guest image: " + rel_path;
                 return false;
             }
             if (img.has("min_bytes") && bytes.size() < img.at("min_bytes").as_u64(0)) {
@@ -3311,6 +3432,7 @@ public:
     void deliver_due_inputs(uint64_t now_ns) {
         while (next_input < inputs.size() && inputs[next_input].time_ns <= now_ns) {
             auto &ev = inputs[next_input++];
+            ++step_wake_writes; // a scheduled input ends any settled wait
             if (ev.device_id == "atari2600.riot_6532" && ev.pin == "swcha") {
                 riot.swcha_input = static_cast<uint8_t>(ev.value);
                 ev.delivered = true;
@@ -3347,28 +3469,58 @@ public:
     }
 
     void maybe_capture_video_frame(uint64_t now_ns) {
-        if (video_capture_fps == 0 || video_frames_dir.empty()) return;
-        video_frames_due = static_cast<uint64_t>((static_cast<__uint128_t>(now_ns) * video_capture_fps) / 1000000000);
-        const unsigned limit = recording_seconds ? recording_seconds * video_capture_fps
-                                                  : (extended_audio ? 1800 : 1200);
+        if (video_capture_fps == 0 ||
+            (video_frames_dir.empty() && !video_rgb_out.is_open() && !snes_comparator)) return;
+        video_frames_due = mul_u64_div_floor(now_ns, video_capture_fps, 1000000000);
+        const unsigned limit = max_video_frames_override ? max_video_frames_override
+            : (recording_seconds ? recording_seconds * video_capture_fps : (extended_audio ? 1800 : 1200));
         while (captured_video_frames < video_frames_due && captured_video_frames < limit) {
-            char name[32];
-            std::snprintf(name, sizeof(name), "frame_%04u.ppm", captured_video_frames++);
+            const uint32_t frame_idx = captured_video_frames++;
             auto comp_rgb = render_composited_rgb();
-            std::string dummy_sha;
-            write_ppm_file(video_frames_dir / name, screen_width(), screen_height(), comp_rgb, dummy_sha);
-            JsonValue sample;
-            sample["file"] = name;
-            sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
-            sample["observed_ns"] = static_cast<int64_t>(now_ns);
-            if (ps1_gpu_present || player_ram) sample["publication"] = play_frames;
-            sample["sha256"] = dummy_sha;
-            video_samples.push_back(std::move(sample));
-            if (!panel_frames_dir.empty()) {
-                std::snprintf(name, sizeof(name), "%06u.bmp", captured_video_frames);
-                std::string err;
-                auto path = panel_frames_dir / name;
-                if (!activity_view->save_panel(path.string(), err)) throw EvidenceWriteFailure{path};
+            const uint32_t sw = screen_width();
+            const uint32_t sh = screen_height();
+            if (!video_frames_dir.empty()) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "frame_%04u.ppm", frame_idx);
+                std::string dummy_sha;
+                write_ppm_file(video_frames_dir / name, sw, sh, comp_rgb, dummy_sha);
+                JsonValue sample;
+                sample["file"] = name;
+                sample["requested_ns"] = static_cast<int64_t>(next_video_capture_ns);
+                sample["observed_ns"] = static_cast<int64_t>(now_ns);
+                if (ps1_gpu_present || player_ram) sample["publication"] = play_frames;
+                sample["sha256"] = dummy_sha;
+                video_samples.push_back(std::move(sample));
+                if (!panel_frames_dir.empty()) {
+                    std::snprintf(name, sizeof(name), "%06u.bmp", captured_video_frames);
+                    std::string err;
+                    auto path = panel_frames_dir / name;
+                    if (!activity_view->save_panel(path.string(), err)) throw EvidenceWriteFailure{path};
+                }
+            }
+            if (video_rgb_out.is_open()) {
+                if (video_rgb_crop_256 && (sw != SnesDumpLayout::kWidth || sh != SnesDumpLayout::kHeight)) {
+                    std::vector<uint8_t> cropped(SnesDumpLayout::kFrameBytes);
+                    for (uint32_t y = 0; y < SnesDumpLayout::kHeight; ++y) {
+                        const uint32_t r = std::min((y * sh + SnesDumpLayout::kHeight - 1) / SnesDumpLayout::kHeight, sh - 1);
+                        const uint8_t *src_row = comp_rgb.data() + size_t(r) * sw * 3;
+                        uint8_t *dst_row = cropped.data() + size_t(y) * SnesDumpLayout::kWidth * 3;
+                        for (uint32_t x = 0; x < SnesDumpLayout::kWidth; ++x) {
+                            const uint32_t c = std::min((x * sw + SnesDumpLayout::kWidth - 1) / SnesDumpLayout::kWidth, sw - 1);
+                            std::memcpy(dst_row + size_t(x) * 3, src_row + size_t(c) * 3, 3);
+                        }
+                    }
+                    video_rgb_out.write(reinterpret_cast<const char *>(cropped.data()),
+                                        static_cast<std::streamsize>(cropped.size()));
+                } else {
+                    video_rgb_out.write(reinterpret_cast<const char *>(comp_rgb.data()),
+                                        static_cast<std::streamsize>(comp_rgb.size()));
+                }
+                if (!video_rgb_out) throw EvidenceWriteFailure{video_rgb_path};
+            }
+            if (snes_comparator &&
+                !snes_comparator->observe_frame(frame_idx, comp_rgb.data(), sw, sh, snes_compare_error)) {
+                throw std::runtime_error(snes_compare_error);
             }
             next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
         }
@@ -3379,6 +3531,34 @@ public:
     // Deterministic exact rational multi-clock execution loop.
     uint64_t steps_completed = 0, boundary_ns = 0;
     std::string run(uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
+        std::string status = run_loop(max_ticks, timeout_ms, until_us);
+        // A frame whose composition was deferred by --skip-video is still the
+        // final picture. Compose it once so evidence and hosts see it.
+        if (deferred_publish && pce_mixed) {
+            play_rgb = pce_video.compose(vdp);
+            deferred_publish = false;
+        }
+        return status;
+    }
+
+    // Idle warp state for one scheduler slot. A processor is settled after
+    // kWarpSettleSteps consecutive steps inside its declared idle range that
+    // wrote nothing and read no device with side effects, with no write in
+    // that time that it could observe. Require a recurring PC and stable
+    // period as well. Skip only whole turns of the declared polling loop:
+    // the next real instruction must keep its original phase relative to
+    // the timer, input changes and writes by other processors.
+    struct WarpSlot {
+        bool eligible = false, settled = false, at_anchor = false;
+        uint32_t streak = 0, anchor_pc = 0;
+        uint64_t anchor_cycles = 0, period = 0, wake_ns = UINT64_MAX;
+        uint64_t wake_epoch = 0;
+        RationalClock *clock = nullptr;
+        const uint64_t *own_stores = nullptr;
+        std::vector<const uint64_t *> watched;
+    };
+
+    std::string run_loop(uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
         std::vector<ExtraCpu *> active;
         for (auto *cpu : extra_cpu_order) if (cpu->active) active.push_back(cpu);
         // Bind once in scheduler slot order. No string lookup in the hot path.
@@ -3411,6 +3591,78 @@ public:
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
         auto epoch = start;
         uint64_t next_pump = 0, next_audio = 33333333, next_event_ns = 0;
+
+        // Idle warp needs declared idle ranges and is never used while a
+        // window paces the run against the wall clock.
+        const bool warping = warp_idle && !play_window && !profiles.empty();
+        std::vector<WarpSlot> warp(warping ? profiles.size() : 0);
+        std::vector<int> scheduled;
+        if (warping) {
+            if (m68k) m68k->bind_write_counter(&store_counts[m68k_id]);
+            if (z80_active) z80_ram.set_writes(&store_counts[z80_id]);
+            if (cpu_6507_active) memory_6507.set_writes(&store_counts[cpu_6507_id]);
+            if (cpu_nes_active) nes_memory.set_writes(&store_counts[cpu_nes_id]);
+            for (auto *cpu : active) {
+                auto *counter = &store_counts[cpu->instance_id];
+                cpu->ram.set_writes(counter);
+                if (cpu->m68k) cpu->m68k->bind_write_counter(counter);
+            }
+            std::vector<std::string> ids{m68k_id, cpu_6507_id, spc700_id, cpu_nes_id, sh4_id, z80_id};
+            std::vector<bool> on{m68k_active, cpu_6507_active, spc700_active, cpu_nes_active, false, z80_active};
+            for (auto *cpu : active) {
+                ids.push_back(cpu->instance_id);
+                on.push_back(!(cpu->rsp || cpu->jag));
+            }
+            for (size_t s = 0; s < ids.size(); ++s) if (on[s]) scheduled.push_back(int(s));
+            for (size_t s = 0; s < warp.size(); ++s) {
+                auto &ws = warp[s];
+                ws.eligible = profiles[s] && on[s] && (s == 0 || s == 5 || s >= 6);
+                if (!ws.eligible) continue;
+                ws.clock = s == 0 ? &m68k_clock : s == 5 ? &z80_clock : &active[s - 6]->clock;
+                ws.own_stores = &store_counts[ids[s]];
+                // Physical bank counts also cover aliased and fast RAM
+                // writes, and avoid waking on unrelated stores by a peer.
+                std::set<const uint64_t *> counts;
+                for (const auto &w : master_windows[ids[s]]) {
+                    auto b = banks.find(w.target_id);
+                    if (w.allow_read && b != banks.end() && !b->second.read_only)
+                        counts.insert(&b->second.write_count);
+                }
+                ws.watched.assign(counts.begin(), counts.end());
+            }
+        }
+        auto wake_epoch = [&](const WarpSlot &ws) {
+            uint64_t sum = step_wake_writes;
+            for (const auto *p : ws.watched) sum += *p;
+            return sum;
+        };
+        auto slot_clock = [&](int s) -> const RationalClock & {
+            switch (s) {
+            case 0: return m68k_clock;
+            case 1: return cpu_6507_clock;
+            case 2: return spc700_clock;
+            case 3: return cpu_nes_clock;
+            case 4: return sh4_clock;
+            case 5: return z80_clock;
+            default: return active[size_t(s - 6)]->clock;
+            }
+        };
+        auto tick_warp_audio = [&](int s, uint64_t delta) {
+            if (skip_audio) return true;
+            while (delta) {
+                const unsigned chunk = unsigned(std::min<uint64_t>(delta, 1u << 20));
+                delta -= chunk;
+                if (s == 0) for (auto &tick : m68k_audio_ticks) tick(chunk);
+                else if (s == 5) {
+                    ym2612.tick(chunk, z80_clock.hz, kAudioSampleRate);
+                    psg.tick(chunk, z80_clock.hz, kAudioSampleRate);
+                } else for (auto &tick : active[size_t(s - 6)]->audio_ticks) tick(chunk);
+                if (std::chrono::steady_clock::now() >= deadline) return false;
+            }
+            return true;
+        };
+        uint64_t writes_before = 0;
+
         for (uint64_t step = 0; step < max_ticks; ++step) {
             if ((step & 0x3FF) == 0) {
                 auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3479,10 +3731,49 @@ public:
                 if (video_capture_fps > 0) next_event_ns = std::min(next_event_ns, next_video_capture_ns);
             }
 
+            const bool warp_slot = warping && !external && warp[size_t(chosen)].eligible;
+            if (warp_slot) {
+                auto &ws = warp[size_t(chosen)];
+                if (ws.settled && ws.at_anchor && dispatch_ns < ws.wake_ns &&
+                    wake_epoch(ws) == ws.wake_epoch) {
+                    uint64_t target = std::min(next_event_ns, ws.wake_ns);
+                    for (int s : scheduled) {
+                        if (s == chosen) continue;
+                        const auto &other = warp[size_t(s)];
+                        const uint64_t horizon = other.settled && wake_epoch(other) == other.wake_epoch
+                            ? other.wake_ns : slot_clock(s).to_ns();
+                        target = std::min(target, horizon);
+                        if (target <= dispatch_ns) break;
+                    }
+                    if (gated.clock) target = std::min(target, gated.clock->to_ns());
+                    if (target != UINT64_MAX && target > dispatch_ns) {
+                        // A tick-only run may have a replay event arbitrarily
+                        // far in the future. Never spend more than a guest
+                        // second in a single jump, even with media disabled.
+                        target = dispatch_ns + std::min<uint64_t>(target - dispatch_ns, 1000000000ULL);
+                        RationalClock &clock = *ws.clock;
+                        const uint64_t want = mul_u64_div_ceil(target, clock.hz, 1000000000ULL);
+                        if (want > clock.cycles && want - clock.cycles >= ws.period) {
+                            const uint64_t delta = (want - clock.cycles) / ws.period * ws.period;
+                            clock.cycles += delta;
+                            ws.anchor_cycles += delta;
+                            if (!tick_warp_audio(chosen, delta)) return "timeout";
+                            profiles[size_t(chosen)]->idle += delta;
+                            ++warp_jumps;
+                            warp_cycles += delta;
+                            scheduler.refresh();
+                            continue;
+                        }
+                    }
+                }
+                step_io_reads = 0;
+                writes_before = step_bus_writes + *ws.own_stores;
+            }
+
             if (chosen == 0) {
                 unsigned cyc = m68k->step_one();
                 m68k_clock.cycles += cyc;
-                for (auto &tick : m68k_audio_ticks) tick(cyc);
+                if (!skip_audio) for (auto &tick : m68k_audio_ticks) tick(cyc);
             } else if (chosen == 1) {
                 const auto cpu_cycles = cpu_6507.step();
                 cpu_6507_clock.cycles += cpu_cycles;
@@ -3491,8 +3782,10 @@ public:
                 const auto elapsed = static_cast<unsigned>(cpu_6507_clock.cycles - best.cycles);
                 if (elapsed) {
                     riot.tick(elapsed);
-                    tia.tick_audio(elapsed, cpu_6507_clock.hz, kAudioSampleRate);
-                    for (auto &tick : atari_audio_ticks) tick(elapsed);
+                    if (!skip_audio) {
+                        tia.tick_audio(elapsed, cpu_6507_clock.hz, kAudioSampleRate);
+                        for (auto &tick : atari_audio_ticks) tick(elapsed);
+                    }
                 }
             } else if (chosen == 2) {
                 unsigned cyc = spc700.step();
@@ -3502,7 +3795,7 @@ public:
                 cpu_nes_clock.cycles += cpu_cycles;
                 const auto elapsed = static_cast<unsigned>(cpu_nes_clock.cycles - best.cycles);
                 if (nes_apu_active && audio_clocks.at("nes.apu_2a03") == &cpu_nes_clock) nes_apu.advance(elapsed);
-                for (auto &tick : nes_audio_ticks) tick(elapsed);
+                if (!skip_audio) for (auto &tick : nes_audio_ticks) tick(elapsed);
             } else if (chosen == 4) {
                 unsigned cyc = sh4.step();
                 if (cyc > 0) sh4_clock.cycles += cyc;
@@ -3510,14 +3803,16 @@ public:
                 const auto cpu_cycles = z80.step();
                 z80_clock.cycles += cpu_cycles;
                 const auto elapsed = static_cast<unsigned>(z80_clock.cycles - best.cycles);
-                ym2612.tick(elapsed, z80_clock.hz, kAudioSampleRate);
-                psg.tick(elapsed, z80_clock.hz, kAudioSampleRate);
+                if (!skip_audio) {
+                    ym2612.tick(elapsed, z80_clock.hz, kAudioSampleRate);
+                    psg.tick(elapsed, z80_clock.hz, kAudioSampleRate);
+                }
             } else if (chosen >= 6) {
                 ExtraCpu *ec = active[static_cast<size_t>(chosen - 6)];
                 const auto cpu_cycles = ec->step();
                 ec->clock.cycles += cpu_cycles;
                 const auto elapsed = static_cast<unsigned>(ec->clock.cycles - best.cycles);
-                for (auto &tick : ec->audio_ticks) tick(elapsed);
+                if (!skip_audio) for (auto &tick : ec->audio_ticks) tick(elapsed);
                 if (ec->faulted() && !fault.active) {
                     trigger_fault(ec->fault_reason(), ec->instance_id, ec->instance_id,
                                   ec->instance_id, "exec", "extra CPU execution fault", ec->current_pc(),
@@ -3534,6 +3829,44 @@ public:
                     chosen == 4 ? sh4.instruction_pc : chosen == 5 ? z80.instruction_pc :
                     active[size_t(chosen - 6)]->current_pc();
                 profiles[chosen]->account(pc, master.clock->cycles - best.cycles);
+                if (warp_slot) {
+                    auto &ws = warp[size_t(chosen)];
+                    const auto *prof = profiles[size_t(chosen)];
+                    // Microsecond reads change too rapidly to skip. Other
+                    // device reads may acknowledge or consume a register.
+                    const bool quiet = pc >= prof->begin && pc < prof->end &&
+                        step_bus_writes + *ws.own_stores == writes_before && !(step_io_reads & (2 | 8));
+                    if (!quiet) {
+                        ws.settled = false;
+                        ws.streak = 0;
+                    } else {
+                        const uint64_t observed = wake_epoch(ws);
+                        // If the counter changed part way through settling,
+                        // the pending branch may already be leaving the loop.
+                        if (!ws.streak || observed != ws.wake_epoch || dispatch_ns >= ws.wake_ns) {
+                            ws.settled = false;
+                            ws.streak = 0;
+                            ws.wake_epoch = observed;
+                            ws.wake_ns = UINT64_MAX;
+                            ws.anchor_pc = pc;
+                            ws.period = 0;
+                        }
+                        if ((step_io_reads & 1) && ws.wake_ns == UINT64_MAX) {
+                            const uint64_t tick = dispatch_ns * 60 / 1000000000ULL + 1;
+                            ws.wake_ns = (tick * 1000000000ULL + 59) / 60;
+                        }
+                        ws.at_anchor = pc == ws.anchor_pc;
+                        if (ws.at_anchor) {
+                            if (ws.streak) {
+                                const auto period = master.clock->cycles - ws.anchor_cycles;
+                                ws.settled = ws.streak >= kWarpSettleSteps && period && period == ws.period;
+                                ws.period = period;
+                            }
+                            ws.anchor_cycles = master.clock->cycles;
+                        }
+                        if (ws.streak < kWarpSettleSteps) ++ws.streak;
+                    }
+                }
             }
             ++steps_completed;
             if (external) gates_changed = true;
@@ -3666,7 +3999,7 @@ static void print_error_json(const std::string &code, const std::string &msg,
         for (const auto &s : remedies) a.emplace_back(s);
         obj["remedies"] = std::move(a);
     }
-    std::cout << json_canonical(obj) << "\n";
+    verify::output() << json_canonical(obj) << "\n";
 }
 
 } // namespace
@@ -3765,6 +4098,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint64_t until_us = 0;
     uint32_t timeout_ms = 10000;
     uint32_t video_fps = 0;
+    bool warp_idle = false, skip_audio = false, skip_video = false;
+    bool rgb_256 = false, snes_audio = false;
+    std::string idle_labels, rgb_path, dump_dir, snes_report;
+    std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
     bool coalesce_polls = false;
     bool window_requested = false, check_stream = false, look_controls = false, gamepad = false;
@@ -3791,6 +4128,24 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--images" && i + 1 < argc) images_path = argv[++i];
         else if (arg == "--input" && i + 1 < argc) input_path = argv[++i];
         else if (arg == "--evidence" && i + 1 < argc) evidence_dir = argv[++i];
+        else if (arg == "--warp-idle") warp_idle = true;
+        else if (arg == "--skip-audio") skip_audio = true;
+        else if (arg == "--skip-video") skip_video = true;
+        else if (arg == "--skip-media") skip_audio = skip_video = true;
+        else if (arg == "--video-rgb-256") rgb_256 = true;
+        else if (arg == "--snes-audio") snes_audio = true;
+        else if (arg == "--idle-range" && i + 1 < argc) idle_ranges.emplace_back(argv[++i]);
+        else if (arg == "--snes-range" && i + 1 < argc) snes_ranges.emplace_back(argv[++i]);
+        else if ((arg == "--idle-labels" || arg == "--video-rgb" || arg == "--compare-snes" ||
+                  arg == "--snes-report") && i + 1 < argc) {
+            auto &value = arg == "--idle-labels" ? idle_labels : arg == "--video-rgb" ? rgb_path :
+                          arg == "--compare-snes" ? dump_dir : snes_report;
+            if (!value.empty() || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--")) {
+                print_error_json("invalid_arguments", "supply " + arg + " once with a nonempty path");
+                return 2;
+            }
+            value = argv[++i];
+        }
         else if (arg == "--until-us" && i + 1 < argc) {
             if (until_us || !parse_board_number(argv[++i], until_us, 3600000000ULL) || !until_us) {
                 print_error_json("invalid_arguments", "supply --until-us once, in 1..3600000000");
@@ -3854,6 +4209,21 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     const bool capture_panel = !dashboard_bmp.empty() || !panel_frames.empty();
+    const bool capture_stream = !rgb_path.empty() || !dump_dir.empty();
+    if (!video_fps && capture_stream) video_fps = 60;
+    if ((rgb_256 && rgb_path.empty()) ||
+        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_ranges.empty())) ||
+        (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
+        snes_ranges.size() > 128 || idle_ranges.size() > 512) {
+        print_error_json("invalid_arguments", "--video-rgb-256 requires --video-rgb, SNES options require "
+                         "--compare-snes at 60 fps and --snes-audio requires audio enabled "
+                         "(maximum 128 SNES ranges and 512 idle ranges)");
+        return 2;
+    }
+    if ((window_requested || check_stream) && (warp_idle || skip_video || skip_audio || capture_stream)) {
+        print_error_json("invalid_arguments", "warp, media skipping and RGB comparison require headless execution without streaming");
+        return 2;
+    }
     if (filter_set && !window_requested && dashboard_bmp.empty()) {
         print_error_json("invalid_arguments", "--scanlines requires --play-window or --dashboard-bmp");
         return 2;
@@ -3874,10 +4244,10 @@ static int run_custom_board(int argc, const char *const *argv) {
                          "--dashboard-frames requires --video-fps, --dashboard-labels needs an activity output");
         return 2;
     }
-    for (const auto &path : {activity_json, dashboard_bmp, panel_frames}) {
+    for (const auto &path : {activity_json, dashboard_bmp, panel_frames, rgb_path, snes_report}) {
         std::error_code ec;
-        if (!path.empty() && fs::exists(path, ec)) {
-            print_error_json("output_error", "refusing to overwrite existing dashboard output: " + path);
+        if (!path.empty() && fs::exists(board_path_utf8(path), ec)) {
+            print_error_json("output_error", "refusing to overwrite existing output: " + path);
             return 2;
         }
     }
@@ -3887,7 +4257,8 @@ static int run_custom_board(int argc, const char *const *argv) {
         return 2;
     }
     if (board_path.empty() || images_path.empty() || ticks == 0 || timeout_ms == 0 ||
-        ((stem_seconds || video_fps) && evidence_dir.empty()) || inspect_specs.size() > 128 || overlays.size() > 128) {
+        ((stem_seconds || (video_fps && !capture_stream) || !panel_frames.empty()) && evidence_dir.empty()) ||
+        inspect_specs.size() > 128 || overlays.size() > 128) {
         print_error_json("invalid_arguments",
                          "usage: --machine custom --board LOCK.json --images IMAGES.json [--input REPLAY.json] "
                          "--ticks N --timeout-ms N [--look-controls] [--evidence DIR [--long-audio|--extended-audio]] [--mute-audio ID] [--overlay BANK:OFF:HEX]");
@@ -3907,7 +4278,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         out["lock_sha256"] = vr.lock_sha256;
         out["unsupported_instance_ids"] = vr.validation_summary.at("unsupported_instance_ids");
         out["error"] = "strict full-board launch refused: board contains unimplemented hardware backends";
-        std::cout << json_canonical(out) << "\n";
+        verify::output() << json_canonical(out) << "\n";
         return 1;
     }
 
@@ -3921,6 +4292,9 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     CustomBoardMachine machine;
+    machine.warp_idle = warp_idle;
+    machine.skip_audio = skip_audio;
+    machine.skip_video = skip_video && evidence_dir.empty() && !capture_panel && !capture_stream;
     machine.track_activity = track_activity;
     machine.extended_audio = stem_seconds == 60;
     machine.recording_seconds = recording_seconds;
@@ -4000,6 +4374,42 @@ static int run_custom_board(int argc, const char *const *argv) {
         print_error_json("invalid_dashboard_labels", err);
         return 2;
     }
+    if (!machine.load_probes(idle_labels, err, true)) {
+        print_error_json("invalid_idle_labels", err);
+        return 2;
+    }
+    for (const auto &spec : idle_ranges) {
+        if (!machine.add_idle_range(spec, err)) {
+            print_error_json("invalid_idle_range", err);
+            return 2;
+        }
+    }
+    if (warp_idle && machine.idle_profiles.empty()) {
+        print_error_json("invalid_idle_range", "--warp-idle needs --idle-range or labels with idle_begin and idle_end");
+        return 2;
+    }
+    if (!dump_dir.empty()) {
+        machine.snes_comparator = std::make_unique<SnesComparator>();
+        auto &comp = *machine.snes_comparator;
+        comp.default_dump_dir = board_path_utf8(dump_dir);
+        comp.compare_audio = snes_audio;
+        for (const auto &spec : snes_ranges) {
+            SnesCompareRange range;
+            if (!SnesComparator::parse_range_spec(spec, comp.default_dump_dir, range, err)) {
+                print_error_json("invalid_snes_range", err);
+                return 2;
+            }
+            comp.ranges.push_back(std::move(range));
+        }
+        // Sampling starts at 1/60 s and excludes the stop boundary.
+        const uint32_t frames = until_us ? uint32_t((until_us * 60 - 1) / 1000000) : 0;
+        if (!comp.open(frames, err)) {
+            print_error_json("invalid_snes_dump", err);
+            return 2;
+        }
+        if (evidence_dir.empty() && rgb_path.empty())
+            machine.max_video_frames_override = comp.max_requested_port_frame();
+    }
     // Extended evidence is opt-in. Live streaming uses the normal buffers.
     auto configure_stem = [&](const std::string &id, auto &dev) {
         if (stem_seconds) dev.stem_limit = kAudioSampleRate * stem_seconds;
@@ -4036,11 +4446,18 @@ static int run_custom_board(int argc, const char *const *argv) {
         }
     }
     if (video_fps > 0) {
-        std::error_code ec;
-        fs::path fdir = board_path_utf8(evidence_dir) / "frames";
-        if (!fs::create_directory(fdir, ec)) throw EvidenceWriteFailure{fdir};
+        if (!evidence_dir.empty()) {
+            std::error_code ec;
+            machine.video_frames_dir = board_path_utf8(evidence_dir) / "frames";
+            if (!fs::create_directory(machine.video_frames_dir, ec)) throw EvidenceWriteFailure{machine.video_frames_dir};
+        }
+        if (!rgb_path.empty()) {
+            machine.video_rgb_path = board_path_utf8(rgb_path);
+            machine.video_rgb_out.open(machine.video_rgb_path, std::ios::binary);
+            if (!machine.video_rgb_out) throw EvidenceWriteFailure{machine.video_rgb_path};
+            machine.video_rgb_crop_256 = rgb_256;
+        }
         machine.video_capture_fps = video_fps;
-        machine.video_frames_dir = fdir;
         machine.next_video_capture_ns = (1000000000ULL + video_fps - 1) / video_fps;
     }
 
@@ -4087,6 +4504,10 @@ static int run_custom_board(int argc, const char *const *argv) {
         window.activity(machine.activity_frame(0));
     }
     std::string stop_status = machine.run(ticks, timeout_ms, until_us);
+    if (machine.video_rgb_out.is_open()) {
+        machine.video_rgb_out.close();
+        if (!machine.video_rgb_out) throw EvidenceWriteFailure{machine.video_rgb_path};
+    }
     if (machine.streaming && !stream_board_audio(machine, machine.monitor, machine.monitor.error, true))
         stop_status = "stream_fault";
     int exit_code = (stop_status == (until_us ? "guest_time_limit" : "tick_limit") ||
@@ -4112,6 +4533,13 @@ static int run_custom_board(int argc, const char *const *argv) {
     // Build deterministic run summary & evidence artifacts.
     JsonValue manifest;
     manifest["schema_version"] = "boothush.custom_run.v1";
+    if (warp_idle || skip_audio || skip_video) {
+        manifest["warp"]["enabled"] = warp_idle;
+        manifest["warp"]["jumps"] = machine.warp_jumps;
+        manifest["warp"]["cycles"] = machine.warp_cycles;
+        manifest["warp"]["skip_audio"] = machine.skip_audio;
+        manifest["warp"]["skip_video"] = machine.skip_video;
+    }
     manifest["status"] = stop_status;
     if (window_requested || (!dashboard_bmp.empty() && (filter_set || machine.pce_mixed))) {
         manifest["presentation"]["scanlines"] = std::string(scanline_name(window.scanlines()));
@@ -4153,6 +4581,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     manifest["applied_overlays"] = std::move(machine.applied_overlays);
     if (!input_path.empty()) manifest["input_sha256"] = machine.input_sha256;
     if (video_fps) {
+        if (!rgb_path.empty()) {
+            manifest["video"]["rgb_width"] = int64_t(rgb_256 ? 256 : machine.screen_width());
+            manifest["video"]["rgb_height"] = int64_t(rgb_256 ? 224 : machine.screen_height());
+        }
         manifest["video"]["capture_fps"] = static_cast<int64_t>(video_fps);
         manifest["video"]["captured_frames"] = static_cast<int64_t>(machine.captured_video_frames);
         manifest["video"]["dropped_frames"] = static_cast<int64_t>(machine.video_frames_due - machine.captured_video_frames);
@@ -4465,9 +4897,9 @@ static int run_custom_board(int argc, const char *const *argv) {
         manifest["fault"] = std::move(f);
     }
 
+    const auto ed = board_path_utf8(evidence_dir);
     // Write full evidence directory if requested.
     if (!evidence_dir.empty()) {
-        const auto ed = board_path_utf8(evidence_dir);
 
         // 1. Trace JSONL
         {
@@ -4552,6 +4984,10 @@ static int run_custom_board(int argc, const char *const *argv) {
             }
         }
 
+    }
+    // Use exactly the evidence mixer for in-memory audio comparisons.
+    std::vector<int16_t> mix_pcm;
+    if (!skip_audio && (!evidence_dir.empty() || snes_audio)) {
         // 3. Synchronized per-source lossless WAV stems & final deterministic mix
         const size_t n_tia = machine.tia.stem_pcm.size();
         const size_t n_dsp = machine.spc700.dsp.stem_pcm.size();
@@ -4582,7 +5018,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             std::vector<int16_t> psg_aligned(n_mix, 0);
             std::vector<int16_t> nes_aligned(n_mix, 0);
             std::vector<int64_t> mix_acc(n_mix, 0);
-            std::vector<int16_t> mix_pcm(n_mix, 0);
+            mix_pcm.resize(n_mix);
             std::copy(machine.tia.stem_pcm.begin(), machine.tia.stem_pcm.end(), tia_aligned.begin());
             std::copy(machine.spc700.dsp.stem_pcm.begin(), machine.spc700.dsp.stem_pcm.end(), dsp_aligned.begin());
             std::copy(machine.ym2612.stem_pcm.begin(), machine.ym2612.stem_pcm.end(), ym_aligned.begin());
@@ -4657,31 +5093,32 @@ static int run_custom_board(int argc, const char *const *argv) {
                     return inst.at("instance_id").as_string() == id && !inst.at("disabled").as_bool();
                 });
             };
-            if (installed("atari2600.tia_audio")) {
+            if (!evidence_dir.empty() && installed("atari2600.tia_audio")) {
                 write_wav_file(ed / "stem_atari2600_tia_audio.wav", tia_aligned, kAudioSampleRate, st_tia);
                 put_stem("atari2600.tia_audio", st_tia, n_tia);
             }
-            if (installed("snes.dsp_sdsp")) {
+            if (!evidence_dir.empty() && installed("snes.dsp_sdsp")) {
                 write_wav_file(ed / "stem_snes_dsp_sdsp.wav", dsp_aligned, kAudioSampleRate, st_dsp);
                 put_stem("snes.dsp_sdsp", st_dsp, n_dsp);
             }
-            if (machine.audio_clocks.count("genesis.fm_ym2612")) {
+            if (!evidence_dir.empty() && machine.audio_clocks.count("genesis.fm_ym2612")) {
                 write_wav_file(ed / "stem_genesis_fm_ym2612.wav", ym_aligned, kAudioSampleRate, st_ym);
                 put_stem("genesis.fm_ym2612", st_ym, n_ym);
             }
-            if (machine.audio_clocks.count("genesis.psg_sn76489")) {
+            if (!evidence_dir.empty() && machine.audio_clocks.count("genesis.psg_sn76489")) {
                 write_wav_file(ed / "stem_genesis_psg_sn76489.wav", psg_aligned, kAudioSampleRate, st_psg);
                 put_stem("genesis.psg_sn76489", st_psg, n_psg);
             }
-            if (machine.nes_apu_active) {
+            if (!evidence_dir.empty() && machine.nes_apu_active) {
                 write_wav_file(ed / "stem_nes_apu_2a03.wav", nes_aligned, kAudioSampleRate, st_nes);
                 put_stem("nes.apu_2a03", st_nes, n_nes);
             }
             const int32_t extra_divisor = (extra_stems.size() > 8) ? 3 : 1;
             for (const auto &[id, vec] : extra_stems) {
+                mix_in(id, *vec, extra_divisor);
+                if (evidence_dir.empty()) continue;
                 std::vector<int16_t> aligned(n_mix, 0);
                 std::copy(vec->begin(), vec->end(), aligned.begin());
-                mix_in(id, *vec, extra_divisor);
                 std::string fname = "stem_";
                 for (char ch : id) fname.push_back((ch == '.' || ch == '-') ? '_' : ch);
                 fname += ".wav";
@@ -4700,16 +5137,35 @@ static int run_custom_board(int argc, const char *const *argv) {
                 if (mix_acc[i] > 32767 || mix_acc[i] < -32768) ++overflows;
                 mix_pcm[i] = static_cast<int16_t>(std::clamp<int64_t>(mix_acc[i], -32768, 32767));
             }
-            write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix);
-            manifest["audio"]["mix"] = put_stats(st_mix);
-            manifest["audio"]["mix"]["peak_before_clamp"] = static_cast<int64_t>(peak_before_clamp);
-            manifest["audio"]["mix"]["overrange_samples"] = overflows;
-            manifest["audio"]["mix"]["extra_stem_divisor"] = static_cast<int64_t>(extra_divisor);
-            manifest["audio"]["mix"]["master_divisor"] = static_cast<int64_t>(master_divisor);
-            manifest["audio"]["mix"]["master_gain_q8"] = static_cast<int64_t>(machine.master_gain_q8);
-            manifest["audio"]["truncated"] = truncated;
+            if (!evidence_dir.empty()) {
+                write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix);
+                manifest["audio"]["mix"] = put_stats(st_mix);
+                manifest["audio"]["mix"]["peak_before_clamp"] = static_cast<int64_t>(peak_before_clamp);
+                manifest["audio"]["mix"]["overrange_samples"] = overflows;
+                manifest["audio"]["mix"]["extra_stem_divisor"] = static_cast<int64_t>(extra_divisor);
+                manifest["audio"]["mix"]["master_divisor"] = static_cast<int64_t>(master_divisor);
+                manifest["audio"]["mix"]["master_gain_q8"] = static_cast<int64_t>(machine.master_gain_q8);
+                manifest["audio"]["truncated"] = truncated;
+            }
         }
-
+    }
+    if (machine.snes_comparator) {
+        auto &comp = *machine.snes_comparator;
+        std::string audio_error;
+        auto report = comp.build_report(snes_audio ? &mix_pcm : nullptr, nullptr, &audio_error);
+        if (!audio_error.empty() || (!snes_ranges.empty() &&
+            machine.captured_video_frames < comp.max_requested_port_frame()) || !machine.captured_video_frames) {
+            report["status"] = "error";
+            report["error"] = audio_error.empty() ? "requested port frames were not captured" : audio_error;
+            if (!exit_code) manifest["exit_code"] = exit_code = 1;
+        }
+        if (!snes_report.empty() && !write_text_file(snes_report, json_pretty(report), false, err)) {
+            print_error_json("output_error", err);
+            return 2;
+        }
+        manifest["snes_comparison"] = std::move(report);
+    }
+    if (!evidence_dir.empty()) {
         // 4. Write run_manifest.json
         std::string io_err;
         if (!write_text_file(board_path_text(ed / "run_manifest.json"), json_pretty(manifest), false, io_err))
@@ -4721,8 +5177,30 @@ static int run_custom_board(int argc, const char *const *argv) {
         print_error_json("battery_save_error", err);
         return 2;
     }
-    std::cout << json_canonical(manifest) << "\n";
+    verify::output() << json_canonical(manifest) << "\n";
     return exit_code;
+}
+
+extern "C" int boothush_verify_suite_cli(int argc, const char *const *argv) {
+    using namespace boothush::board;
+    try {
+        return verify::run(argc, argv);
+    } catch (const std::invalid_argument &error) {
+        print_error_json("invalid_suite", error.what());
+    } catch (const std::exception &error) {
+        print_error_json("suite_runtime_error", error.what());
+    }
+    return 2;
+}
+
+extern "C" int boothush_snes_inspect_cli(int argc, const char *const *argv) {
+    try { return boothush::board::run_inspect_snes_cli(argc, argv); }
+    catch (const std::exception &e) { boothush::board::print_error_json("snes_inspect_error", e.what()); return 2; }
+}
+
+extern "C" int boothush_snes_compare_cli(int argc, const char *const *argv) {
+    try { return boothush::board::run_compare_snes_cli(argc, argv); }
+    catch (const std::exception &e) { boothush::board::print_error_json("snes_compare_error", e.what()); return 2; }
 }
 
 extern "C" int boothush_custom_board_cli(int argc, const char *const *argv) {

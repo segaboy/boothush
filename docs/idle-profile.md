@@ -42,3 +42,31 @@ percent, with a one-pixel minimum for any positive share.
 This measure depends on the supplied polling range. Other waits, unmarked
 polling loops and initialization count as non-idle. The result cannot establish
 useful work, physical CPU utilization or host processor load.
+
+## Accelerating polling loops
+
+By default a label only measures cycles. On a headless custom board,
+`--warp-idle --idle-labels labels.json` reads the idle addresses above
+without requesting the dashboard. Alternatively pass
+`--warp-idle --idle-range genesis.cpu_z80a:32:43`. Repeat `--idle-range`
+for other processors. All named processors must be active. Provide
+`--ticks`, `--timeout-ms` and a shared `--until-us` deadline for comparisons.
+
+Mark only short loops that wait for an external change. The 68000, Z80
+and ungated extra processors can settle after 16 consecutive instructions
+inside their declared range without writes, reads with side effects or
+observed writes from another processor. BootHush can then advance their
+clocks while charging skipped cycles to the idle total. The next scheduled
+event, a possible change from another processor or the next tick of a
+polled 60 Hz counter bounds the jump. Inputs and observed writes break
+the wait. Polling the microsecond timer prevents a jump.
+
+Do not label delay loops with register countdowns, arithmetic work or
+code whose result depends on how many times a loop runs. The scheduler
+cannot prove that a supplied range is safe. A bad range can change the
+outcome even when the guest never faults. Check `warp.jumps` and
+`warp.cycles` for actual use, then compare inspected bytes with an
+ordinary run at the same guest time. Instruction totals, poll counts,
+trace rows and exact wake timing may differ. Leave warp off when testing
+those properties. Use [media skipping](cli-reference.md#headless-custom-board-checks)
+separately when the test only needs guest state.

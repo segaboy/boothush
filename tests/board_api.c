@@ -62,6 +62,14 @@ int main(int argc, char **argv) {
     CHECK(bh_board_read_bank(a, "missing", 0, frame_a, 1) == BH_BOARD_UNSUPPORTED);
     CHECK(bh_board_read_bank(a, "3do.dram_2m", UINT64_MAX, frame_a, 4) == BH_BOARD_OUT_OF_RANGE);
     CHECK(bh_board_read_bank(a, "3do.dram_2m", 0, frame_a, SIZE_MAX) == BH_BOARD_OUT_OF_RANGE);
+    CHECK(bh_board_write_bank(a, "missing", 0, frame_a, 1) == BH_BOARD_UNSUPPORTED);
+    CHECK(bh_board_write_bank(a, "3do.dram_2m", 0, NULL, 1) == BH_BOARD_INVALID_ARGUMENT);
+    CHECK(bh_board_write_bank(a, "3do.dram_2m", UINT64_MAX, frame_a, 1) == BH_BOARD_OUT_OF_RANGE);
+    CHECK(bh_board_write_bank(a, "3do.dram_2m", 0x1fffff, frame_a, 2) == BH_BOARD_OUT_OF_RANGE);
+    CHECK(bh_board_set_run_flags(a, UINT32_MAX) == BH_BOARD_INVALID_ARGUMENT);
+    CHECK(bh_board_set_idle_range(a, "missing", 0, 4) == BH_BOARD_UNSUPPORTED);
+    CHECK(bh_board_set_idle_range(a, "3do.cpu_arm60", 4, 4) == BH_BOARD_INVALID_ARGUMENT);
+    CHECK(bh_board_set_idle_range(a, "3do.cpu_arm60", 0, UINT64_MAX) == BH_BOARD_INVALID_ARGUMENT);
     CHECK(bh_board_run_until(a, UINT64_MAX, 1, 1) == BH_BOARD_INVALID_ARGUMENT);
     CHECK(bh_board_run_until(a, 5, 0, 1) == BH_BOARD_INVALID_ARGUMENT);
 
@@ -105,6 +113,23 @@ int main(int argc, char **argv) {
     OK(bh_board_read_pcm(b, NULL, 0, &bytes));
     CHECK(!bytes);
 
+    /* A physical write affects only this session. Restore before resuming. */
+    OK(bh_board_read_bank(b, "3do.dram_2m", 0x10000, frame_b, 4));
+    OK(bh_board_write_bank(b, "3do.dram_2m", 0x10000, "\x78\x56\x34\x12", 4));
+    CHECK(guest_word(b, 0x10000, 0x12345678) && guest_word(a, 0x10000, 736));
+    OK(bh_board_write_bank(b, "3do.dram_2m", 0x10000, frame_b, 4));
+    OK(bh_board_set_idle_range(b, "3do.cpu_arm60", 0x1ffffc, 0x200000));
+    OK(bh_board_set_run_flags(b, BH_BOARD_RUN_WARP_IDLE | BH_BOARD_RUN_SKIP_MEDIA));
+    OK(bh_board_set_buttons(b, 0));
+    ADVANCE(b, 370000);
+    OK(bh_board_get_state(b, &sb));
+    CHECK(!sb.audio_pending && sb.publications > sa.publications && player(b, 736, 0));
+    OK(bh_board_read_pcm(b, NULL, 0, &bytes));
+    CHECK(!bytes);
+    OK(bh_board_read_rgb24(b, frame_b, sizeof(frame_b), &bytes));
+    CHECK(bytes == sizeof(frame_b) && nonzero(frame_b, bytes));
+    OK(bh_board_set_run_flags(b, 0));
+
     OK(bh_board_set_buttons(a, 0));
     ADVANCE(a, 370000);
     CHECK(player(a, 736, 0));
@@ -119,11 +144,14 @@ int main(int argc, char **argv) {
     OK(bh_board_read_pcm(a, pcm_a, BH_BOARD_AUDIO_CAPACITY, &bytes));
     CHECK(bytes == sa.audio_pending);
     ADVANCE(a, 1371000);
-    CHECK(bh_board_run_until(b, 370000, 1, 30000) == BH_BOARD_TICK_LIMIT);
+    CHECK(bh_board_run_until(b, 400000, 1, 30000) == BH_BOARD_TICK_LIMIT);
     CHECK(*bh_board_last_error(b));
-    CHECK(bh_board_run_until(b, 370000, 100000000, 30000) == BH_BOARD_TICK_LIMIT);
+    CHECK(bh_board_run_until(b, 400000, 100000000, 30000) == BH_BOARD_TICK_LIMIT);
+    CHECK(bh_board_set_run_flags(b, 0) == BH_BOARD_TICK_LIMIT);
+    CHECK(bh_board_set_idle_range(b, "3do.cpu_arm60", 0, 4) == BH_BOARD_TICK_LIMIT);
+    CHECK(bh_board_write_bank(b, "3do.dram_2m", 0, frame_b, 4) == BH_BOARD_TICK_LIMIT);
     OK(bh_board_get_state(b, &sb));
-    CHECK(sb.terminal_result == BH_BOARD_TICK_LIMIT && sb.deadline_us == 300000);
+    CHECK(sb.terminal_result == BH_BOARD_TICK_LIMIT && sb.deadline_us == 370000);
     printf("Board %s matched at 300000 us, %zu samples, %zu RGB bytes\n",
            sa.lock_sha256, total, sizeof(frame_a));
     result = 0;

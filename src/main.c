@@ -2653,11 +2653,23 @@ int wmain(int argc, wchar_t **argv)
     }
     if (argc >= 2 && wcscmp(argv[1], L"--board-present") == 0)
         return dispatch_utf8_cli(argc, argv, boothush_custom_board_cli);
+    if (argc >= 2 && wcscmp(argv[1], L"--inspect-snes") == 0) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return dispatch_utf8_cli(argc, argv, boothush_snes_inspect_cli);
+    }
+    if (argc >= 2 && wcscmp(argv[1], L"--verify-suite") == 0) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return dispatch_utf8_cli(argc, argv, boothush_verify_suite_cli);
+    }
     for (int i = 1; i + 1 < argc; ++i) {
         if (wcscmp(argv[i], L"--machine") == 0 && wcscmp(argv[i + 1], L"custom") == 0) {
             SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
             return dispatch_utf8_cli(argc, argv, boothush_custom_board_cli);
         }
+    }
+    if (argc >= 2 && wcscmp(argv[1], L"--compare-snes") == 0) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return dispatch_utf8_cli(argc, argv, boothush_snes_compare_cli);
     }
     for (int i=1;i+1<argc;i+=2) if(wcscmp(argv[i],L"--machine")==0 && wcscmp(argv[i+1],L"nes")==0) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);

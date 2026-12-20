@@ -30,7 +30,7 @@ LIB_NES := $(OUT)/libnes.a
 obj = $(patsubst %,$(OUT)/obj/%.o,$(1))
 # Match the CMake board target. Retain dependency tracking for Moira's
 # headers even though they are third-party system includes for warnings.
-$(call obj,$(BOARD)): private CXXFLAGS := -std=gnu++20 $(OPT) -Wall -Wextra -Wpedantic -MD -MP -I$(SHIM) -Isrc -Iinclude -isystem third_party/moira
+$(call obj,$(BOARD)): private CXXFLAGS := -std=gnu++20 $(OPT) -pthread -Wall -Wextra -Wpedantic -MD -MP -I$(SHIM) -Isrc -Iinclude -isystem third_party/moira
 BOARD_API_OBJECTS := $(call obj,$(BOARD) $(MOIRA) platform/linux/shim/shim.c)
 $(BOARD_API_OBJECTS): Makefile.linux
 $(BOARD_API_OBJECTS): private CXXFLAGS += -fPIC
@@ -46,7 +46,7 @@ TESTBIN := $(OUT)/tests
 .PHONY: board-api
 board-api: $(TESTBIN)/board_api_test
 $(OUT)/libboothush_board.so: $(BOARD_API_OBJECTS)
-	$(CXX) -shared -Wl,-z,defs -o $@ $^
+	$(CXX) -pthread -shared -Wl,-z,defs -o $@ $^
 $(TESTBIN)/board_api_test: $(OUT)/obj/tests/board_api.c.o $(OUT)/libboothush_board.so
 	@mkdir -p $(TESTBIN)
 	$(CC) $< -L$(OUT) -lboothush_board -Wl,-rpath,'$$ORIGIN/..' -o $@
@@ -102,6 +102,7 @@ endif
 	@set -e; for t in $(CXX_TESTS); do echo "== $$t"; timeout 60 $$t; done
 	@mkdir -p $(OUT)/tmp
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 90 $(PYTHON) -B tests/board_api_fixture.py "$(abspath $(TESTBIN))/board_api_test" || test $$? -eq 77
+	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 90 $(PYTHON) -B tests/board_fast_validation.py "$(abspath $(OUT))/boothush"
 	BOOTHUSH_EXE="$(abspath $(OUT))/boothush" BOOTHUSH_BOARD_LIBRARY="$(abspath $(OUT))/libboothush_board.so" BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout $(PYTHON_TEST_TIMEOUT) $(PYTHON) -B -m unittest discover -v -s tests
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 90 $(PYTHON) -B tests/tideworks_gpu.py "$(abspath $(OUT))/boothush"
 	BOOTHUSH_TEST_TMP="$(abspath $(OUT))/tmp" timeout 210 $(PYTHON) -B tests/tideworks_video.py "$(abspath $(OUT))/boothush" || test $$? -eq 77
@@ -110,7 +111,7 @@ endif
 .PHONY: all clean
 all: $(OUT)/boothush
 $(OUT)/boothush: $(OBJ)
-	$(CXX) -o $@ $^
+	$(CXX) -pthread -o $@ $^
 $(OUT)/obj/%.cpp.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@

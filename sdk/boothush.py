@@ -45,6 +45,16 @@ def _digest(path):
     return sha.hexdigest()
 
 
+def _snes_range_args(ranges):
+    if isinstance(ranges, str):
+        ranges = (ranges,)
+    for spec in ranges:
+        if not isinstance(spec, str):
+            raise ValueError("expected NAME:PORT_FIRST:SNES_FIRST:COUNT[@DIR]")
+        yield "--snes-range"
+        yield spec
+
+
 class BootHush(CartridgeSDK):
     """Use an explicit BootHush executable. File arguments are caller paths."""
 
@@ -84,6 +94,38 @@ class BootHush(CartridgeSDK):
     def resolve(self, machine, destination):
         """Write a new, self-contained lock and return the resolver report."""
         return self._call("--board-resolve", machine, "--output", destination)
+
+    def inspect_snes(self, directory, *, hash_streams=False, report=None, timeout=120):
+        """Inspect a local frames.rgb dump and optional audio and trace streams."""
+        args = ["--inspect-snes", directory]
+        if hash_streams:
+            args.append("--hash")
+        if report is not None:
+            args.extend(("--report", report))
+        return self._call(*args, timeout=timeout)
+
+    def compare_snes(self, directory, port_frames, *, port_width=256, port_height=224,
+                     snes_ranges=(), port_wav=None, snes_audio_first=0, snes_audio_count=0,
+                     report=None, timeout=120):
+        """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
+        args = ["--compare-snes", directory, "--port-frames", port_frames,
+                "--port-width", port_width, "--port-height", port_height]
+        args.extend(_snes_range_args(snes_ranges))
+        if port_wav is not None:
+            args.extend(("--port-wav", port_wav, "--snes-audio-first", snes_audio_first,
+                         "--snes-audio-count", snes_audio_count))
+        elif snes_audio_first or snes_audio_count:
+            raise ValueError("audio bounds require port_wav")
+        if report is not None:
+            args.extend(("--report", report))
+        return self._call(*args, timeout=timeout)
+
+    def verify_suite(self, path, *, jobs=None, timeout=120):
+        """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
+        args = ["--verify-suite", path]
+        if jobs is not None:
+            args.extend(("--jobs", jobs))
+        return self._call(*args, timeout=timeout)
 
     def write_machine(self, destination, base, hardware, **options):
         """Validate a pinned .bhm before saving a new file. Return the report."""
@@ -133,7 +175,10 @@ class BootHush(CartridgeSDK):
         return manifest
 
     def run(self, machine, images, *, ticks, timeout_ms=10000, until_us=None,
-            replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False):
+            replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False,
+            warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
+            skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
+            compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -142,11 +187,20 @@ class BootHush(CartridgeSDK):
         args = ["--machine", "custom", "--board", machine, "--images", images,
                 "--ticks", ticks, "--timeout-ms", timeout_ms]
         for flag, value in (("--until-us", until_us), ("--input", replay),
-                            ("--evidence", evidence), ("--video-fps", video_fps)):
+                            ("--evidence", evidence), ("--video-fps", video_fps),
+                            ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
+                            ("--compare-snes", compare_snes), ("--snes-report", snes_report)):
             if value is not None:
                 args.extend((flag, value))
-        if strict_full:
-            args.append("--strict-full")
+        for flag, enabled in (("--strict-full", strict_full), ("--warp-idle", warp_idle),
+                              ("--skip-audio", skip_audio), ("--skip-video", skip_video),
+                              ("--skip-media", skip_media), ("--video-rgb-256", video_rgb_256),
+                              ("--snes-audio", snes_audio)):
+            if enabled:
+                args.append(flag)
+        for cpu, begin, end in idle_ranges:
+            args.extend(("--idle-range", f"{cpu}:{begin}:{end}"))
+        args.extend(_snes_range_args(snes_ranges))
         for index, (bank, offset, length) in enumerate(inspect):
             if index >= 128:
                 raise ValueError("at most 128 bank inspections")

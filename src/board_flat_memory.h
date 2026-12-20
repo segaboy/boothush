@@ -98,6 +98,8 @@ struct FlatMemory {
         return true;
     }
 
+    void set_writes(uint64_t *w) { writes_ = w; }
+
 private:
     struct Range {
         uint32_t base;

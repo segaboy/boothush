@@ -160,9 +160,17 @@ removes the loose build files before checking that Right moves the ship.
 | Application | Interface |
 | --- | --- |
 | Build scripts, developer tools and CI | [Python SDK](sdk/boothush.py) or `--machine custom` with bounded runs, replay, inspection and evidence files |
-| Console shell or native application | [C API](include/boothush/board.h) with independent sessions, guest-time stepping, digital buttons, RGB24 frames, signed mono PCM and physical memory reads |
+| Console shell or native application | [C API](docs/board-api.md) with independent sessions, guest-time stepping, digital buttons, RGB24 frames, signed mono PCM and physical memory access |
 | Playtesting on Windows | Opt in to `--play-window`, [gamepad input and the activity panel](docs/board-activity.md) |
 | Fixed-machine port development | [Macintosh 128K and PC/AT 286](docs/classick-integration.md), [NES](docs/nes.md), [NES C library](docs/nes-api.md), [frame capture](docs/headless-capture.md) and [x64 development probes](docs/classick-x64.md) |
+
+For longer headless tests, [mark guest polling loops](docs/idle-profile.md)
+and use `--warp-idle --skip-media` to check guest state. Use
+`--verify-suite` to run independent cases in parallel. For visual and
+audio checks, `--inspect-snes` reads an offline reference dump and
+`--compare-snes` measures differences against either a recording or a
+running custom board. See the [command reference](docs/cli-reference.md#headless-custom-board-checks)
+for the input formats and timing limits.
 
 ### See input reach a guest
 

@@ -1,0 +1,182 @@
+"""Synthetic v18 guest, reference streams and parallel headless verification."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+from time import perf_counter
+import unittest
+import wave
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "sdk"))
+from boothush import BootHush
+
+CPU = "genesis.cpu_m68000"
+RAM = "genesis.work_ram_64k"
+DRAM = "genesis.svp_dram_128k"
+Z80 = "genesis.cpu_z80a"
+ZRAM = "genesis.z80_sram_8k"
+RED = bytes((255, 0, 0)) * (256 * 224)
+IDLE = ["--warp-idle", "--idle-range", CPU + ":0x11a:0x132"]
+
+
+class FastValidation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = Path(sys.argv[1]).resolve(strict=True)
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get("BOOTHUSH_TEST_TMP"))
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = root = Path(tmp.name)
+        sdk = BootHush(cls.exe)
+        board = root / "paired.bhm"
+        sdk.write_machine(
+            board, ROOT / "boards/idea0002-full-v18.lock.json", [],
+            donors=["genesis", "pce"], boot_cpu=CPU, board_id="test.warp",
+            player=dict(cpu=CPU, memory=DRAM, offset=0, port=0x500000, video="pce_genesis"),
+            windows=[dict(cpu=CPU, target="pce.vce_huc6260", base=0x230000, size=8, widths=[1]),
+                     dict(cpu=Z80, target=RAM, base=0x8000, size=256, widths=[1])])
+        # Publish a red backdrop. Wait for a brief button pulse, then wait for
+        # each new 60 Hz tick. Count wakeups in work RAM and mirror the timer
+        # into SVP DRAM. Poll loops start at 0x11a and 0x128 respectively.
+        rom = root / "wait.bin"
+        rom.write_bytes(struct.pack(">II", 0x110000, 0x100).ljust(256, b"\0") + bytes.fromhex(
+            "13fc 0038 00230004 13fc 0000 00230005 13fc 0000 00500002 7200 "
+            "1439 00500000 67f8 13c2 00100001 "
+            "1039 00500003 b001 67f6 5201 13c1 00100000 13c0 00420000 60e6"))
+        sdk.write_images(root / "images.json", board, [
+            dict(target_id="genesis.boot_rom_128k", path=rom, extra_audio_ids=["genesis.fm_ym2612"])])
+        (root / "input.json").write_text(json.dumps({"events": [
+            dict(time_ns=ns, device_id="board.player_io", pin="buttons", value=value)
+            for ns, value in [(9000000, 8), (12000000, 0)]]}), encoding="ascii")
+        (root / "labels.json").write_text(json.dumps({
+            CPU: dict(idle_begin=0x11a, idle_end=0x132)}), encoding="ascii")
+        (root / "frames.rgb").write_bytes(bytes(len(RED)) + RED + RED)
+        (root / "audio.pcm").write_bytes(b"".join(
+            struct.pack("<hh", v, -v // 2) * 735 for v in [0, 400, 1200]))
+        with wave.open(str(root / "port.wav"), "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(b"".join(struct.pack("<h", v) * 735 for v in [0, 100, 300]))
+
+    def invoke(self, *args, code=0):
+        result = subprocess.run([self.exe, *args], cwd=self.root, timeout=20, capture_output=True)
+        self.assertEqual(result.returncode, code, (result.stdout[:1500], result.stderr[:500]))
+        return json.loads(result.stdout)
+
+    @staticmethod
+    def guest(us, images="images.json"):
+        return ["--machine", "custom", "--board", "paired.bhm", "--images", images,
+                "--ticks", "10000000", "--timeout-ms", "15000", "--until-us", str(us),
+                "--input", "input.json", "--inspect-bank", RAM + ":0:2", "--inspect-bank", DRAM + ":0:1"]
+
+    def test_dump_and_comparison(self):
+        inspected = self.invoke("--inspect-snes", ".", "--hash", "--report", "inspect.json")
+        self.assertEqual(inspected, json.loads((self.root / "inspect.json").read_bytes()))
+        self.assertEqual(inspected["video"]["nonblack_segments"], [dict(start=1, end=3)])
+        self.assertEqual(inspected["video"]["max_luma_step"], 85)
+        self.assertEqual(inspected["audio"]["stereo_samples"], 3 * 735)
+        for key, name in [("video", "frames.rgb"), ("audio", "audio.pcm")]:
+            self.assertEqual(inspected[key][name.replace(".", "_") + "_sha256"],
+                             sha256((self.root / name).read_bytes()).hexdigest())
+        # Verify a nonzero error small enough to disappear after quantization.
+        (self.root / "port.rgb").write_bytes(RED + bytes((254, 0, 0)) * (256 * 224))
+        compare = ["--compare-snes", ".", "--port-frames", "port.rgb"]
+        report = self.invoke(*compare, "--snes-range", "exact:0:1:1", "--snes-range", "dim:1:2:1",
+                             "--port-wav", "port.wav")
+        self.assertEqual(report["schema_version"], "boothush.snes_comparison.v1")
+        self.assertEqual(report["segments"]["exact"]["pixel_fraction_exact"], 1)
+        dim = report["segments"]["dim"]
+        self.assertEqual(dim["pixel_fraction_exact"], 0)
+        self.assertEqual(dim["pixel_fraction_after_3bit_quantization"], 1)
+        self.assertAlmostEqual(dim["mean_abs_channel_error_0_to_255"], 1 / 3, places=5)
+        self.assertAlmostEqual(report["audio"]["envelope_correlation"], 1)
+        self.assertEqual(report["audio"]["frames"], 3)
+        for invalid in ["bad:0:2:2", "bad:1:0:2", "bad:0:0:0"]:
+            self.assertEqual(self.invoke(*compare, "--snes-range", invalid, code=2)["status"], "error")
+        bad = self.root / "bad"
+        bad.mkdir()
+        (bad / "frames.rgb").write_bytes(b"short")
+        self.assertEqual(self.invoke("--inspect-snes", "bad", code=2)["status"], "error")
+
+    def test_warp_and_input(self):
+        guest = self.guest(2030000)
+        start = perf_counter()
+        normal = self.invoke(*guest)
+        split = perf_counter()
+        fast = self.invoke(*guest, *IDLE, "--skip-media")
+        finish = perf_counter()
+        print(f"2.03 guest seconds: normal {split-start:.4f}s, warp {finish-split:.4f}s, "
+              f"{(split-start)/(finish-split):.2f}x including process startup")
+        for result in [normal, fast]:
+            self.assertEqual(result["status"], "guest_time_limit")
+            self.assertEqual([i["bytes"] for i in result["inspections"]], ["7908", "79"])
+            self.assertEqual(result["input_accounting"]["delivered"], 2)
+            self.assertEqual(result["video"]["published_frames"], 1)
+        self.assertEqual(normal["inspections"], fast["inspections"])
+        self.assertGreater(fast["warp"]["jumps"], 100)
+        self.assertGreater(fast["warp"]["cycles"], 0)
+        # Gate on deterministic work reduction. Host scheduling can skew time.
+        self.assertLess(fast["ticks_completed"] * 20, normal["ticks_completed"])
+        self.invoke(*guest, "--warp-idle", "--idle-range", CPU + ":20:10", code=2)
+
+    def test_shared_ram_wakes_peer(self):
+        # A Z80 polling the 68000's byte through a different address window
+        # must wake on every change and copy that byte into its own SRAM.
+        listener = self.root / "listener.bin"
+        listener.write_bytes(bytes.fromhex("06 00 3a 00 80 b8 28 fa 47 32 00 01 18 f4"))
+        BootHush(self.exe).write_images(self.root / "dual.json", self.root / "paired.bhm", [
+            dict(target_id="genesis.boot_rom_128k", path=self.root / "wait.bin"),
+            dict(target_id=ZRAM, path=listener, entry_pc=0)])
+        guest = self.guest(70000, "dual.json") + ["--inspect-bank", ZRAM + ":0x100:1"]
+        normal = self.invoke(*guest)
+        fast = self.invoke(*guest, *IDLE, "--idle-range", Z80 + ":2:8", "--skip-media")
+        self.assertEqual(fast["inspections"], normal["inspections"])
+        self.assertEqual([i["bytes"] for i in fast["inspections"]], ["0408", "04", "04"])
+        self.assertEqual(fast["memory_banks"][ZRAM]["writes"], 4)
+        self.assertLess(fast["ticks_completed"] * 10, normal["ticks_completed"])
+
+    def test_live_comparison(self):
+        manifest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                               "--video-fps", "60", "--video-rgb", "live.rgb", "--video-rgb-256",
+                               "--compare-snes", ".", "--snes-range", "red:0:1:2", "--snes-audio",
+                               "--snes-report", "live.json")
+        self.assertEqual((self.root / "live.rgb").read_bytes(), RED * 2)
+        report = manifest["snes_comparison"]
+        self.assertEqual(report, json.loads((self.root / "live.json").read_bytes()))
+        self.assertEqual(report["segments"]["red"]["frames_compared"], 2)
+        self.assertEqual(report["segments"]["red"]["pixel_fraction_exact"], 1)
+        self.assertEqual(report["audio"]["frames"], 2)
+        self.assertGreater(manifest["warp"]["jumps"], 0)
+
+    def test_parallel_suite(self):
+        cases = [dict(name=f"stop-{us}", argv=self.guest(us)[2:] + IDLE + ["--skip-media"],
+                      expect=dict(status="guest_time_limit", inspections=[dict(bytes=value+"08"),
+                                                                         dict(bytes=value)]))
+                 for us, value in [(40000, "02"), (70000, "04")]]
+        cases.append(dict(name="bad-option", argv=["--bad-option"], exit_code=2,
+                          expect=dict(status="error", error_code="invalid_arguments")))
+
+        def verify(code):
+            path = self.root / "suite.json"
+            path.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=cases)),
+                            encoding="ascii")
+            return self.invoke("--verify-suite", path, "--jobs", "2", code=code)
+
+        result = verify(0)
+        self.assertEqual((result["status"], result["passed"], result["jobs"]), ("passed", 3, 2))
+        self.assertEqual([item["name"] for item in result["cases"]], [case["name"] for case in cases])
+        self.assertTrue(all(item["elapsed_ms"] >= 0 for item in result["cases"]))
+        cases[0]["expect"]["inspections"][1]["bytes"] = "ff"
+        failed = verify(1)
+        self.assertEqual((failed["status"], failed["failed"]), ("failed", 1))
+        self.assertTrue(failed["cases"][0]["errors"])
+        cases[0]["argv"].extend(["--video-rgb", "unsafe.rgb"])
+        verify(2)
+        self.assertFalse((self.root / "unsafe.rgb").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]], verbosity=2)

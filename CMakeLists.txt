@@ -53,10 +53,11 @@ add_library(boothush_nes_core STATIC src/nes.cpp)
 target_include_directories(boothush_nes_core PUBLIC src)
 target_compile_features(boothush_nes_core PUBLIC cxx_std_20)
 
+find_package(Threads REQUIRED)
 add_library(boothush_board STATIC src/board_resolver.cpp src/board_machine.cpp src/custom_board.cpp)
 target_include_directories(boothush_board PUBLIC src include)
 target_compile_features(boothush_board PUBLIC cxx_std_20)
-target_link_libraries(boothush_board PUBLIC moira user32 gdi32 winmm)
+target_link_libraries(boothush_board PUBLIC moira user32 gdi32 winmm Threads::Threads)
 add_library(boothush_nes SHARED src/nes_api.cpp)
 add_library(BootHush::nes ALIAS boothush_nes)
 set_target_properties(boothush_nes PROPERTIES EXPORT_NAME nes PREFIX "")
@@ -122,6 +123,9 @@ if(BUILD_TESTING)
     add_test(NAME board_public_api COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/board_api_fixture.py" "$<TARGET_FILE:boothush_board_api_test>")
     set_tests_properties(board_public_api PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    add_test(NAME board_fast_validation COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/board_fast_validation.py" "$<TARGET_FILE:boothush>")
+    set_tests_properties(board_fast_validation PROPERTIES TIMEOUT 90)
     add_test(NAME board_present COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_board_present.py" "$<TARGET_FILE:boothush>")
     set_tests_properties(board_present PROPERTIES TIMEOUT 45)

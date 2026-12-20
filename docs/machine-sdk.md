@@ -85,10 +85,11 @@ with tempfile.TemporaryDirectory() as tmp:
    `mix_q8` dictionary takes integer gains for `master` and clocked sound
    device IDs. A value of 256 means unity gain.
 5. `run(machine, images, *, ticks, timeout_ms=10000, until_us=None,
-   replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False)`
+   replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False, ...)`
    returns the run report. Set a positive tick ceiling. With `until_us`,
    reaching the tick ceiling first is an unsuccessful run. To save evidence,
-   supply a new directory path. `video_fps` requires evidence. Pass a
+   supply a new directory path. `video_fps` requires evidence, a raw
+   video stream or a live comparison. Pass a
    scheduled input JSON path as `replay` and up to 128
    `(bank_id, byte_offset, byte_count)` inspections of 1–4096 bytes each.
    `strict_full=True` requests the CLI's full backend check.
@@ -108,3 +109,33 @@ To repeat the checks, run
 individual resolution checks for each implemented programmable CPU in
 the v17 catalog. The guest execution tests cover the Atari CPU paired
 with Dreamcast RAM and an NES guest on the existing v10 lock.
+
+## Headless checks
+
+Both `run` and `run_cartridge` accept these additional keyword arguments.
+
+- Set `warp_idle=True` with `idle_labels=path` or
+  `idle_ranges=[(cpu_id, begin, end)]`. Use [polling loop addresses](idle-profile.md)
+  from this build. `skip_audio=True`, `skip_video=True` and `skip_media=True`
+  request the corresponding headless options.
+- Set `video_rgb=path` for a raw RGB24 recording and
+  `video_rgb_256=True` for 256 × 224 output. For a live comparison,
+  pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
+  `snes_audio=True` and `snes_report=path`. Inspect `result["snes_comparison"]`.
+
+For [offline comparisons and parallel cases](cli-reference.md#headless-custom-board-checks),
+call the methods below on a `BootHush` instance. Each returns a JSON
+object as a dictionary and accepts an outer `timeout` in seconds
+(default 120). Catch `BoardError` to read a failed suite's `report`.
+
+```python
+dump = bh.inspect_snes(reference, hash_streams=True, report=inspection_path)
+comparison = bh.compare_snes(reference, port_rgb, port_width=320, port_height=240,
+                             snes_ranges=["title:0:3:60"], port_wav=mix_wav,
+                             snes_audio_first=0, snes_audio_count=60, report=metrics_path)
+checks = bh.verify_suite(suite_path, jobs=2, timeout=180)
+```
+
+The frame dimensions default to 256 × 224. Omit `port_wav` and the
+audio bounds for a video-only check. Paths in suite arguments use
+the caller's working directory.
