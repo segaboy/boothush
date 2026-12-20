@@ -112,6 +112,8 @@ controller schedules for each machine and start at the same scene.
 - The pipe excludes battery files, evidence directories, raw RGB outputs
   and parallel suite cases. One comparison worker consumes an ordered queue
   of up to eight port images. The scheduler pauses when this queue fills.
+  On Windows the reader uses a private high-resolution timer when the
+  pipe is empty, so a coarse system timer does not pace the emulation.
   Unaligned scenes need a different input schedule or an offline comparison.
 - Each segment identifies the first different port frame when present and
   the worst source and port frames by mean absolute channel error. Ties

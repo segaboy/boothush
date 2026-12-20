@@ -219,6 +219,33 @@ class FastValidation(unittest.TestCase):
         pipe(b"", "--snes-stride", "2", "--snes-audio", fail=True)
         pipe(b"", "--snes-range", "displaced:0:1:1", fail=True)
 
+    def test_delayed_pipe_fragments(self):
+        # Force empty-pipe waits both within and between packets. A sleeping
+        # producer must not cause the reader to lose a partial sample.
+        packet = RED + bytes(2940)
+        fixture = self.root / "delayed.bin"
+        fixture.write_bytes(packet)
+        script = """import sys, time
+from pathlib import Path
+packet = Path(sys.argv[1]).read_bytes()
+for _ in range(3):
+    for chunk in (packet[:4097], packet[4097:]):
+        time.sleep(.003)
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+"""
+        port = self.guest(52000)[2:] + ["--skip-audio"]
+        for opt in ("--board", "--images", "--input"):
+            i = port.index(opt) + 1
+            port[i] = self.root / port[i]
+        result = BootHush(self.exe).dual_playthrough(
+            [sys.executable, "-B", "-c", script, fixture], port, timeout=10)
+        segments = result["snes_comparison"]["segments"]
+        self.assertEqual(len(segments), 1)
+        stats = next(iter(segments.values()))
+        self.assertEqual(stats["frames_compared"], 3)
+        self.assertEqual(stats["pixel_fraction_exact"], 1)
+
     def test_parallel_suite(self):
         cases = [dict(name=f"stop-{us}", argv=self.guest(us)[2:] + IDLE + ["--skip-media"],
                       expect=dict(status="guest_time_limit", inspections=[dict(bytes=value+"08"),

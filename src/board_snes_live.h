@@ -34,6 +34,27 @@ class SnesLiveStream {
     bool closed = false;
     std::atomic<bool> cancelled{false};
     std::string failure;
+#ifdef _WIN32
+    // An ordinary Sleep(1) can round up to 15.6 ms per packet, pacing
+    // both guests at nearly real time. Use a private high-resolution timer
+    // without changing the system timer period. Older Windows versions
+    // reject the flag and fall back to yielding to the producer.
+    struct PipeWait {
+        static constexpr DWORD high_resolution = 0x00000002;
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, high_resolution,
+                                             TIMER_MODIFY_STATE | SYNCHRONIZE);
+        ~PipeWait() { if (timer) CloseHandle(timer); }
+        void pause() const {
+            LARGE_INTEGER due{};
+            due.QuadPart = -2000;  // Relative 200 microseconds, in 100 ns units.
+            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(timer, 10);
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    } pipe_wait;
+#endif
     std::thread worker;
 
     // Read binary stdin without CRT text conversion. A short pipe read is
@@ -57,7 +78,7 @@ class SnesLiveStream {
                 }
                 if (!available) {
                     if (++empty_polls < 64) std::this_thread::yield();
-                    else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    else pipe_wait.pause();
                     continue;
                 }
                 empty_polls = 0;
