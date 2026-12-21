@@ -1,6 +1,10 @@
-# BootHush
+<h1 align="center">
+  <a href="docs/brand/README.md"><img src="docs/brand/BootHush-banner.png" alt="BootHush" width="960"></a>
+</h1>
 
-**Build a virtual mainboard. Run real guest code. Inspect what happened.**
+<p align="center">
+  <strong>Build a virtual mainboard. Run real guest code. Inspect what happened.</strong>
+</p>
 
 What if an Atari 7800 CPU could address 16 MiB of Dreamcast RAM? What if
 an NES program could play both Genesis sound chips? In BootHush, those
@@ -13,7 +17,7 @@ an unattended test and in a host that supplies input and presents frames.
 
 [Windows and Linux builds](https://github.com/segaboy/boothush/actions/workflows/build.yml) · [Build and test](#build-and-test) · [Machine format](docs/machines.md) ·
 [Python SDK](docs/machine-sdk.md) · [C API](docs/board-api.md) ·
-[Command reference](docs/cli-reference.md)
+[Command reference](docs/cli-reference.md) · [Logo and startup assets](docs/brand/README.md)
 
 ## BootHush Desktop preview
 
