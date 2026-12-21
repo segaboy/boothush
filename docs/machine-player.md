@@ -271,6 +271,28 @@ tone storage. Tiles above 1375 use neutral tones. The last byte is
 `0xf6ff`, below the raster table window. The resulting pixel takes
 the normal VDP gain before composition and fading.
 
+### Foreground stencils
+
+In paired sprite mode (`0xb1` or `0xb2`), set bits 15 and 12 of a
+Genesis sprite's Y word to let the scrolled HuC6270 background hide
+parts of it. Clear bit 12 for an unobstructed sprite. Plane A still
+appears above both. The stencil follows the background through horizontal
+and vertical scroll and wrap. Flipping a sprite leaves the stencil in place.
+Disabling the VDC background or selecting a raster table disables masking.
+
+Reserve these byte ranges in PCE VRAM when using this mixer extension.
+
+| Byte offset | Contents |
+| --- | --- |
+| `0x9400 + tile - 256` | One stencil ID per VDC background tile from 256 through 1279. Other tiles leave sprites visible. |
+| `0x9800 + 8 * id + row` | Eight rows per ID from 0 through 255. Row 0 is the top. Bit 7 is the leftmost pixel. A set bit suppresses that sprite pixel. |
+
+Multiple tiles can share a stencil. For example, clear ID 0's eight bytes
+and assign it to tiles with no occlusion. The tables occupy `0x9400`
+through `0x9fff`, so keep ordinary pattern data out of VDC tile slots
+1184 through 1279 while using stencils. This is a paired board feature,
+independent of the donor chips' native sprite priority rules.
+
 ## Display filter
 
 Custom play windows and headless dashboard BMPs accept `--scanlines off`,

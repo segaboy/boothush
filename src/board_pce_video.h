@@ -196,6 +196,15 @@ private:
         }
     }
 
+    unsigned background_pitch() const {
+        constexpr unsigned widths[] = {32, 64, 128, 128};
+        return widths[(regs[9] >> 4) & 3];
+    }
+
+    unsigned background_y(unsigned y) const {
+        return (regs[8] + y) & ((regs[9] & 0x40) ? 511u : 255u);
+    }
+
     void draw_background(std::vector<Pixel> &frame) const {
         std::array<Pixel, 256> colors;
         for (unsigned i = 0; i < colors.size(); ++i)
@@ -204,15 +213,33 @@ private:
             std::fill(frame.begin(), frame.end(), colors[0]);
             return;
         }
-        constexpr unsigned widths[] = {32, 64, 128, 128};
-        const unsigned pitch = widths[(regs[9] >> 4) & 3];
-        const unsigned lines = (regs[9] & 0x40) ? 512 : 256;
+        const unsigned pitch = background_pitch();
         for (unsigned y = 0; y < height; ++y) {
-            const unsigned sy = (regs[8] + y) & (lines - 1);
-            vdc_row(regs[7], sy, pitch, [&](unsigned x, unsigned bank, unsigned pen) {
+            vdc_row(regs[7], background_y(y), pitch, [&](unsigned x, unsigned bank, unsigned pen) {
                 frame[y * width + x] = colors[pen ? (bank * 16 + pen) : 0];
             });
         }
+    }
+
+    // An eight-pixel span in screen space covers one or two BAT cells.
+    // Sample their stencils in VDC space, independent of Genesis flips.
+    unsigned foreground_row(int x, int y) const {
+        if (!ram || raster || !(regs[5] & 0x80)) return 0;
+        const unsigned pitch = background_pitch(), sy = background_y(unsigned(y));
+        const unsigned sx = regs[7] + unsigned(x);
+        const auto stencil = [&](unsigned col) -> unsigned {
+            const auto tile = word((sy / 8 * pitch + (col & (pitch - 1))) * 2) & 4095;
+            if (tile < 256 || tile >= 1280) return 0;
+            const unsigned id = 0x9400 + tile - 256;
+            if (pce) mark_bank_read(*pce, id, 1);
+            const unsigned row = 0x9800 + ram[id] * 8 + (sy & 7);
+            if (pce) mark_bank_read(*pce, row, 1);
+            return ram[row];
+        };
+        const unsigned shift = sx & 7;
+        unsigned bits = stencil(sx / 8) << shift;
+        if (shift) bits |= stencil(sx / 8 + 1) >> (8 - shift);
+        return bits;
     }
 
     uint16_t md_word(const GenesisVdp &vdp, unsigned a) const {
@@ -333,6 +360,7 @@ private:
         if (md) mark_bank_read(*md, a, 4);
         const bool paired = sprite_mode && (yword & 0x8000);
         const bool rgb666 = paired && sprite_mode == 0xb2 && !(yword & 0x4000);
+        const unsigned hidden = paired && (yword & 0x1000) ? foreground_row(x, y) : 0;
         const unsigned slot = (yword >> 9) & 7;
         unsigned tones = 0;
         if (rgb666 && ram && tile < 1376) {
@@ -345,7 +373,7 @@ private:
             const unsigned px = (attr & 0x0800) ? 7 - i : i;
             const unsigned b = vdp.vram[a + px / 2];
             const unsigned pen = (px & 1) ? b & 15 : b >> 4;
-            if (!pen) continue;
+            if (!pen || (hidden & (0x80u >> i))) continue;
             const auto color = uint8_t(((attr >> 13) & 3) * 16 + pen);
             auto &pixel = frame[unsigned(y) * width + unsigned(x + i)];
             Pixel c;

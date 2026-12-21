@@ -131,7 +131,9 @@ on every row. The board combines the two palettes for 15-bit color and
 can average both layers behind ordinary sprites and text.
 The independent [paired sprite color mode](docs/machine-player.md#paired-sprite-colors)
 uses the same board to display selected Genesis sprites in RGB555 or
-RGB666 with a guest-provided two-bit tone per pixel.
+RGB666 with a guest-provided two-bit tone per pixel. A guest can use
+[foreground stencils](docs/machine-player.md#foreground-stencils) to
+let those sprites pass behind individual pixels of scrolling scenery.
 
 Custom machines can select a larger read-only program ROM and map it into the address spaces
 of multiple processors. For longer sequences use `--capture-seconds N` with

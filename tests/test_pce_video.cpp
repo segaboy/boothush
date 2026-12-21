@@ -348,5 +348,64 @@ int main() {
     video.reset(pce.data.data(), &pce, &md, &cram);
     pixels = video.compose(vdp);
     CHECK(at(0,0) == 0);
+
+    // VDC foreground stencils are in scrolled background space. The
+    // corner of a 32x32 BAT crosses both wraps inside one sprite tile.
+    address(0); color(7);
+    address(17); color(7 << 6);
+    address(383); color(7 << 3 | 1);
+    address(511); color(7 << 3);
+    reg(9, 0);
+    reg(7, 255); reg(8, 255);
+    little(0x7fe, 0x1100); // bottom right, tile 256, palette 1
+    little(0x7c0, 0x1101);
+    little(0, 0x1101);
+    little(0x200e, 1);
+    little(0x202e, 0xff);
+    little(0x2020, 0xff);
+    pce.data[0x9400] = 255;
+    pce.data[0x9401] = 3;
+    pce.data[0x9fff] = 0x01;
+    pce.data[0x981f] = 0x80;
+    pce.data[0x9818] = 0x40;
+    word(0xfc04, 1376 | 0x1800); // sprite flips must not flip the mask
+    word(0xfc00, 0x9e80);
+    for (unsigned mode : {0xb1, 0xb2}) {
+        video.write_vce(7, uint8_t(mode));
+        const auto red = mode == 0xb1 ? 0xff0000u : 0xff0004u;
+        pixels = video.compose(vdp);
+        CHECK(at(0,0) == 0x00ff00 && at(1,0) == 0x00ff00 && at(2,0) == red);
+        CHECK(at(0,1) == red && at(1,1) == red && at(2,1) == 0x00ff00);
+        word(0xfc00, 0x8e80); // paired color alone
+        pixels = video.compose(vdp);
+        CHECK(at(0,0) == red && at(2,1) == red);
+        word(0xfc00, 0x9e80);
+    }
+    word(0xfc00, 0x1080); // bit 12 alone cannot enable stenciling
+    pixels = video.compose(vdp);
+    CHECK(at(0,0) == 0);
+    word(0xfc00, 0x9e80);
+    reg(9, 0x50); // 64x64, sprite clipped at the left edge
+    reg(7, 511); reg(8, 511);
+    little(0x1ffe, 0x1100);
+    little(0x1f80, 0x1101);
+    word(0xfc06, 126);
+    pixels = video.compose(vdp);
+    CHECK(at(0,0) == 0x00ff00 && at(1,0) == 0x00ff00 && at(2,0) == 0xff0004);
+    word(0xfc06, 128);
+    // Plane A wins, and a disabled background or line-table mode cannot
+    // occlude a marked sprite using stale stencil data.
+    word(0xc000, 1);
+    md_color(1, 0x0eee);
+    pixels = video.compose(vdp);
+    CHECK(at(0,0) == 0xfcfcfc);
+    word(0xc000, 0);
+    reg(5, 0);
+    pixels = video.compose(vdp);
+    CHECK(at(0,0) == 0xff0004);
+    reg(5, 0x80);
+    video.write_vce(6, 0xa3);
+    pixels = video.compose(vdp);
+    CHECK(at(0,0) == 0xff0004);
     return 0;
 }
