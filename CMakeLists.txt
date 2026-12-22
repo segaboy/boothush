@@ -88,6 +88,7 @@ install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py sdk/cartridge
     sdk/_bhc_archive.py sdk/port.py sdk/project.py docs/project.schema.json DESTINATION share/boothush)
 install(FILES boards/idea0002-full-v18.lock.json boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
     boards/nes-genesis.bhm boards/mips-16bit.bhm boards/idea0002-full-v19.lock.json boards/all-chips-v19.bhm
+    boards/idea0002-full-v20.lock.json boards/all-chips-v20.bhm
     DESTINATION share/boothush/boards)
 install(FILES boards/raster-v18/idea0002-full-v18.lock.json boards/raster-v18/all-chips-v18.bhm
     DESTINATION share/boothush/boards/raster-v18)
@@ -140,6 +141,10 @@ if(BUILD_TESTING)
     set_tests_properties(machine_raster PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     add_test(NAME machine_aux COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_aux_board.py")
+    add_test(NAME machine_media COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_media_drive.py")
+    set_tests_properties(machine_media PROPERTIES TIMEOUT 90
+        ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>;BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
     set_tests_properties(machine_aux PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     foreach(suite IN ITEMS examples player sdk validation cartridge dual_video)
         add_test(NAME machine_${suite} COMMAND "${Python3_EXECUTABLE}" -B

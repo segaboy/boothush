@@ -1,4 +1,5 @@
 #include "board_model.h"
+#include "board_media_catalog.h"
 #include "board_raster_catalog.h"
 #include "board_path.h"
 #include "board_cartridges.h"
@@ -79,6 +80,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "helper_arbiter",
         "helper_compositor",
         "helper_mixer",
+        "media_drive",
     };
     return kImplemented.count(backend_kind) > 0;
 }
@@ -300,7 +302,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 19 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 20 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -448,6 +450,66 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     return true;
 }
 
+// The v20 drive has one ARM register window and one DMA route per memory it
+// can fill. A subset board keeps only the routes to memories it installs.
+bool validate_media_drive(ResolveReport &r, const JsonValue &lock,
+                          const std::map<std::string, const JsonValue *> &instances) {
+    const auto reject = [&](const char *message) {
+        make_error(r, "invalid_media_drive", message, {media_drive_id});
+        return false;
+    };
+    const auto &abi = lock.at("guest_abi");
+    const auto found = instances.find(media_drive_id);
+    for (const auto &[id, inst] : instances)
+        if (inst->at("backend_kind").as_string() == "media_drive" && id != media_drive_id)
+            return reject("the media drive backend requires its own socket");
+    unsigned windows = 0;
+    for (const auto &w : lock.at("address_maps").as_array()) {
+        if (w.at("target_id").as_string() != media_drive_id) continue;
+        const auto &widths = w.at("allowed_widths").as_array();
+        if (w.at("master_id").as_string() != "3do.cpu_arm60" || w.at("base").as_u64() != media_base ||
+            w.at("size").as_u64() != media_size || w.at("target_offset").as_u64() ||
+            w.at("wait_states").as_u64() || !w.at("read").as_bool() || !w.at("write").as_bool() ||
+            w.at("exec").as_bool() || w.has("via_id") || w.has("alias_mask") || w.has("byte_lane") ||
+            w.has("bank_count") || w.has("bank_size") || widths.size() != 1 || widths[0].as_int() != 4)
+            return reject("the media drive requires its 64-byte ARM60 register window");
+        ++windows;
+    }
+    unsigned registers = 0;
+    std::set<std::string> dma;
+    for (const auto &rt : lock.at("routes").as_array()) {
+        const auto &from = rt.at("from_id").as_string(), &to = rt.at("to_id").as_string();
+        if (from != media_drive_id && to != media_drive_id) continue;
+        const auto &kind = rt.at("kind").as_string(), &protocol = rt.at("protocol").as_string();
+        if (to == media_drive_id && from == "3do.cpu_arm60" && kind == "register_bus" && protocol == "media20_mmio") {
+            ++registers;
+            continue;
+        }
+        const bool known = std::find(media_targets.begin(), media_targets.end(), to) != media_targets.end();
+        if (from != media_drive_id || !known || kind != "memory_bus" || protocol != "media20_dma" ||
+            !dma.insert(to).second) return reject("unexpected media drive route");
+        const auto &bank = *instances.at(to);
+        if (bank.at("disabled").as_bool() || bank.at("backend_kind").as_string() != "memory_bank")
+            return reject("media drive DMA requires writable memory");
+    }
+    if (found == instances.end() || found->second->at("disabled").as_bool())
+        return (!windows && !registers && dma.empty()) || reject("media drive wiring has no installed drive");
+    if (abi.at("version").as_int() < 20 || found->second->at("backend_kind").as_string() != "media_drive" ||
+        found->second->at("timing_model").as_string() != "bus_clocked" ||
+        abi.at("media_base").as_u64() != media_base || abi.at("media_sector_bytes").as_u64() != media_sector_bytes ||
+        abi.at("media_seek_ns").as_u64() != media_seek_ns || abi.at("media_sector_ns").as_u64() != media_sector_ns ||
+        abi.at("media_save_ns").as_u64() != media_save_ns || windows != 1 || registers != 1)
+        return reject("the media drive requires the complete v20 contract");
+    const auto &order = abi.at("media_targets").as_array();
+    if (!std::equal(order.begin(), order.end(), media_targets.begin(), media_targets.end(),
+                    [](const JsonValue &v, const char *id) { return v.as_string() == id; }))
+        return reject("media_targets must keep the v20 order");
+    for (const char *id : media_targets)
+        if (instances.count(id) && !instances.at(id)->at("disabled").as_bool() && !dma.count(id))
+            return reject("an installed media target has no DMA route");
+    return true;
+}
+
 // V12 uses two independent big-endian donor banks. A secondary sees the
 // second 64 KiB page of its own primary, with the exchange at the end.
 bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
@@ -455,7 +517,10 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     const auto &abi = lock.at("guest_abi");
     const auto version = abi.at("version").as_int();
     const auto &windows = lock.at("address_maps").as_array();
-    const auto &routes = lock.at("routes").as_array();
+    // validate_media_drive owns the drive's DMA routes. They reach memories
+    // whose processor and scanout wiring is counted exactly below.
+    JsonValue::Array routes = lock.at("routes").as_array();
+    std::erase_if(routes, [](const JsonValue &rt) { return rt.at("from_id").as_string() == media_drive_id; });
     constexpr auto gte = "ps1.gte_cop2", mips = "ps1.cpu_r3000a";
     constexpr auto rsp = "n64.rsp", vr = "n64.cpu_vr4300", imem = "n64.rsp_imem_4k", dmem = "n64.rsp_dmem_4k";
     constexpr auto gpu = "jaguar.tom_gpu", host = "jaguar.cpu_m68000", local = "jaguar.tom_local_ram_4k";
@@ -651,7 +716,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 19) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 20) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -992,7 +1057,7 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
     }
 
     if (!validate_player_io(r, lock_doc, instances) || !validate_play_video(r, lock_doc, instances) ||
-        !validate_auxiliary(r, lock_doc, instances)) return r;
+        !validate_auxiliary(r, lock_doc, instances) || !validate_media_drive(r, lock_doc, instances)) return r;
 
     // A capped bank must never invalidate the backing pointers used by a cartridge.
     for (const auto &b : CartridgeBus::stores) {

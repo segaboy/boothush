@@ -149,6 +149,10 @@ publication-time pixels and exact instruction or bus activity.
   to detect repeated or skipped displays. Bank reads reflect the current
   stop, which may be later than that image. The byte bridge expands its
   320 × 240 RGB332 surface to the same RGB24 host format.
+- `bh_board_mount_save(b, path)` binds a UTF-8 host file to the memory named
+  by the image manifest's `save` entry. Call it once before the first run.
+  `bh_board_commit_save(b)` writes that memory atomically. Closing the board
+  does not. See [the media drive](media-drive.md#image-manifest).
 - `bh_board_read_pcm` drains signed native-endian 16-bit mono samples at
   44,100 Hz. Capacity and count are **samples**. The shared mixer emits
   the common prefix of clocked sources, retaining any leading stem's tail

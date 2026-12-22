@@ -274,12 +274,12 @@ struct Assembly {
         }
     }
 
-    // The v10-v19 display and local processors share one fixed ABI. Select
+    // The v10-v20 display and local processors share one fixed ABI. Select
     // their complete socket group when requested, keeping ordinary memory
     // and CPU boards independent of the game's display stack.
     bool display_group() {
         const int version = static_cast<int>(base.at("guest_abi").at("version").as_int());
-        if (!automatic || version < 10 || version > 19) return false;
+        if (!automatic || version < 10 || version > 20) return false;
         static const Ids sockets{"ps1_gpu", "pvr2_display", "pvr2_ta", "ps1_gte", "n64_rsp_scalar",
                                  "jaguar_gpu", "sega32x_vdp_direct", "saturn_vdp1", "saturn_vdp2"};
         const bool needed = std::any_of(selected.begin(), selected.end(), [&](const auto &id) {

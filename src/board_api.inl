@@ -150,6 +150,38 @@ bh_board_result bh_board_run_until(bh_board *board, uint64_t deadline_us,
     }
 }
 
+bh_board_result bh_board_mount_save(bh_board *board, const char *path) {
+    if (!board || !path || !*path) return BH_BOARD_INVALID_ARGUMENT;
+    auto &session = *static_cast<BoardSession *>(board);
+    if (session.terminal) return session.terminal;
+    auto &m = session.machine;
+    if (m.save_region.bank.empty()) return BH_BOARD_UNSUPPORTED;
+    if (m.steps_completed || m.battery.mounted()) return BH_BOARD_INVALID_ARGUMENT;
+    try {
+        std::string detail;
+        if (m.mount_save(boothush::board::board_path_utf8(path), detail)) return BH_BOARD_OK;
+        std::snprintf(session.error, sizeof(session.error), "%s", detail.c_str());
+        return BH_BOARD_INVALID_IMAGES;
+    } catch (const std::exception &e) {
+        std::snprintf(session.error, sizeof(session.error), "%s", e.what());
+        return BH_BOARD_INTERNAL_ERROR;
+    }
+}
+
+bh_board_result bh_board_commit_save(bh_board *board) {
+    if (!board) return BH_BOARD_INVALID_ARGUMENT;
+    auto &session = *static_cast<BoardSession *>(board);
+    if (!session.machine.battery.mounted()) return BH_BOARD_UNSUPPORTED;
+    try {
+        std::string detail;
+        if (session.machine.battery.save(detail)) return BH_BOARD_OK;
+        std::snprintf(session.error, sizeof(session.error), "%s", detail.c_str());
+    } catch (const std::exception &e) {
+        std::snprintf(session.error, sizeof(session.error), "%s", e.what());
+    }
+    return BH_BOARD_INTERNAL_ERROR;
+}
+
 bh_board_result bh_board_read_bank(const bh_board *board, const char *bank_id,
                                    uint64_t offset, uint8_t *bytes, size_t length) {
     if (!board || !bank_id || !*bank_id || !bytes || !length) return BH_BOARD_INVALID_ARGUMENT;

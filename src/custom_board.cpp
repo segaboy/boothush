@@ -64,6 +64,7 @@
 #include "board_play_sound.h"
 #include "board_stream_mix.h"
 #include "board_battery.h"
+#include "board_media_drive.h"
 #include "board_present.h"
 #include "board_snes_live.h"
 #include "board_verify_suite.h"
@@ -621,6 +622,9 @@ public:
     bool pce_mixed = false, pce_vdc = false, pce_vce = false;
     bool vdp_present = false;
     bool aux_bus = false;
+    MediaDrive media;
+    BoardBattery battery;
+    struct SaveRegion { std::string bank; size_t offset = 0, length = 0; } save_region;
     uint64_t composite_frames = 0;
     bool ps1_gpu_present = false;
     bool pvr_present = false;
@@ -1154,7 +1158,7 @@ public:
         lock_sha256 = lock.at("lock_sha256").as_string();
         board_id = lock.at("board_id").as_string();
         const auto &abi = lock.at("guest_abi");
-        aux_bus = abi.at("version").as_int() == 19;
+        aux_bus = abi.at("version").as_int() >= 19;
         if (abi.at("version").as_int() >= 9 && abi.at("play_jump_mask").as_int() == 512)
             play_mask |= 512;
 
@@ -1392,9 +1396,18 @@ public:
                 has_32x_video = true;
             } else if (bk == "helper_bank_selector") {
                 bank_selectors[id] = 0;
+            } else if (bk == "media_drive") {
+                media.present = true;
             }
         }
 
+        if (media.present) {
+            for (size_t i = 0; i < media_targets.size(); ++i) {
+                const auto bank = banks.find(media_targets[i]);
+                if (bank != banks.end()) media.banks[i] = &bank->second;
+            }
+            media.battery = &battery;
+        }
         for (auto &[id, port] : raster_ports) {
             const auto &binding = raster_sockets[port.slot];
             auto attach = [&](const char *name, MemoryBank *&dst) {
@@ -1713,6 +1726,15 @@ public:
             trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                           "unavailable processor or invalid control register", pc, addr, width, now_ns);
             return 0;
+        }
+        if (media.present && addr >= media_base && addr < media_base + media_size) {
+            // Progress has no wake counter, so a polling loop must keep running.
+            step_io_reads |= 8;
+            uint32_t value = 0;
+            if (width != 4 || !media.read(uint32_t(addr - w->base), value))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              "invalid media drive register", pc, addr, width, now_ns);
+            return value;
         }
         if (!raster_ports.empty() && addr >= raster_base && addr < raster_base + raster_count*raster_stride) {
             auto it = raster_ports.find(w->target_id);
@@ -2107,6 +2129,15 @@ public:
             }
             trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
                           "unavailable processor or invalid control command", pc, addr, width, now_ns);
+            return;
+        }
+        if (media.present && addr >= media_base && addr < media_base + media_size) {
+            const auto off = uint32_t(addr - w->base);
+            if (width != 4 || !media.write(off, val, now_ns))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              "invalid media command, or registers changed during a transfer", pc, addr, width, now_ns);
+            else if (off == MediaDrive::Command)
+                record_trace(now_ns, master, w->target_id, "media_command", pc, addr, val, width, waits_out);
             return;
         }
         if (!raster_ports.empty() && addr >= raster_base && addr < raster_base + raster_count*raster_stride) {
@@ -3441,7 +3472,43 @@ public:
                 else gain_q8[id] = static_cast<int32_t>(value.as_int());
             }
         }
+        if (man.has("save")) {
+            const auto &save = man.at("save");
+            const auto &id = save.at("target_id").as_string();
+            const auto bank = banks.find(id);
+            const auto start = save.at("offset").as_u64(), count = save.at("length").as_u64();
+            if (!save.at("offset").is_int() || !save.at("length").is_int() || bank == banks.end() ||
+                bank->second.read_only || !count || count > BoardBattery::max_bytes ||
+                start > bank->second.data.size() || count > bank->second.data.size() - start) {
+                err = "save requires a writable target_id range of 1..1048576 bytes";
+                return false;
+            }
+            save_region = {id, static_cast<size_t>(start), static_cast<size_t>(count)};
+        }
+        if (man.has("media")) {
+            const auto &disc = man.at("media");
+            if (!media.present) {
+                err = "media requires a board with board.media_drive";
+                return false;
+            }
+            const auto &name = disc.at("path").as_string(), &sha = disc.at("sha256").as_string();
+            if (name.empty() || sha.size() != 64) {
+                err = "media requires a path and its sha256";
+                return false;
+            }
+            if (!media.mount((base_dir / board_path_utf8(name)).lexically_normal(), sha, err)) return false;
+        }
         return true;
+    }
+
+    // The image manifest chooses the memory. Only the host chooses the file.
+    bool mount_save(const fs::path &file, std::string &err) {
+        if (save_region.bank.empty()) {
+            err = "the image manifest declares no save memory";
+            return false;
+        }
+        return battery.load(file, banks.at(save_region.bank), save_region.offset, save_region.length,
+                            loaded_segments, err);
     }
 
     bool load_inputs(const std::string &path, std::string &err) {
@@ -3863,7 +3930,11 @@ public:
                     maybe_capture_video_frame(dispatch_ns);
                 }
 
+                while (dispatch_ns >= media.due_ns) media.advance();
+                media.rearm = false;
+
                 next_event_ns = until_us ? until_us * 1000 : UINT64_MAX;
+                next_event_ns = std::min(next_event_ns, media.due_ns);
                 if (play_window) next_event_ns = std::min(next_event_ns, next_pump);
                 if (streaming) next_event_ns = std::min(next_event_ns, next_audio);
                 if (next_input < inputs.size()) next_event_ns = std::min(next_event_ns, inputs[next_input].time_ns);
@@ -4016,6 +4087,10 @@ public:
                         if (ws.streak < kWarpSettleSteps) ++ws.streak;
                     }
                 }
+            }
+            if (media.rearm) {
+                next_event_ns = std::min(next_event_ns, media.due_ns);
+                media.rearm = false;
             }
             ++steps_completed;
             if (external) gates_changed = true;
@@ -4271,7 +4346,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     std::set<std::string> mute_audio;
     std::vector<std::string> overlays;
     std::vector<std::string> inspect_specs; // BANK_ID:OFFSET:LENGTH
-    std::string battery_spec, battery_path;
+    std::string battery_spec, battery_path, save_path;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -4337,6 +4412,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             }
             value = argv[++i];
         }
+        else if (arg == "--save-file" && i + 1 < argc && save_path.empty() && *argv[i + 1]) save_path = argv[++i];
         else if (arg == "--strict-full") strict_full = true;
         else if (arg == "--coalesce-polls") coalesce_polls = true;
         else if (arg == "--scanlines" && i + 1 < argc) {
@@ -4375,7 +4451,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     const bool capture_stream = !rgb_path.empty() || !dump_dir.empty();
     const bool live_snes = dump_dir == "-";
     if ((snes_stride && !live_snes) ||
-        (live_snes && (!until_us || !rgb_path.empty() || !evidence_dir.empty() || !battery_path.empty()))) {
+        (live_snes && (!until_us || !rgb_path.empty() || !evidence_dir.empty() || !battery_path.empty() || !save_path.empty()))) {
         print_error_json("invalid_arguments", "--compare-snes - requires --until-us and excludes evidence, RGB files and saves. "
                          "--snes-stride requires a live source");
         return 2;
@@ -4400,6 +4476,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
     if (battery_spec.empty() != battery_path.empty()) {
         print_error_json("invalid_arguments", "--battery BANK:OFFSET:LENGTH requires --battery-file PATH and vice versa");
+        return 2;
+    }
+    if (!save_path.empty() && !battery_path.empty()) {
+        print_error_json("invalid_arguments", "choose --save-file or --battery-file");
         return 2;
     }
     if (gamepad && !window_requested) {
@@ -4508,7 +4588,11 @@ static int run_custom_board(int argc, const char *const *argv) {
         print_error_json("image_load_error", err);
         return 2;
     }
-    BoardBattery battery;
+    auto &battery = machine.battery;
+    if (!save_path.empty() && !machine.mount_save(board_path_utf8(save_path), err)) {
+        print_error_json("battery_load_error", err);
+        return 2;
+    }
     if (!battery_spec.empty()) {
         BankInspection range;
         if (!parse_range(battery_spec, BoardBattery::max_bytes, range)) {
@@ -5012,6 +5096,15 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
 
     if (!machine.raster_ports.empty()) machine.report_raster(manifest["devices"]);
+    if (machine.media.present) {
+        auto &drive = manifest["devices"][media_drive_id];
+        drive["sectors"] = int64_t(machine.media.sectors());
+        if (machine.media.sectors()) drive["sha256"] = machine.media.digest;
+        drive["reads"] = int64_t(machine.media.reads);
+        drive["sectors_read"] = int64_t(machine.media.sectors_read);
+        drive["save_commits"] = int64_t(machine.media.commits);
+        drive["failures"] = int64_t(machine.media.failures);
+    }
 
     // Sync SPC700 ARAM read/write counts into the physical snes.aram_64k bank record
     if (machine.spc700_active && machine.banks.count("snes.aram_64k")) {
@@ -5359,7 +5452,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             throw EvidenceWriteFailure{ed / "run_manifest.json"};
     }
 
-    if (!battery_spec.empty() && (stop_status == "window_closed" || stop_status == "guest_time_limit") &&
+    if (battery.mounted() && (stop_status == "window_closed" || stop_status == "guest_time_limit") &&
         !battery.save(err)) {
         print_error_json("battery_save_error", err);
         return 2;

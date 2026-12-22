@@ -53,7 +53,7 @@ inline void validate(const JsonValue &suite) {
     // No files can be published or saved by a worker. In particular a
     // battery save from one case must never become another case's input.
     const std::set<std::string> forbidden{
-        "--play-window", "--board-present", "--gamepad", "--battery", "--battery-file",
+        "--play-window", "--board-present", "--gamepad", "--battery", "--battery-file", "--save-file",
         "--evidence", "--dashboard-bmp", "--dashboard-frames", "--activity-json",
         "--video-rgb", "--snes-report"
     };
