@@ -160,6 +160,16 @@ def _segments(images):
         yield safe_name("game/" + relative), row
 
 
+def _media(images):
+    """Yield the optional disc as an archive member and its manifest row."""
+    row = images.get("media")
+    if row is None:
+        return
+    if not isinstance(row, dict):
+        _fail("invalid media")
+    yield safe_name("game/" + safe_name(row.get("path"))), row
+
+
 def _requirements(images, player, requested):
     if not isinstance(requested, (tuple, list, set)) or not all(
             isinstance(item, str) for item in requested):
@@ -167,6 +177,8 @@ def _requirements(images, player, requested):
     result = REQUIRED.union(requested)
     if player:
         result.add(PLAYER)
+    if images.get("media") is not None:
+        result.add("device:board.media_drive")
     for _, row in _segments(images):
         audio = row.get("extra_audio_ids", [])
         if not isinstance(audio, list):
@@ -251,7 +263,7 @@ def _verify_files(root):
     if not lock.get("lock_sha256") or images.get("board_lock_sha256") != lock["lock_sha256"]:
         _fail("image board_lock_sha256 mismatch")
     names = {MACHINE, BASE, LOCK, IMAGES}
-    for name, row in _segments(images):
+    for name, row in (*_segments(images), *_media(images)):
         if name not in hashes or row.get("sha256") != hashes[name]:
             _fail(f"missing guest image or hash mismatch: {name}")
         names.add(name)
@@ -324,7 +336,7 @@ class CartridgeSDK:
             needed = _requirements(program, player, requires)
             entries = {BASE: stage / BASE, MACHINE: stage / MACHINE,
                        LOCK: _encode(lock), IMAGES: _encode(program)}
-            for name, row in _segments(program):
+            for name, row in (*_segments(program), *_media(program)):
                 entries[name] = _source(images.parent, row["path"])
             for name, path in (extras or {}).items():
                 _extra(name, console)
@@ -387,7 +399,7 @@ class CartridgeSDK:
         with self.open_cartridge(path) as cart:
             return self.run(cart.board, cart.images, **options)
 
-    def play_cartridge(self, path, *, ticks=2**63-1, timeout_ms=3600000, gamepad=False):
+    def play_cartridge(self, path, *, ticks=2**63-1, timeout_ms=3600000, gamepad=False, save_file=None):
         """Explicit opt-in to the native player. Only available on supporting hosts."""
         if type(ticks) is not int or not 0 < ticks < 2**63:
             _fail("invalid play tick limit")
@@ -398,6 +410,8 @@ class CartridgeSDK:
                     "--ticks", ticks, "--timeout-ms", timeout_ms, "--play-window"]
             if gamepad:
                 args.append("--gamepad")
+            if save_file is not None:
+                args.extend(("--save-file", Path(save_file).absolute()))
             return self._call(*args, timeout=timeout_ms / 1000 + 30)
 
 
@@ -435,6 +449,8 @@ def main():
     run.add_argument("--strict-full", action="store_true")
     run.add_argument("--inspect-bank", action="append", default=[], metavar="BANK:OFFSET:LENGTH")
     play.add_argument("--gamepad", action="store_true")
+    for parser in (run, play):
+        parser.add_argument("--save-file", type=Path, help="keep the game's declared save memory here")
     play.add_argument("--timeout-ms", type=int, default=3600000)
     args = cli.parse_args()
     if not args.boothush:
@@ -465,9 +481,11 @@ def main():
             report = bh.run_cartridge(args.path, ticks=args.ticks, timeout_ms=args.timeout_ms,
                                       until_us=args.until_us, replay=args.input,
                                       evidence=args.evidence, video_fps=args.video_fps,
-                                      strict_full=args.strict_full, inspect=inspections)
+                                      strict_full=args.strict_full, inspect=inspections,
+                                      save_file=args.save_file)
         else:
-            report = bh.play_cartridge(args.path, timeout_ms=args.timeout_ms, gamepad=args.gamepad)
+            report = bh.play_cartridge(args.path, timeout_ms=args.timeout_ms, gamepad=args.gamepad,
+                                       save_file=args.save_file)
     except (BoardError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         print(json.dumps(dict(status="error", error=str(error))), file=sys.stderr)
         return 2

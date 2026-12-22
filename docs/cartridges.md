@@ -102,6 +102,8 @@ python3 sdk/cartridge.py pack dist/starship-0.1.0-dev.42.bhc --machine board/mac
 - `run_cartridge(path, ticks=..., timeout_ms=...)` accepts the same options
   as `BootHush.run`. `play_cartridge(path, gamepad=False)` explicitly requests
   a native play window on supported hosts. Both use the frozen lock offline.
+  Pass `save_file=` or `--save-file` to keep the memory that the game's image
+  manifest declares as [its save](media-drive.md#image-manifest).
   The SDK command line prints JSON. Treat a nonzero exit as failure.
 - `open_cartridge(path)` yields a context with `root`, `board`, `images`,
   `manifest` and both digests. Use `cart.board` and `cart.images` as UTF-8

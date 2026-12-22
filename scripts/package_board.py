@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "boards/idea0002-full-v18.lock.json", "boards/idea0002-full-v17.lock.json", "boards/all-chips.bhm",
     "boards/idea0002-full-v19.lock.json", "boards/all-chips-v19.bhm",
+    "boards/idea0002-full-v20.lock.json", "boards/all-chips-v20.bhm", "docs/media-drive.md",
     "boards/raster-v18/idea0002-full-v18.lock.json", "boards/raster-v18/all-chips-v18.bhm",
     "docs/raster.md", "docs/raster-classic.md", "docs/raster-blit.md",
     "docs/raster-colors.md", "docs/raster-planar.md", "docs/auxiliary.md",

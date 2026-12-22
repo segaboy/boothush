@@ -85,6 +85,8 @@ class BoardBattery {
 public:
     static constexpr size_t max_bytes = 1024 * 1024;
 
+    bool mounted() const { return bank != nullptr; }
+
     bool load(const Path &file, MemoryBank &ram, size_t start, size_t count,
               const JsonValue::Array &segments, std::string &err) {
         err = "battery requires a writable RAM range of 1..1048576 bytes";
@@ -105,11 +107,11 @@ public:
             return false;
         }
 #endif
-        bank = &ram;
         offset = start;
         length = count;
         header = "BHBAT01\n" + ram.instance_id + "\n" + std::to_string(offset) + "\n" + std::to_string(length) + "\n";
         if (!read_save(original, err)) return false;
+        bank = &ram;
         if (!original.empty()) {
             std::copy(original.begin(), original.end(), bank->data.begin() + offset);
             if (bank->activity.capacity) bank->activity.mark(offset, length, true);
@@ -118,7 +120,9 @@ public:
         return true;
     }
 
-    bool save(std::string &err) const {
+    // Can run again after each guest commit. A file changed by anyone else
+    // since the last successful save is never replaced.
+    bool save(std::string &err) {
         std::string current;
         if (!read_save(current, err)) return false;
         if (current != original) {
@@ -133,7 +137,10 @@ public:
         if (!write_new(tmp, header + Sha256::hex(payload) + "\n" + payload)) return false;
         std::error_code ec;
         std::filesystem::rename(tmp, path, ec);
-        if (!ec) return true;
+        if (!ec) {
+            original = payload;
+            return true;
+        }
         std::filesystem::remove(tmp, ec);
         return false;
     }

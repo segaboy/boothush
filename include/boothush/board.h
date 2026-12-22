@@ -83,6 +83,13 @@ BH_BOARD_API bh_board_result bh_board_read_rgb24(const bh_board *board, uint8_t 
 BH_BOARD_API bh_board_result bh_board_read_pcm(bh_board *board, int16_t *pcm,
                                               size_t capacity, size_t *samples);
 
+/* Optional persistent memory (additive v1 extension). The image manifest's
+ * "save" entry chooses the RAM. Mount a UTF-8 path once, before the first run.
+ * A missing file starts empty. Commit writes atomically and refuses to replace
+ * a file that changed since the last commit. Closing the board never commits. */
+BH_BOARD_API bh_board_result bh_board_mount_save(bh_board *board, const char *path);
+BH_BOARD_API bh_board_result bh_board_commit_save(bh_board *board);
+
 /* Optional fast-execution controls and direct physical memory writes (additive v1 extension). */
 enum {
     BH_BOARD_RUN_WARP_IDLE = 1u << 0,

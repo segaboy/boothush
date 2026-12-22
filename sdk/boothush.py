@@ -228,8 +228,12 @@ class BootHush(CartridgeSDK):
             output.write(encoded)
         return report
 
-    def write_images(self, destination, machine, images, *, mix_q8=None):
-        """Bind image descriptors to the resolved board and SHA-256 of each file."""
+    def write_images(self, destination, machine, images, *, mix_q8=None, media=None, save=None):
+        """Bind image descriptors to the resolved board and SHA-256 of each file.
+
+        media is the disc file for board.media_drive. save is a tuple of
+        (memory id, offset, length) that persists when a host mounts a file.
+        """
         path = Path(destination).absolute()
         bound = self.validate(machine)["lock_sha256"]
         segments = []
@@ -249,6 +253,11 @@ class BootHush(CartridgeSDK):
                         board_lock_sha256=bound, images=segments)
         if mix_q8 is not None:
             manifest["mix_q8"] = dict(mix_q8)
+        if media is not None:
+            manifest["media"] = dict(path=_relative(Path(media), path), sha256=_digest(Path(media)))
+        if save is not None:
+            bank, offset, length = save
+            manifest["save"] = dict(target_id=bank, offset=offset, length=length)
         encoded = _encode(manifest)
         with path.open("xb") as output:
             output.write(encoded)
@@ -258,7 +267,8 @@ class BootHush(CartridgeSDK):
             replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False,
             warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
-            compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None):
+            compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None,
+            save_file=None):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -269,7 +279,8 @@ class BootHush(CartridgeSDK):
         for flag, value in (("--until-us", until_us), ("--input", replay),
                             ("--evidence", evidence), ("--video-fps", video_fps),
                             ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
-                            ("--compare-snes", compare_snes), ("--snes-report", snes_report)):
+                            ("--compare-snes", compare_snes), ("--snes-report", snes_report),
+                            ("--save-file", save_file)):
             if value is not None:
                 args.extend((flag, value))
         for flag, enabled in (("--strict-full", strict_full), ("--warp-idle", warp_idle),
