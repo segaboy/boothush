@@ -144,7 +144,7 @@ def generate(lock_path: Path, out_prefix: Path):
         "nes_apu", "snes_spc700", "snes_sdsp", "memory_bank", "memory_rom",
         "helper_decoder", "helper_bridge", "helper_latch", "helper_mailbox",
         "helper_reset_ctrl", "helper_bank_selector", "helper_arbiter",
-        "helper_compositor", "helper_mixer",
+        "helper_compositor", "helper_mixer", "media_drive",
     }
     raster_backends = {}
     if "raster_base" in abi:

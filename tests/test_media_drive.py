@@ -114,6 +114,8 @@ class MediaDrive(unittest.TestCase):
         self.assertEqual([i for i in new["instances"] if i["instance_id"] != DRIVE], old["instances"])
         self.assertEqual(new["address_maps"][:-1], old["address_maps"])
         self.assertEqual(new["routes"][:-17], old["routes"])
+        ledger = json.loads((ROOT / "boards/idea0002-full-v20.ledger.json").read_bytes())
+        self.assertEqual({row["evidence_status"] for row in ledger["rows"]}, {"registered"})
         summary = self.api.validate(ALL)["summary"]
         self.assertTrue(summary["full_board_runnable"])
         self.assertEqual(len(set(summary["supported_instance_ids"])), 255)
