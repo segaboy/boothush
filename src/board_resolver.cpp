@@ -1,4 +1,5 @@
 #include "board_model.h"
+#include "board_raster_catalog.h"
 #include "board_path.h"
 #include "board_cartridges.h"
 
@@ -14,6 +15,7 @@ namespace fs = std::filesystem;
 namespace boothush::board {
 
 bool backend_is_implemented(const std::string &backend_kind) {
+    if (raster_slot(backend_kind) != raster_count) return true;
     for (const auto &socket : CartridgeBus::sockets_)
         if (backend_kind == socket.backend) return true;
     static const std::set<std::string> kImplemented = {
@@ -298,7 +300,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 18 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 19 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -461,12 +463,30 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
     constexpr auto vdp2 = "saturn.vdp2", bitmap = "saturn.vdp2_vram_512k";
     constexpr auto vdp1 = "saturn.vdp1", sprites = "saturn.vdp1_vram_512k", low = "saturn.work_ram_low_1m";
     const auto &screen = lock.at("output_contracts").at("play_display");
+    // Two boards carry ABI 18. The published one adds PC Engine video and has
+    // no raster bus. The other adds the raster bus that v19 inherits. Any
+    // trace of that bus selects its full contract, so removing the base
+    // address cannot turn a raster board into an unchecked one.
+    const bool raster = version >= 19 || (version == 18 &&
+        (abi.has("raster_base") || abi.has("raster_stride") ||
+         std::any_of(instances.begin(), instances.end(), [](const auto &entry) {
+             return entry.second->at("backend_kind").as_string().starts_with("raster_");
+         })));
     for (const auto &[id, inst] : instances) {
         if (inst->at("backend_kind").as_string() == "ps1_gte" && (id != gte || version < 12)) {
             make_error(r, "invalid_gte", "COP2 requires the v12 PS1 GTE interface", {id});
             return false;
         }
         const auto &kind = inst->at("backend_kind").as_string();
+        if (kind.starts_with("raster_")) {
+            unsigned i = raster_slot(kind);
+            if (version < 18 || i == raster_count || id != raster_sockets[i].id ||
+                inst->at("role").as_string() != raster_sockets[i].role ||
+                inst->at("timing_model").as_string() != "bus_clocked") {
+                make_error(r, "invalid_raster_socket", "wrong v18 raster socket or ABI", {id});
+                return false;
+            }
+        }
         if (kind == "saturn_vdp2" && (id != vdp2 || version < 17)) {
             make_error(r, "invalid_saturn_vdp2", "Saturn background requires its v17 socket", {id});
             return false;
@@ -562,6 +582,39 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         return found != instances.end() && !found->second->at("disabled").as_bool() &&
                found->second->at("backend_kind").as_string() == kind;
     };
+    if (raster) {
+        if (!field(abi, "raster_base", raster_base) || !field(abi, "raster_stride", raster_stride)) {
+            make_error(r, "invalid_raster_layout", "expected the v18 raster bus");
+            return false;
+        }
+        for (unsigned i = 0; i < raster_count; ++i) {
+            const auto &device = raster_sockets[i];
+            const std::string id = device.id;
+            if (!instances.count(id)) continue; // Subsets include only requested sockets.
+            auto maps = std::count_if(windows.begin(), windows.end(), [&](const auto &w) {
+                return w.at("target_id").as_string() == id || w.at("master_id").as_string() == id;
+            });
+            auto paths = std::count_if(routes.begin(), routes.end(), [&](const auto &rt) {
+                return rt.at("from_id").as_string() == id || rt.at("to_id").as_string() == id;
+            });
+            if (!active(id, device.kind) || maps != 2 || paths != (device.second ? 4 : 3)) {
+                make_error(r, "invalid_raster_socket", "wrong device or route count", {id});
+                return false;
+            }
+            for (auto cpu : {"3do.cpu_arm60", "snes.addon_st018"}) {
+                if (!window(cpu, id, raster_base + i*raster_stride, 0, raster_stride, false, true, {4}) ||
+                    !wire(cpu, id, "register_bus", "raster_le32", 32)) return false;
+            }
+            for (auto bank : {device.bank, device.second}) {
+                if (!bank) continue;
+                if (!active(bank, "memory_bank") || instances.at(bank)->at("read_only").as_bool()) {
+                    make_error(r, "invalid_raster_memory", "expected writable local memory", {id, bank});
+                    return false;
+                }
+                if (!wire(id, bank, "memory_bus", "raster_local", 32)) return false;
+            }
+        }
+    }
     if (!active(gte, "ps1_gte") || !active(mips, "mips_r3000a") ||
         instances.at(gte)->at("parent_id").as_string() != mips ||
         instances.at(gte)->at("timing_model").as_string() != "command_driven" ||
@@ -598,7 +651,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 18) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 19) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -737,7 +790,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
         make_error(r, "invalid_address_map", "VDP1 and low RAM require two sets of three windows", {vdp1, sprites, low});
         return false;
     }
-    if (saturn_routes != 8) {
+    if (saturn_routes != (raster && instances.count("saturn.scu") ? 9 : 8)) {
         make_error(r, "invalid_route", "unexpected VDP1 or low RAM wiring", {vdp1, sprites, low});
         return false;
     }

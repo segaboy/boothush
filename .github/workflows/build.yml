@@ -18,14 +18,19 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y clang lld python3-tk
-          make -f Makefile.linux -j2 BOOTHUSH_GUEST_ONLY=ON all board-api out/linux/tests/pce_video_test
+          make -f Makefile.linux -j2 BOOTHUSH_GUEST_ONLY=ON all board-api out/linux/tests/pce_video_test out/linux/tests/board_raster_test
       - name: Check native library and headless boards
         env:
           BOOTHUSH_EXE: ${{ github.workspace }}/out/linux/boothush
           BOOTHUSH_BOARD_LIBRARY: ${{ github.workspace }}/out/linux/libboothush_board.so
         run: |
           out/linux/tests/pce_video_test
+          out/linux/tests/board_raster_test
           python3 -B scripts/generate_idea0002_v18.py --boothush "$BOOTHUSH_EXE" --check
+          python3 -B scripts/generate_idea0002_v18_raster.py --boothush "$BOOTHUSH_EXE" --check
+          python3 -B scripts/generate_idea0002_v19.py --boothush "$BOOTHUSH_EXE" --check
+          python3 -B tests/test_raster_board.py
+          python3 -B tests/test_aux_board.py
           python3 -B tests/board_api_fixture.py out/linux/tests/board_api_test
           python3 -B tests/test_board_present.py "$BOOTHUSH_EXE"
           python3 -B -m unittest discover -v -s tests -p 'test_machine_*.py'
@@ -89,6 +94,8 @@ jobs:
           ctest --test-dir out/bhc-win64 -R '^(machine_|board_|pce_video)' --output-on-failure
           export BOOTHUSH_EXE="$(cygpath -m "$PWD/out/bhc-win64/boothush.exe")"
           python -B scripts/generate_idea0002_v18.py --boothush "$BOOTHUSH_EXE" --check
+          python -B scripts/generate_idea0002_v18_raster.py --boothush "$BOOTHUSH_EXE" --check
+          python -B scripts/generate_idea0002_v19.py --boothush "$BOOTHUSH_EXE" --check
           python -B -m unittest discover -v -s tests -p 'test_machine_audio.py'
           python -B tests/test_idea0002_board.py
           cmake --install out/bhc-win64 --prefix out/package

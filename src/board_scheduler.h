@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -40,9 +41,12 @@ public:
         winners_.assign(2 * leaves_, empty);
         bits_ = std::bit_width(leaves_ - 1);
         mask_ = leaves_ - 1;
-        for (size_t i = 0; i < masters_.size(); ++i) winners_[leaves_ + i] = key(i);
+        scaled_ = prepare_scales();
+        for (size_t i = 0; i < masters_.size(); ++i)
+            winners_[leaves_ + i] = scaled_ ? scaled_key(i) : key(i);
         for (size_t i = leaves_ - 1; i; --i)
-            winners_[i] = earlier(winners_[i*2], winners_[i*2+1]);
+            winners_[i] = scaled_ ? std::min(winners_[i*2], winners_[i*2+1])
+                                  : earlier(winners_[i*2], winners_[i*2+1]);
     }
 
     Master next(const Master *dynamic = nullptr) const {
@@ -59,6 +63,7 @@ public:
 
     // The root is an exact nanosecond value except for saturated keys.
     uint64_t winner_ns() const {
+        if (scaled_) return epoch_ns_ + (winners_[1] >> (bits_ + fractional_bits));
         const auto ns = winners_[1] >> bits_;
         if (ns < (empty >> bits_) - 1 || winners_[1] == empty) return ns;
         return masters_[winners_[1] & mask_].clock->to_ns();
@@ -66,6 +71,24 @@ public:
 
     void refresh() {
         const auto index = winners_[1] & mask_;
+        if (scaled_) {
+            const auto &clock = *masters_[index].clock;
+            const auto &scale = scales_[index];
+            if (clock.hz != scale.hz || clock.cycles < scale.epoch ||
+                clock.cycles - scale.epoch > scale.limit) {
+                start();
+                return;
+            }
+            uint64_t value = scaled_key(index);
+            size_t i = leaves_ + index;
+            while (i > 1) {
+                winners_[i] = value;
+                value = std::min(value, winners_[i ^ 1]);
+                i >>= 1;
+            }
+            winners_[1] = value;
+            return;
+        }
         uint64_t value = key(index);
         size_t i = leaves_ + index;
         while (i > 1) {
@@ -77,16 +100,64 @@ public:
     }
 
 private:
-    // The high bits sort by floor(time in ns), the low bits index the leaf.
-    // Caching the time once avoids chasing two clock pointers and multiplying
-    // two 128-bit products at every level of the tournament. A tie inside
-    // one ns (including any saturated key) still uses exact rational order.
+    // The high bits sort by time. Low bits index the leaf, so equal times
+    // still follow bus arbitration order.
     static constexpr uint64_t empty = UINT64_MAX;
     std::vector<Master> masters_;
     std::vector<uint64_t> winners_;
     size_t leaves_ = 0, mask_ = 0;
     unsigned bits_ = 0;
 
+    // For distinct times a/h and b/k the separation is at least 1/(h*k)
+    // seconds. If all rate products fit in one second of these units, no
+    // unequal pair can collapse to one key. Comparisons at every tournament
+    // level then reduce to integer min, even for sub-nanosecond differences.
+    static constexpr unsigned fractional_bits = 23;
+    static constexpr uint64_t unit = 1000000000ULL << fractional_bits;
+    struct Scale { uint64_t hz, epoch, limit, whole, fraction; };
+    std::vector<Scale> scales_;
+    uint64_t epoch_ns_ = 0;
+    bool scaled_ = false;
+
+    bool prepare_scales() {
+        if (masters_.empty() || bits_ > 6) return false;
+        uint64_t seconds = UINT64_MAX, fastest = 0;
+        for (const auto &m : masters_) {
+            if (m.clock->hz > UINT32_MAX) return false;
+            if (m.clock->hz * fastest > unit) return false;
+            fastest = std::max(fastest, m.clock->hz);
+            seconds = std::min(seconds, m.clock->cycles / m.clock->hz);
+        }
+        // All leaves use a common whole-second origin. Rebuild on rate
+        // changes or when the winner leaves the representable time window.
+        epoch_ns_ = seconds * 1000000000ULL;
+        scales_.resize(masters_.size());
+        for (size_t i = 0; i < masters_.size(); ++i) {
+            const auto &clock = *masters_[i].clock;
+            const auto hz = clock.hz;
+            const auto epoch = hz * seconds;
+            // Round unit/hz up in Q64. The error after n cycles is less
+            // than n/2^64. Bounding n*hz below 2^64 keeps this under 1/hz,
+            // so it cannot carry a non-integral result across an integer.
+            // The other bound keeps the packed time below the empty key.
+            const auto limit = std::min((empty >> bits_) / unit * hz, UINT64_MAX / hz);
+            if (clock.cycles - epoch > limit) return false;
+            const auto reciprocal = ((static_cast<__uint128_t>(unit) << 64) + hz - 1) / hz;
+            scales_[i] = {hz, epoch, limit, static_cast<uint64_t>(reciprocal >> 64),
+                          static_cast<uint64_t>(reciprocal)};
+        }
+        return true;
+    }
+
+    uint64_t scaled_key(size_t index) const {
+        const auto &s = scales_[index];
+        const uint64_t n = masters_[index].clock->cycles - s.epoch;
+        const uint64_t t = n * s.whole + uint64_t(static_cast<__uint128_t>(n) * s.fraction >> 64);
+        return t << bits_ | index;
+    }
+
+    // For larger boards, high rates or widely separated clocks, cache
+    // floor(ns) and break ties (including saturation) by exact products.
     uint64_t key(size_t index) const {
         const auto &clock = *masters_[index].clock;
         const auto limit = (empty >> bits_) - 1;

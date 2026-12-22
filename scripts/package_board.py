@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # relative layout as the checkout so the examples can find the SDK and locks.
 FILES = (
     "boards/idea0002-full-v18.lock.json", "boards/idea0002-full-v17.lock.json", "boards/all-chips.bhm",
+    "boards/idea0002-full-v19.lock.json", "boards/all-chips-v19.bhm",
+    "boards/raster-v18/idea0002-full-v18.lock.json", "boards/raster-v18/all-chips-v18.bhm",
+    "docs/raster.md", "docs/raster-classic.md", "docs/raster-blit.md",
+    "docs/raster-colors.md", "docs/raster-planar.md", "docs/auxiliary.md",
     "boards/atari-dreamcast.bhm", "boards/mips-16bit.bhm", "boards/nes-genesis.bhm",
     "docs/boothush.machine.v1.schema.json", "docs/machines.md", "docs/board-api.md",
     "docs/machine-player.md", "docs/machine-sdk.md", "docs/cartridges.md",
