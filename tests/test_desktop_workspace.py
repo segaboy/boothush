@@ -188,7 +188,7 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             self.ws.assemble(self.bh, folder, media)
         self.assertEqual(snapshot(), before)
-        self.assertEqual(list(self.ws.builds.iterdir()), [output])
+        self.assertEqual([p.name for p in self.ws.builds.iterdir()], [output.name])
         self.assertEqual(workspace.file_hash(output), info["sha256"])
 
 
