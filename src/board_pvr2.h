@@ -58,23 +58,23 @@ struct Pvr2Display {
                 background->compose(y, layer, row);
                 layer = true;
             }
+            // Select a packed RGB565 word first. Replicate the PS1/Saturn
+            // green MSB into its sixth bit before expanding to RGB24.
+            unsigned shown = 0;
             for (unsigned x=0; x<640; ++x) {
-                unsigned r, g, b;
-                if (layer && row[x]) {
-                    unsigned word = row[x];
-                    r = word & 31;
-                    g = (word >> 5) & 31;
-                    b = (word >> 10) & 31;
-                    g = (g << 1) | (g >> 4);
-                } else {
-                    unsigned word = src[x*2] | (src[x*2+1] << 8);
-                    r = word >> 11; g = (word >> 5) & 63; b = word & 31;
-                    ++exposed;
-                }
-                *p++ = uint8_t((r << 3) | (r >> 2));
-                *p++ = uint8_t((g << 2) | (g >> 4));
-                *p++ = uint8_t((b << 3) | (b >> 2));
+                const unsigned fg = layer ? row[x] : 0;
+                const unsigned keyed = ((fg & 31) << 11) | ((fg & 0x3e0) << 1) |
+                                       ((fg & 0x200) >> 4) | ((fg >> 10) & 31);
+                const unsigned bg = src[x*2] | (src[x*2+1] << 8);
+                const unsigned word = fg ? keyed : bg;
+                shown += !fg;
+                unsigned r = word >> 11, g = (word >> 5) & 63, b = word & 31;
+                p[3*x] = uint8_t((r << 3) | (r >> 2));
+                p[3*x+1] = uint8_t((g << 2) | (g >> 4));
+                p[3*x+2] = uint8_t((b << 3) | (b >> 2));
             }
+            p += 640*3;
+            exposed += shown;
         }
         ++frames;
         pixels_read += 640*480;

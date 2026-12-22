@@ -156,8 +156,9 @@ public:
                 block_words = std::popcount(list);
                 uint32_t size = 4u * block_words;
                 uint32_t address = up ? base + (pre ? 4u : 0u) : base - size + (pre ? 0u : 4u);
-                for (unsigned reg = 0; reg < 16; ++reg) {
-                    if (!(list & (1u << reg))) continue;
+                // Consume only selected registers, still in ascending bus order.
+                for (; list; list &= list - 1) {
+                    const unsigned reg = std::countr_zero(list);
                     if (load) {
                         uint32_t word = read32(address);
                         if (faulted) return 0;

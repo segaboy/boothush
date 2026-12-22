@@ -230,12 +230,16 @@ private:
         const uint8_t *ram;
         uint64_t reads = 0;
         unsigned end = 0;
-        Color texel(const Surface &s, int x, int y) {
-            const unsigned a = s.address + 2 * (y * s.tw + x);
+        static float five(unsigned v) {
+            static constexpr auto levels = [] {
+                std::array<float, 32> table{};
+                for (unsigned i = 0; i < 32; ++i) table[i] = float((i << 3) | (i >> 2));
+                return table;
+            }();
+            return levels[v & 31];
+        }
+        Color texel(const Surface &s, unsigned a) const {
             const unsigned c = ram[a] | (ram[a+1] << 8);
-            ++reads;
-            end = (std::max)(end, a + 2);
-            auto five = [](unsigned v) { return float(((v & 31) << 3) | ((v & 31) >> 2)); };
             if (s.rgb565) {
                 unsigned g = (c >> 5) & 63;
                 return {255, five(c >> 11), float((g << 2) | (g >> 4)), five(c)};
@@ -251,12 +255,24 @@ private:
         Color sample(const Surface &s, float u, float v) {
             const bool linear = s.tsp & (1 << 13);
             if (linear) { u -= 0.5f; v -= 0.5f; }
-            const int x = int(std::floor(u)), y = int(std::floor(v));
-            int x0 = axis(x, s.tw, s.tsp, 1 << 16), y0 = axis(y, s.th, s.tsp, 1 << 15);
-            Color a = texel(s,x0,y0);
-            if (!linear) return a;
-            int x1 = axis(x+1, s.tw, s.tsp, 1 << 16), y1 = axis(y+1, s.th, s.tsp, 1 << 15);
-            Color b = texel(s,x1,y0), c = texel(s,x0,y1), d = texel(s,x1,y1);
+            // Texture coordinates are bounded by valid() and the largest
+            // texture side. Correct truncation for negative fractions only.
+            auto floor_int = [](float f) { int i = int(f); return i - int(f < float(i)); };
+            const int x = floor_int(u), y = floor_int(v);
+            unsigned x0 = 2 * axis(x, s.tw, s.tsp, 1 << 16);
+            unsigned y0 = s.address + 2 * s.tw * axis(y, s.th, s.tsp, 1 << 15);
+            if (!linear) {
+                ++reads;
+                end = (std::max)(end, y0 + x0 + 2);
+                return texel(s, y0 + x0);
+            }
+            unsigned x1 = 2 * axis(x+1, s.tw, s.tsp, 1 << 16);
+            unsigned y1 = s.address + 2 * s.tw * axis(y+1, s.th, s.tsp, 1 << 15);
+            // The four words form a Cartesian product, even across wraps.
+            reads += 4;
+            end = (std::max)(end, (std::max)(y0,y1) + (std::max)(x0,x1) + 2);
+            Color a = texel(s,y0+x0), b = texel(s,y0+x1);
+            Color c = texel(s,y1+x0), d = texel(s,y1+x1);
             return Color::mix(Color::mix(a,b,u-x), Color::mix(c,d,u-x), v-y);
         }
     };

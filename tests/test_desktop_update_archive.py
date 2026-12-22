@@ -133,7 +133,7 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             updates.extract_package(package, self.stage, "windows-x64")
         self.assertEqual(marker.read_bytes(), b"existing")
-        self.assertEqual(list(self.stage.iterdir()), [marker])
+        self.assertEqual([p.name for p in self.stage.iterdir()], [marker.name])
 
 
 if __name__ == "__main__":

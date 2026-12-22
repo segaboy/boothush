@@ -87,7 +87,10 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BootHushBoardConfig.cmake" "${CMAKE_C
 install(FILES docs/boothush.machine.v1.schema.json sdk/boothush.py sdk/cartridge.py
     sdk/_bhc_archive.py sdk/port.py sdk/project.py docs/project.schema.json DESTINATION share/boothush)
 install(FILES boards/idea0002-full-v18.lock.json boards/idea0002-full-v17.lock.json boards/all-chips.bhm boards/atari-dreamcast.bhm
-    boards/nes-genesis.bhm boards/mips-16bit.bhm DESTINATION share/boothush/boards)
+    boards/nes-genesis.bhm boards/mips-16bit.bhm boards/idea0002-full-v19.lock.json boards/all-chips-v19.bhm
+    DESTINATION share/boothush/boards)
+install(FILES boards/raster-v18/idea0002-full-v18.lock.json boards/raster-v18/all-chips-v18.bhm
+    DESTINATION share/boothush/boards/raster-v18)
 configure_package_config_file(cmake/BootHushNESConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfig.cmake" INSTALL_DESTINATION lib/cmake/BootHushNES)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/BootHushNESConfigVersion.cmake" VERSION 0.1.1 COMPATIBILITY SameMinorVersion)
 install(TARGETS boothush_nes EXPORT BootHushNESTargets RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
@@ -132,6 +135,12 @@ if(BUILD_TESTING)
     add_test(NAME machine_audio COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_audio.py")
     set_tests_properties(machine_audio PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
+    add_test(NAME machine_raster COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raster_board.py")
+    set_tests_properties(machine_raster PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
+    add_test(NAME machine_aux COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_aux_board.py")
+    set_tests_properties(machine_aux PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     foreach(suite IN ITEMS examples player sdk validation cartridge dual_video)
         add_test(NAME machine_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_machine_${suite}.py" "$<TARGET_FILE:boothush>")
@@ -229,6 +238,15 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_pvr_tiles_test PRIVATE -static)
     endif()
     add_test(NAME board_pvr_tiles COMMAND boothush_pvr_tiles_test)
+    foreach(suite IN ITEMS perf_graphics arm_perf19)
+        add_executable(boothush_${suite}_test tests/test_${suite}.cpp)
+        target_compile_features(boothush_${suite}_test PRIVATE cxx_std_20)
+        target_include_directories(boothush_${suite}_test PRIVATE src)
+        if(MINGW)
+            target_link_options(boothush_${suite}_test PRIVATE -static)
+        endif()
+        add_test(NAME board_${suite} COMMAND boothush_${suite}_test)
+    endforeach()
     add_executable(boothush_pvr_ta_test tests/test_pvr_ta.cpp)
     target_compile_features(boothush_pvr_ta_test PRIVATE cxx_std_20)
     target_include_directories(boothush_pvr_ta_test PRIVATE src)
@@ -250,6 +268,13 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_pce_test PRIVATE -static)
     endif()
     add_test(NAME pce_video COMMAND boothush_pce_test)
+    add_executable(boothush_board_raster_test tests/board_raster_test.cpp)
+    target_compile_features(boothush_board_raster_test PRIVATE cxx_std_20)
+    target_include_directories(boothush_board_raster_test PRIVATE src)
+    if(MINGW)
+        target_link_options(boothush_board_raster_test PRIVATE -static)
+    endif()
+    add_test(NAME board_raster COMMAND boothush_board_raster_test)
     add_executable(boothush_board_activity_test tests/test_board_activity.cpp)
     target_compile_features(boothush_board_activity_test PRIVATE cxx_std_20)
     target_include_directories(boothush_board_activity_test PRIVATE src)

@@ -253,14 +253,14 @@ private:
         ++pixels_written;
     }
 
-    uint16_t blend(uint16_t back, uint16_t front) const {
+    static uint16_t blend_mode(unsigned mode, uint16_t back, uint16_t front) {
         // Three independent 5-bit lanes. Use their high bits as temporary
         // carries, then expand overflow to 31 in just the affected lanes.
         constexpr unsigned high=0x4210u, low=0x3defu;
         const unsigned mask=front & 0x8000;
         unsigned f=front, bias=0;
         bool subtract=false;
-        switch ((mode_ >> 5) & 3) {
+        switch (mode) {
         case 0: return uint16_t(mask | ((back & front & 0x7fff) + (((back ^ front) & 0x7bde) >> 1)));
         case 2: f=~f; bias=0x421; subtract=true; break; // b + ~f + 1
         case 3: f=(f >> 2) & 0x1ce7; break;
@@ -270,6 +270,26 @@ private:
         const unsigned lanes=(overflow >> 4)*31;
         const unsigned result=sum ^ ((back ^ f) & high);
         return uint16_t(mask | (subtract ? result & lanes : result | lanes));
+    }
+
+    uint16_t blend(uint16_t back, uint16_t front) const {
+        return blend_mode((mode_ >> 5) & 3, back, front);
+    }
+
+    // A constant, translucent fill with no mask protection always reads
+    // and writes a whole span. Account for each transfer once per row.
+    void blend_span(unsigned a, unsigned count, uint16_t color) {
+        const unsigned mode = (mode_ >> 5) & 3;
+        uint8_t *dst = vram_ + a;
+        for (unsigned i = 0; i < count; ++i) {
+            uint16_t back = uint16_t(dst[2*i] | (dst[2*i+1] << 8));
+            uint16_t result = blend_mode(mode, back, color);
+            dst[2*i] = uint8_t(result);
+            dst[2*i+1] = uint8_t(result >> 8);
+        }
+        if (activity_) activity_->read(a, count * 2);
+        vram_reads += count;
+        mark_span(a, count);
     }
 
     void store(unsigned x, unsigned y, uint16_t color, bool translucent = false) {
@@ -398,10 +418,13 @@ private:
         int top = (std::max)(top_, y0), bottom = (std::min)(bottom_ + 1, y1);
         if (left >= right || top >= bottom) return;
         uint16_t color = solid(packet_[0]);
-        if (!textured && !(packet_[0] & 0x02000000) && !(mask_ & 2)) {
+        if (!textured && !(mask_ & 2) &&
+            (!(packet_[0] & 0x02000000) || !activity_ || activity_->capacity >= kVramBytes)) {
             if (mask_ & 1) color |= 0x8000;
-            for (int y = top; y < bottom; ++y)
-                solid_span(address(left, y), right - left, color);
+            for (int y = top; y < bottom; ++y) {
+                if (packet_[0] & 0x02000000) blend_span(address(left, y), right - left, color);
+                else solid_span(address(left, y), right - left, color);
+            }
             return;
         }
         int du = (mode_ & 0x1000) ? -1 : 1, dv = (mode_ & 0x2000) ? -1 : 1;
@@ -502,7 +525,7 @@ private:
         // two rows with their halves exchanged.
         const auto *lookup = shaded_clut(command,palette,base,dither,left,right,top,bottom,area);
         unsigned samples = 0, blends = 0, last = 0;
-        const bool linear = lookup && !semi && uw.keep == 255 && vw.keep == 255 && page_x <= 1792;
+        const bool linear = lookup && uw.keep == 255 && vw.keep == 255 && page_x <= 1792;
         const unsigned origin = (page_y << 11) | page_x;
         const unsigned phase_mask = dither ? 3u : 0u;
         unsigned max_byte = 0, max_index = 0;
@@ -537,8 +560,14 @@ private:
                         start = dst + 2;
                         continue;
                     }
-                    ram[dst] = uint8_t(tex);
-                    ram[dst + 1] = uint8_t(tex >> 8);
+                    uint16_t color = uint16_t(tex);
+                    if (semi && (color & 0x8000)) {
+                        color = blend(uint16_t(ram[dst] | (ram[dst + 1] << 8)), color);
+                        ++blends;
+                        if constexpr (Track) last = (std::max)(last, dst);
+                    }
+                    ram[dst] = uint8_t(color);
+                    ram[dst + 1] = uint8_t(color >> 8);
                 }
                 if (start < dst) mark_span(start, (dst - start) / 2);
                 continue;
@@ -576,7 +605,7 @@ private:
             // ByteFootprint stores a total and a high-water mark for reads.
             // Both index and CLUT accesses are physical halfword transfers.
             if (samples) {
-                if (linear) last = (std::max)(origin + (max_byte & ~1u), palette + base + 2*max_index);
+                if (linear) last = (std::max)({last, origin + (max_byte & ~1u), palette + base + 2*max_index});
                 activity_->read_bytes += 2 * (2 * samples + blends);
                 activity_->read_end = (std::max)(activity_->read_end, uint64_t(last + 2));
             }

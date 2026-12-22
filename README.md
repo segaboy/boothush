@@ -60,7 +60,9 @@ firmware download, external emulator or graphics window is required.
 | [Atari 7800 + Dreamcast](boards/atari-dreamcast.bhm) | A 6502C selects pages of Dreamcast SDRAM through a 16-bit register. | The final byte of the 16 MiB bank is `5a`. The same CPU address on another page holds `27`. |
 | [NES + Genesis](boards/nes-genesis.bhm) | A 2A03 program drives the SN76489 and YM2612 through byte ports. | Inspect the two WAV stems and their mix. |
 | [N64 + five 16-bit systems](boards/mips-16bit.bhm) | A VR4300 sends a byte to the SNES, Genesis, Sega CD, Neo Geo and 32X processors in sequence. | Five replies turn `A` into `F`. Change the input and the result changes too. |
-| [All chips](boards/all-chips.bhm) | Select the entire v17 reference board, preserving its wiring and exact lock hash. | See which parts have implementations and which still need work. |
+| [All chips v19](boards/all-chips-v19.bhm) | Add ARM cartridge buses, two inset planes and 21 independent banks to the [raster board](docs/auxiliary.md). | Use the v19 image manifest and `--strict-full`. |
+| [All chips v18 raster](boards/raster-v18/all-chips-v18.bhm) | Keep the v17 display stack and add 25 [raster and DMA ports](docs/raster.md). | Check both ARM masters with `--strict-full`. |
+| [All chips v17](boards/all-chips.bhm) | Select the entire v17 reference board, preserving its wiring and exact lock hash. | See which parts have implementations and which still need work. |
 
 From the checkout, after building, run any of these PowerShell commands.
 Use a fresh output directory on each run.
@@ -232,13 +234,17 @@ build, optional shared library and host limitations.
 
 ## What the numbers mean
 
-The v17 and v18 inventories each have **254 entries from 26 donor systems
-and board helpers**. BootHush recognizes **231** implementations in v18,
-including the two TurboGrafx-16 video models. The v17 examples retain
-their original locks and **229** implementations. These counts include
-memory, bridges and subfunctions.
+Every inventory from v17 on has **254 entries from 26 donor systems and
+board helpers**. BootHush recognizes **229** implementations in v17 and
+**231** in v18, which adds the two TurboGrafx-16 video models. All 254 have
+a registered model in v19 and in the [v18 raster board](docs/raster.md) it
+builds on. Those [raster devices](docs/raster.md) implement specific
+operations, including tile fetches, blits, color math, scanout samples and
+a DMA transfer. The counts include memory, bridges and subfunctions. They
+measure available models and say nothing about how much work a particular
+game assigns to each chip.
 
-- **23 entries in v18 lack a backend.** Use `--strict-full` to reject boards with
+- **23 entries in v18 and 25 in v17 lack a backend.** Use `--strict-full` to reject boards with
   unsupported entries. Check runtime evidence for actual processor, memory,
   video and sound activity.
 - Some devices require a specific group of processors, banks and registers.

@@ -227,6 +227,32 @@ Run `& $bh --board-validate boards/paired.bhm` if using the checkout's
 [paired video](machine-player.md#paired-video) for the register and timing
 contract. Selecting both donors alone leaves the default player mode intact.
 
+## Two boards named v18
+
+Two boards were developed in parallel as `idea0002-full-v18`. Both are
+frozen, and their lock hashes tell them apart.
+
+| Files | Lock hash | Adds to v17 |
+| --- | --- | --- |
+| [`boards/idea0002-full-v18.*`](../boards/idea0002-full-v18.lock.json) | `4cd8e370...` | TurboGrafx-16 video |
+| [`boards/raster-v18/`](../boards/raster-v18/idea0002-full-v18.lock.json) | `3ffda29e...` | 25 raster and DMA devices |
+
+V19 extends the raster board and does not include the TurboGrafx-16 video
+mode. A machine always names its base by path and hash, so neither board
+can stand in for the other.
+
+## Selecting the raster board
+
+[All chips v18 raster](../boards/raster-v18/all-chips-v18.bhm) adds 50 register
+apertures and 76 routes. Start with `raster-v18/idea0002-full-v18.lock.json` for
+these functions, or with `idea0002-full-v19.lock.json` for the
+[auxiliary buses](auxiliary.md) as well.
+The existing `all-chips.bhm` remains pinned to v17. Use the
+[raster register guide](raster.md) for the per-device formats. Automatic
+selection adds the local RAM and the shared display group. An instance
+can be registered without executing commands in a particular program.
+Existing guests continue to require their original lock hashes.
+
 ## Growing the inventory
 
 The file format has no enumeration of donors, chips or CPU generations.
