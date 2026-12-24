@@ -74,6 +74,9 @@ $(TESTBIN)/nes_cpu_test: tests/test_nes_cpu.cpp $(LIB_NES)
 $(TESTBIN)/pce_video_test: tests/test_pce_video.cpp src/board_pce_video.h src/board_vdp.h src/board_memory.h src/board_activity.h
 	@mkdir -p $(TESTBIN)
 	$(CXX) $(CXXFLAGS) $< -o $@
+$(TESTBIN)/panel_gdi_test: tests/test_panel_gdi.cpp platform/linux/shim/panel_gdi.h platform/linux/shim/panel_font.inl $(OUT)/obj/platform/linux/shim/shim.c.o
+	@mkdir -p $(TESTBIN)
+	$(CXX) $(CXXFLAGS) $< $(OUT)/obj/platform/linux/shim/shim.c.o -o $@
 $(TESTBIN)/nes_public_api_test: tests/test_nes_public_api.c src/nes_api.cpp $(LIB_NES)
 	@mkdir -p $(TESTBIN)
 	$(CXX) $(CXXFLAGS) -Iinclude -DBOOTHUSH_NES_BUILD -c src/nes_api.cpp -o $(TESTBIN)/nes_api.o
@@ -94,7 +97,7 @@ endif
 $(TESTBIN)/board_raster_test: tests/board_raster_test.cpp $(wildcard tests/raster_*.h src/board_raster*.h) src/board_memory.h
 	@mkdir -p $(TESTBIN)
 	$(CXX) $(CXXFLAGS) $< -o $@
-CXX_TESTS := $(addprefix $(TESTBIN)/,board_raster_test $(addsuffix _test,$(DEVICE_TESTS)) x64_boot_services_test x64_efi_memory_test x64_efi_guest_test x64_pe_loader_test x64_soft_probe_test nes_cpu_test nes_public_api_test pce_video_test $(HOST_QUAKE_TESTS))
+CXX_TESTS := $(addprefix $(TESTBIN)/,board_raster_test $(addsuffix _test,$(DEVICE_TESTS)) x64_boot_services_test x64_efi_memory_test x64_efi_guest_test x64_pe_loader_test x64_soft_probe_test nes_cpu_test nes_public_api_test pce_video_test panel_gdi_test $(HOST_QUAKE_TESTS))
 PYTHON ?= python3
 PYTHON_TEST_TIMEOUT ?= 300
 .PHONY: check

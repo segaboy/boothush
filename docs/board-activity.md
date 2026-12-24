@@ -2,7 +2,8 @@
 
 The custom board runner can report CPU and memory activity without sending
 the guest extra input, issuing bus reads or changing the scheduler. An
-optional Windows display shows one snapshot per guest frame publication.
+optional display shows one snapshot per guest frame publication, live beside
+the game on Windows and as image files on Windows and Linux.
 Use the CPU lights to spot bursts of work. Use a controlled replay or an
 altered input to establish what that work actually changed.
 
@@ -30,8 +31,8 @@ Get-FileHash baseline/run_manifest.json, observed/run_manifest.json
 | Option | What it records |
 | --- | --- |
 | `--activity-json FILE` | Final counters for active processors and loaded, read or written banks. Works without a display or video capture. |
-| `--dashboard-bmp FILE` | Headless Windows capture of the last publication, with the 320×240 RGB game shown at 4× beside the 640×960 panel. A game frame must have been published. |
-| `--dashboard-frames DIR` | Windows panel only. Requires `--video-fps` and `--evidence`. The first sample `000001.bmp` pairs with `frames/frame_0000.ppm`. Each sample holds the latest publication, including during level loads. Before the first publication, the panel shows boot state. |
+| `--dashboard-bmp FILE` | Headless capture of the last publication, with the 320×240 RGB game shown at 4× beside the 640×960 panel. A game frame must have been published. |
+| `--dashboard-frames DIR` | The panel alone, one BMP for each video sample. Requires `--video-fps` and `--evidence`. The first sample `000001.bmp` pairs with `frames/frame_0000.ppm`. Each sample holds the latest publication, including during level loads. Before the first publication, the panel shows boot state. |
 | `--dashboard-labels FILE` | Optional UTF-8 JSON object with up to 512 entries in 64 KiB. Use with any of the activity outputs, including the live panel. |
 | `--long-audio` | Up to 30 seconds of 44.1 kHz stems with evidence, unchanged from the previous limit. |
 | `--extended-audio` | Up to 60 seconds of stems with evidence, including the NES APU. Increases the video sample limit from 1,200 to 1,800. Select only one audio option. |
@@ -40,8 +41,11 @@ Get-FileHash baseline/run_manifest.json, observed/run_manifest.json
 Disk usage can be substantial. At 30 samples per second a minute of panel BMPs
 alone needs about 4.12 GiB. Check the reported dropped frames, per-stem missing
 samples and stop condition before claiming full-length coverage. Captures
-use the Windows fonts available on the host. Compare guest evidence across
+on Windows use the fonts available on the host. Compare guest evidence across
 runs, since identical guest bytes need not produce identical GDI lettering.
+On Linux the same layout is drawn with [built-in letters](../third_party/panel-fonts/README.md)
+of the same widths, so equal activity gives equal files on every machine. Do
+not compare panel files between the two systems byte for byte.
 
 ## Wide view
 
@@ -268,8 +272,10 @@ probe changes, ARAM echo, GPU uploads and display reads. The Python test
 `tests/test_board_activity.py` boots a small original ARM guest on the v10
 lock. It verifies rejection of invalid probes and existing outputs, compares
 the complete manifest, trace and sampled pixels with observation off and on,
-and checks counts and Windows BMP dimensions. Run it through the normal
-`boothush` CTest target. The C++ test is the separate `board_activity` target.
+and checks counts, BMP dimensions and every guest pixel beside the panel. Run
+it through the normal `boothush` CTest target. The C++ test is the separate
+`board_activity` target. `tests/test_panel_gdi.cpp` checks the drawing that
+stands in for GDI on Linux.
 
 A Relay check on the two-stage package from commit `25c16a4` produced 147
 publications at a 5,050,000 µs stop. The Game Boy made 222 stores but its charge byte

@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+import verify_dashboard
+
 
 LOCK = Path(__file__).resolve().parents[1] / "boards/idea0002-full-v10.lock.json"
 ARM = "3do.cpu_arm60"
@@ -51,9 +53,9 @@ class BoardActivityTest(unittest.TestCase):
         (self.root / "labels.json").write_text(json.dumps(labels), encoding="ascii")
         common = ["--video-fps", "15", "--extended-audio", "--evidence"]
         baseline = self.run_board(*common, "baseline")
-        extra = ["--dashboard-bmp", "screen.bmp", "--dashboard-frames", "panels"] if os.name == "nt" else []
         observed = self.run_board(*common, "observed", "--dashboard-labels", "labels.json",
-                                  "--activity-json", "activity.json", *extra)
+                                  "--activity-json", "activity.json", "--dashboard-bmp", "screen.bmp",
+                                  "--dashboard-frames", "panels")
         self.assertEqual(observed, baseline)
         for name in ("run_manifest.json", "trace.jsonl", "frames/frame_0000.ppm"):
             self.assertEqual((self.root / "baseline" / name).read_bytes(),
@@ -68,12 +70,12 @@ class BoardActivityTest(unittest.TestCase):
         self.assertEqual(bank["populated_bytes"], self.length + 2)
         self.assertEqual(bank["write_end_exclusive"], 0x100001)
         self.assertEqual(bank["read_end_exclusive"], self.length)
-        if os.name == "nt":
-            for path, width in [("screen.bmp", 1920), ("panels/000001.bmp", 640)]:
-                data = (self.root / path).read_bytes()
-                self.assertEqual(data[:2], b"BM")
-                w, h = struct.unpack_from("<ii", data, 18)
-                self.assertEqual((w, abs(h)), (width, 960))
+        for path, width in [("screen.bmp", 1920), ("panels/000001.bmp", 640)]:
+            data = (self.root / path).read_bytes()
+            self.assertEqual(data[:2], b"BM")
+            w, h = struct.unpack_from("<ii", data, 18)
+            self.assertEqual((w, abs(h)), (width, 960))
+        verify_dashboard.verify(self.root / "observed", self.root / "screen.bmp", self.root / "panels")
 
     def test_invalid_or_existing_output(self):
         self.assertEqual(self.run_board("--gamepad", expected=2)["error_code"], "invalid_arguments")
@@ -91,9 +93,9 @@ class BoardActivityTest(unittest.TestCase):
         (self.root / "labels.json").write_text(json.dumps(names), encoding="ascii")
         common = ["--video-fps", "15", "--extended-audio", "--evidence"]
         baseline = self.run_board(*common, "baseline")
-        extra = ["--dashboard-bmp", "wide.bmp", "--dashboard-frames", "strips"] if os.name == "nt" else []
         observed = self.run_board(*common, "observed", "--dashboard-labels", "labels.json",
-                                  "--activity-json", "activity.json", *extra)
+                                  "--activity-json", "activity.json", "--dashboard-bmp", "wide.bmp",
+                                  "--dashboard-frames", "strips")
         self.assertEqual(observed, baseline)
         report = json.loads((self.root / "activity.json").read_bytes())
         self.assertEqual(len(report["roster"]), 40)
@@ -106,16 +108,35 @@ class BoardActivityTest(unittest.TestCase):
         self.assertEqual(report["banks"][DRAM]["written_bytes"], 3)
         self.assertGreater(report["last_interval_ns"], 0)
         self.assertEqual(report["gpus"]["ps1.gpu"]["gp0_submitted"], 0)
-        if os.name == "nt":
-            for name, width in [("wide.bmp", 1920), ("strips/000001.bmp", 480)]:
-                data = (self.root / name).read_bytes()
-                self.assertEqual(struct.unpack_from("<ii", data, 18), (width, -1080))
-                self.assertEqual(len(data), 54 + width * 1080 * 4)
-            wide = (self.root / "wide.bmp").read_bytes()[54:]
-            for y in range(1080):
-                row = wide[y * 1920 * 4: (y + 1) * 1920 * 4]
-                self.assertEqual(row[:1440*4], bytes(1440*4))
-                self.assertTrue(any(row[1440*4:1440*4+3]))
+        for name, width in [("wide.bmp", 1920), ("strips/000001.bmp", 480)]:
+            data = (self.root / name).read_bytes()
+            self.assertEqual(struct.unpack_from("<ii", data, 18), (width, -1080))
+            self.assertEqual(len(data), 54 + width * 1080 * 4)
+        wide = (self.root / "wide.bmp").read_bytes()[54:]
+        for y in range(1080):
+            row = wide[y * 1920 * 4: (y + 1) * 1920 * 4]
+            self.assertEqual(row[:1440*4], bytes(1440*4))
+            self.assertTrue(any(row[1440*4:1440*4+3]))
+        verify_dashboard.verify(self.root / "observed", self.root / "wide.bmp", self.root / "strips")
+
+    def test_panel_letters(self):
+        # The same run gives the same picture. A different name changes its own row only.
+        def panel(name, chip):
+            labels = {"$panel": dict(details=True), ARM: dict(system="3DO", name=chip, priority=1)}
+            (self.root / f"{name}.json").write_text(json.dumps(labels), encoding="ascii")
+            self.run_board("--dashboard-labels", f"{name}.json", "--dashboard-bmp", f"{name}.bmp")
+            data = (self.root / f"{name}.bmp").read_bytes()[54:]
+            return [data[(y*1920 + 1440)*4:(y + 1)*1920*4] for y in range(1080)]
+        first, second, renamed = panel("first", "ARM60"), panel("second", "ARM60"), panel("renamed", "Racer")
+        self.assertEqual(first, second)
+        changed = [y for y in range(1080) if first[y] != renamed[y]]
+        self.assertTrue(changed)
+        self.assertLess(changed[-1] - changed[0], 23)
+        # White letters of the title lie between columns 12 and 153 of the first 45 rows.
+        bright = [x for y in range(4, 45) for x in range(480) if min(first[y][x*4:x*4+3]) > 200]
+        title = [x for x in bright if x < 153]
+        self.assertGreater(len(title), 200)
+        self.assertGreaterEqual(min(title), 12)
 
     def test_panel_bad_fields(self):
         cases = [{"$panel": dict(details=1)},

@@ -67,6 +67,24 @@ identify by SHA-256, and those scripts do not accept it.
   Raw capture output is unaffected.
 - `--x64-capability`, which asks the Windows Hypervisor Platform. It reports that the library is missing.
 
+## Dashboard captures
+
+`--dashboard-bmp` and `--dashboard-frames` work on Linux since 2026-12-24, so a
+replay can be filmed [beside its CPU and memory panel](board-activity.md) without
+Windows, a display or an installed font. `platform/linux/shim/panel_gdi.h` stands in
+for the few GDI calls that the panel uses and draws boxes, one line of text and the
+scaled guest frame into a bitmap in memory. Its letters are
+[outlines of openly licensed fonts](../third_party/panel-fonts/README.md). The live
+panel of `--play-window --dashboard` still needs the Windows window.
+
+```sh
+make -f Makefile.linux out/linux/tests/panel_gdi_test && out/linux/tests/panel_gdi_test
+BOOTHUSH_EXE="$PWD/out/linux/boothush" python3 -B tests/test_board_activity.py
+```
+
+The first test covers clipping, letters, alignment and scaling. The second runs a guest
+and compares every guest pixel of the capture with the published frame.
+
 ## Headless test window
 
 `--window-mouse` works on Linux. `platform/linux/live_stub.c` keeps the invisible Macintosh test window in

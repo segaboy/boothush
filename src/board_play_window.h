@@ -36,6 +36,8 @@
 #pragma pop_macro("min")
 #pragma pop_macro("NOMINMAX")
 #pragma pop_macro("WIN32_LEAN_AND_MEAN")
+#else
+#include "panel_gdi.h"
 #endif
 
 #include "board_dashboard.h"
@@ -49,6 +51,7 @@ void hidden_play_input(HWND hwnd, unsigned frame, bool jump_enabled);
 #endif
 
 // Optional owner-thread display. Only focused window messages feed the guest.
+// The window needs Windows. Offscreen dashboard captures work on every host.
 class BoardPlayWindow {
     Scanlines scanlines_ = Scanlines::off;
     bool paired_ = false;
@@ -64,15 +67,6 @@ public:
     BoardPlayWindow() = default;
     BoardPlayWindow(const BoardPlayWindow &) = delete;
     BoardPlayWindow &operator=(const BoardPlayWindow &) = delete;
-
-#ifdef _WIN32
-    ~BoardPlayWindow() {
-        if (hwnd_) DestroyWindow(hwnd_);
-#ifndef BOOTHUSH_BOARD_WINDOW_TEST
-        if (xinput_) FreeLibrary(xinput_);
-#endif
-        if (old_context_) SetThreadDpiAwarenessContext(old_context_);
-    }
 
     bool configure_dashboard(const std::string &labels, std::string &err) {
         return dashboard_.configure(labels, err);
@@ -103,6 +97,51 @@ public:
         }
         dashboard_.draw(canvas_.dc, 0, w, h);
         return canvas_.save(path, err);
+    }
+
+private:
+    BoardDashboard dashboard_;
+    BoardCanvas canvas_;
+    BoardDisplay display_;
+
+    void draw(HDC dc, int width, int height, int panel) {
+        const bool wide = panel && dashboard_.detailed();
+        const int fit = std::min(width/16, height/9);
+        const int left = wide ? fit*12 : width-panel;
+        const int unit = wide ? fit*3 : std::min(left/4, height/3);
+        const int w = unit*4, h = unit*3;
+        const int x = wide ? (width-16*fit)/2 : (left-w)/2;
+        const int y = (height-h)/2;
+        if (wide) panel = fit*4;
+        if (width != w+panel || height != h || display_.empty())
+            PatBlt(dc, 0, 0, width, height, BLACKNESS);
+        if (!display_.empty() && w > 0 && h > 0) {
+            const auto *scaled = (paired_ || scanlines_ != Scanlines::off)
+                               ? display_.render(w, h, scanlines_) : nullptr;
+            const int sw = scaled ? w : display_.width();
+            const int sh = scaled ? h : display_.height();
+            BITMAPINFO dib{};
+            dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            dib.bmiHeader.biWidth = sw;
+            dib.bmiHeader.biHeight = -sh;
+            dib.bmiHeader.biPlanes = 1;
+            dib.bmiHeader.biBitCount = 32;
+            dib.bmiHeader.biCompression = BI_RGB;
+            SetStretchBltMode(dc, COLORONCOLOR);
+            StretchDIBits(dc, x, y, w, h,
+                          0, 0, sw, sh, scaled ? scaled : display_.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
+        }
+        if (panel) dashboard_.draw(dc, wide ? x+w : left, panel, wide ? h : height, wide ? y : 0);
+    }
+
+public:
+#ifdef _WIN32
+    ~BoardPlayWindow() {
+        if (hwnd_) DestroyWindow(hwnd_);
+#ifndef BOOTHUSH_BOARD_WINDOW_TEST
+        if (xinput_) FreeLibrary(xinput_);
+#endif
+        if (old_context_) SetThreadDpiAwarenessContext(old_context_);
     }
 
     bool open(std::string &error, uint32_t play_mask = 511, [[maybe_unused]] bool double_rate = false,
@@ -242,8 +281,6 @@ public:
 private:
     HWND hwnd_ = nullptr;
     DPI_AWARENESS_CONTEXT old_context_ = nullptr;
-    BoardDashboard dashboard_;
-    BoardCanvas canvas_;
     bool show_panel_ = false, configured_ = false, compact_ = false;
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
@@ -343,7 +380,6 @@ private:
         m68k_pad_taps_ |= keys & ~pad_;
         pad_ = keys;
     }
-    BoardDisplay display_;
     std::wstring base_title_;
     std::wstring display_title() const {
         return base_title_ + (scanlines_ == Scanlines::off ? L"off" :
@@ -399,36 +435,6 @@ private:
         held_ = taps_ = m68k_taps_ = 0;
         motion_x_ = motion_y_ = 0;
         end_drag();
-    }
-
-    void draw(HDC dc, int width, int height, int panel) {
-        const bool wide = panel && dashboard_.detailed();
-        const int fit = std::min(width/16, height/9);
-        const int left = wide ? fit*12 : width-panel;
-        const int unit = wide ? fit*3 : std::min(left/4, height/3);
-        const int w = unit*4, h = unit*3;
-        const int x = wide ? (width-16*fit)/2 : (left-w)/2;
-        const int y = (height-h)/2;
-        if (wide) panel = fit*4;
-        if (width != w+panel || height != h || display_.empty())
-            PatBlt(dc, 0, 0, width, height, BLACKNESS);
-        if (!display_.empty() && w > 0 && h > 0) {
-            const auto *scaled = (paired_ || scanlines_ != Scanlines::off)
-                               ? display_.render(w, h, scanlines_) : nullptr;
-            const int sw = scaled ? w : display_.width();
-            const int sh = scaled ? h : display_.height();
-            BITMAPINFO dib{};
-            dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            dib.bmiHeader.biWidth = sw;
-            dib.bmiHeader.biHeight = -sh;
-            dib.bmiHeader.biPlanes = 1;
-            dib.bmiHeader.biBitCount = 32;
-            dib.bmiHeader.biCompression = BI_RGB;
-            SetStretchBltMode(dc, COLORONCOLOR);
-            StretchDIBits(dc, x, y, w, h,
-                          0, 0, sw, sh, scaled ? scaled : display_.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
-        }
-        if (panel) dashboard_.draw(dc, wide ? x+w : left, panel, wide ? h : height, wide ? y : 0);
     }
 
     void paint() {
@@ -589,16 +595,6 @@ private:
         return DefWindowProcW(hwnd, message, key, data);
     }
 #else
-    bool configure_dashboard(const std::string &, std::string &error) {
-        error = "Board dashboard rendering requires Windows";
-        return false;
-    }
-    void activity(const ActivityFrame &) {}
-    void add_profile(JsonValue &) const {}
-    bool save_dashboard(const std::string &, const std::vector<uint8_t> &, std::string &error) {
-        return configure_dashboard({}, error);
-    }
-    bool save_panel(const std::string &, std::string &error) { return configure_dashboard({}, error); }
     bool open(std::string &error, uint32_t = 511, bool = false, bool = false,
               const std::string & = {}, bool = false)
     {

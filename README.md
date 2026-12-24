@@ -286,7 +286,9 @@ See [device tracing](docs/cli-reference.md#device-trace) and
 [Moira](third_party/moira/UPSTREAM.md) supplies the 68000 core under MIT.
 [MAME's i286/i86 core](third_party/mame-i286/README.md) supplies the
 80286 core under BSD-3-Clause. The optional [Agnes reference](third_party/agnes/LICENSE)
-is test-only. The guest-only build excludes it and the standalone host
-Quake test programs. See the [floppy](docs/mac-floppy.md),
+is test-only. Linux dashboard captures draw their text with
+[outlines of Selawik and Cascadia Mono](third_party/panel-fonts/README.md)
+under the SIL Open Font License 1.1. The guest-only build excludes Agnes and
+the standalone host Quake test programs. See the [floppy](docs/mac-floppy.md),
 [keyboard](docs/mac-keyboard.md) and [RTC](docs/mac-rtc.md) references for
 Macintosh device provenance. BootHush ships separately from ClasSICK firmware.

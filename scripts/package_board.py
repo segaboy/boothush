@@ -34,6 +34,8 @@ FILES = (
     "ports/quake-idea0002/guest_asm.py",
     "third_party/moira/LICENSE", "third_party/moira/UPSTREAM.md",
     "third_party/mame-i286/LICENSE", "third_party/mame-i286/README.md",
+    "third_party/panel-fonts/LICENSE-Selawik", "third_party/panel-fonts/LICENSE-Cascadia-Mono",
+    "third_party/panel-fonts/README.md",
 )
 
 

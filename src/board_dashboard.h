@@ -1,6 +1,7 @@
 #pragma once
 
-// Included after the isolated Windows SDK includes in board_play_window.h.
+// Included after the isolated Windows SDK includes in board_play_window.h, or
+// after platform/linux/shim/panel_gdi.h, which has the same calls without GDI.
 // The same DIB renderer feeds play, stopped snapshots and replay sidecars.
 #include "board_activity.h"
 #include "board_model.h"
@@ -9,7 +10,6 @@
 #include <numeric>
 #include <tuple>
 
-#ifdef _WIN32
 namespace boothush::board {
 
 class BoardCanvas {
@@ -553,4 +553,3 @@ public:
 #include "board_dashboard_wide.inl"
 
 } // namespace boothush::board
-#endif
