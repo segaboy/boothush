@@ -56,9 +56,11 @@ int main(int argc, char **argv) {
     OK(bh_board_get_state(a, &sa));
     CHECK(!strcmp(sa.lock_sha256, "19e550bd61975f976b59750e822ac9e2ff08c5bf6cbe1c2a3c5fb5935698c129"));
     CHECK(!sa.ticks && !sa.publications);
-    CHECK(sa.button_mask == 1023 && sa.audio_rate == 44100 && sa.width == 320 && sa.height == 240);
+    CHECK(sa.button_mask == 1023 && sa.audio_rate == 44100 && sa.audio_channels == 1);
+    CHECK(sa.width == 320 && sa.height == 240);
     CHECK(bh_board_read_rgb24(a, NULL, 0, &bytes) == BH_BOARD_NO_FRAME && !bytes);
     CHECK(bh_board_set_buttons(a, 1024) == BH_BOARD_OUT_OF_RANGE);
+    CHECK(bh_board_set_axes(a, BH_BOARD_AXES(-1, 0, 0, 255)) == BH_BOARD_UNSUPPORTED);
     CHECK(bh_board_read_bank(a, "missing", 0, frame_a, 1) == BH_BOARD_UNSUPPORTED);
     CHECK(bh_board_read_bank(a, "3do.dram_2m", UINT64_MAX, frame_a, 4) == BH_BOARD_OUT_OF_RANGE);
     CHECK(bh_board_read_bank(a, "3do.dram_2m", 0, frame_a, SIZE_MAX) == BH_BOARD_OUT_OF_RANGE);

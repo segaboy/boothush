@@ -62,6 +62,7 @@ firmware download, external emulator or graphics window is required.
 | [N64 + five 16-bit systems](boards/mips-16bit.bhm) | A VR4300 sends a byte to the SNES, Genesis, Sega CD, Neo Geo and 32X processors in sequence. | Five replies turn `A` into `F`. Change the input and the result changes too. |
 | [All chips v19](boards/all-chips-v19.bhm) | Add ARM cartridge buses, two inset planes and 21 independent banks to the [raster board](docs/auxiliary.md). | Use the v19 image manifest and `--strict-full`. |
 | [All chips v20](boards/all-chips-v20.bhm) | Add a [media drive](docs/media-drive.md) for loading during play and guest save commits. | Use the v20 image manifest and `--strict-full`. |
+| [All chips v21](boards/all-chips-v21.bhm) | Play samples on a 64-channel [AICA](docs/aica.md), mix in stereo and read an analog stick. | Use the v21 image manifest and `--strict-full`. |
 | [All chips v18 raster](boards/raster-v18/all-chips-v18.bhm) | Keep the v17 display stack and add 25 [raster and DMA ports](docs/raster.md). | Check both ARM masters with `--strict-full`. |
 | [All chips v17](boards/all-chips.bhm) | Select the entire v17 reference board, preserving its wiring and exact lock hash. | See which parts have implementations and which still need work. |
 

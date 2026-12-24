@@ -13,7 +13,7 @@ class _State(c.Structure):
         "size", "button_mask", "buttons", "width", "height", "audio_rate", "audio_pending",
         "terminal_result")] + [(key, c.c_uint64) for key in (
         "deadline_us", "boundary_ns", "ticks", "controls_reads", "publications",
-        "last_publication_ns", "trace_dropped")] + [("lock_sha256", c.c_char * 65)])
+        "last_publication_ns", "trace_dropped")] + [("lock_sha256", c.c_char * 65), ("audio_channels", c.c_uint32)])
 
 
 def _library(executable):
@@ -47,7 +47,7 @@ class _Board:
         self.state = _State(size=c.sizeof(_State))
         self._refresh()
         self.rgb = c.create_string_buffer(self.state.width * self.state.height * 3)
-        self.pcm = (c.c_int16 * (2 * self.state.audio_rate))()
+        self.pcm = (c.c_int16 * (2 * self.state.audio_rate * self.state.audio_channels))()
 
     def _check(self, code):
         if code:
@@ -115,7 +115,7 @@ def smoke(bh, path, *, until_us=650_000, buttons=0):
             if pixels:
                 frame = pixels
             pcm.update(audio)
-            samples += len(audio) // 2
+            samples += len(audio) // 2 // max(1, state.audio_channels)
         return dict(until_us=state.deadline_us, ticks=state.ticks, controls_reads=state.controls_reads,
                     published_frames=state.publications, width=state.width, height=state.height,
                     rgb_sha256=sha256(frame).hexdigest() if frame else None, audio_samples=samples,
@@ -156,7 +156,7 @@ def play(bh, path):
                     from .sound import AudioOutput
                 else:
                     from sound import AudioOutput
-                output = AudioOutput()
+                output = AudioOutput(board.state.audio_channels)
             _window(tk, root, board, manifest, output)
         finally:
             if output is not None:

@@ -39,9 +39,14 @@ class AudioTests(unittest.TestCase):
             blocks[0].flags = 0
             self.assertEqual(out.push(b"\x80\x00"), 1)
             out.close()
-        win.waveOutReset.assert_called_once()
-        self.assertEqual(win.waveOutUnprepareHeader.call_count, len(out.slots))
-        win.waveOutClose.assert_called_once()
+            win.waveOutReset.assert_called_once()
+            self.assertEqual(win.waveOutUnprepareHeader.call_count, len(out.slots))
+            win.waveOutClose.assert_called_once()
+            stereo = sound._WaveOut(2)
+            self.assertEqual(win.waveOutOpen.call_args.args[2],
+                             struct.pack("<HHIIHHH", 1, 2, 44100, 176400, 4, 16, 0))
+            self.assertEqual(stereo.push(struct.pack("<4h", 1, -1, 2, -2)), 2)
+            stereo.close()
 
     def test_windows_setup_error_releases_prepared_headers(self):
         win = Mock()
@@ -67,29 +72,35 @@ class AudioTests(unittest.TestCase):
             api.snd_pcm_recover.assert_called_once_with(out.device, -errno.EPIPE, 1)
             api.snd_pcm_writei.assert_called_with(out.device, block, 2)
             out.close()
-        api.snd_pcm_drop.assert_called_once()
-        api.snd_pcm_close.assert_called_once()
+            api.snd_pcm_drop.assert_called_once()
+            api.snd_pcm_close.assert_called_once()
+            api.snd_pcm_writei.side_effect = [1]
+            stereo = sound._Alsa(2)
+            self.assertEqual(api.snd_pcm_set_params.call_args.args[2:], (3, 2, 44100, 1, 60000))
+            self.assertEqual(stereo.push(block), 1)
+            api.snd_pcm_writei.assert_called_with(stereo.device, block, 1)
+            stereo.close()
 
     def test_pending_device_does_not_block_and_the_queue_is_bounded(self):
         opening = threading.Event()
         received = threading.Event()
         device = Mock()
 
-        def deferred_open():
+        def deferred_open(channels):
             opening.wait(2)
             return device
 
         def consume(block):
             received.set()
-            return len(block) // 2
+            return len(block) // 4
 
         device.push.side_effect = consume
         with patch.object(sound, "_device", side_effect=deferred_open):
-            speaker = sound.AudioOutput()
+            speaker = sound.AudioOutput(2)
             try:
-                size = sound.BLOCK_BYTES
-                speaker.write(b"\0" * (size * 6))
-                self.assertEqual(speaker.dropped_frames, size)
+                # Four blocks wait, two are lost. A stereo frame has four bytes.
+                speaker.write(b"\0" * (6 * 4 * sound.BLOCK_FRAMES))
+                self.assertEqual(speaker.dropped_frames, 2 * sound.BLOCK_FRAMES)
                 opening.set()
                 self.assertTrue(received.wait(2))
             finally:

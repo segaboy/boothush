@@ -43,8 +43,9 @@
 
 namespace boothush::board {
 
-// Live monitor of the board's mono mix. The guest and file capture never
-// wait for the host playback clock. Queued counts submissions, not playback.
+// Live monitor of the board's mix, mono or interleaved stereo. The guest and
+// file capture never wait for the host playback clock. Queued counts
+// submissions, not playback. A frame is one sample for every channel.
 class BoardPlaySound {
 public:
     uint64_t queued_frames = 0, dropped_frames = 0, failures = 0, queue_full = 0;
@@ -56,10 +57,12 @@ public:
 #ifdef _WIN32
     ~BoardPlaySound() { close(); }
 
-    bool open(std::string &error)
+    bool open(std::string &error, unsigned channels)
     {
         if (device_) return true;
-        const WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 44100, 88200, 2, 16, 0};
+        channels_ = channels;
+        const auto bytes = static_cast<WORD>(2 * channels);
+        const WAVEFORMATEX format{WAVE_FORMAT_PCM, static_cast<WORD>(channels), 44100, 44100u * bytes, bytes, 16, 0};
         HWAVEOUT device = nullptr;
         MMRESULT status = waveOutOpen(&device, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL);
         if (status != MMSYSERR_NOERROR) {
@@ -85,14 +88,15 @@ public:
         return true;
     }
 
-    bool push(const int16_t *pcm, size_t frames)
+    bool push(const int16_t *pcm, size_t count)
     {
+        const size_t frames = count / channels_;
         if (!frames) return true;
         if (!device_ || !pcm || frames > block_frames) return drop(frames);
         for (auto &slot : slots_) {
             auto &header = slot->header;
             if (header.dwFlags & WHDR_INQUEUE) continue;
-            header.dwBufferLength = static_cast<DWORD>(frames * sizeof(int16_t));
+            header.dwBufferLength = static_cast<DWORD>(count * sizeof(int16_t));
             std::memcpy(slot->samples, pcm, header.dwBufferLength);
             if (waveOutWrite(device_, &header, sizeof(header)) != MMSYSERR_NOERROR) return drop(frames);
             queued_frames += frames;
@@ -106,9 +110,10 @@ private:
     static constexpr size_t block_frames = 4096;
     struct Block {
         WAVEHDR header{};
-        int16_t samples[block_frames]{};
+        int16_t samples[2 * block_frames]{};
     };
     HWAVEOUT device_ = nullptr;
+    size_t channels_ = 1;
     std::array<std::unique_ptr<Block>, 8> slots_;
 
     void close()
@@ -130,7 +135,7 @@ private:
         device_ = nullptr;
     }
 #else
-    bool open(std::string &error)
+    bool open(std::string &error, unsigned)
     {
         ++failures;
         error = "Live board audio requires Windows";

@@ -8,6 +8,10 @@
 
 namespace boothush::board {
 
+// Where the v21 board shows a stick and two triggers, behind the ARM60's
+// buttons, its clock and the publish port of board.play_controls.
+constexpr uint32_t play_axes_base = 0x0500000c, play_axes_offset = 12;
+
 struct ResolveReport {
     bool ok = false;
     std::string error_code;

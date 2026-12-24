@@ -101,6 +101,10 @@ No pointers into guest RAM, video or audio buffers escape the implementation.
   latches both bytes. The next high-byte read completes the same sample
   even if the host has since changed buttons. Check a guest observation
   to establish the effect.
+- `bh_board_set_axes` replaces a stick and two triggers in the same way, on
+  boards with [analog controls](aica.md#analog-controls). Other boards give
+  `BH_BOARD_UNSUPPORTED`. It extends API v1, so check the symbol when you
+  load an older library.
 - The API exposes the board's digital play bus when its guest processor
   is active. The CLI's optional relative look extension, scripted input
   files and OS input are separate.
@@ -153,21 +157,25 @@ publication-time pixels and exact instruction or bus activity.
   by the image manifest's `save` entry. Call it once before the first run.
   `bh_board_commit_save(b)` writes that memory atomically. Closing the board
   does not. See [the media drive](media-drive.md#image-manifest).
-- `bh_board_read_pcm` drains signed native-endian 16-bit mono samples at
-  44,100 Hz. Capacity and count are **samples**. The shared mixer emits
-  the common prefix of clocked sources, retaining any leading stem's tail
-  until the others catch up. Position audio by cumulative sample index
-  divided by 44,100. A close discards remaining data, including unmatched
-  tails. No final WAV-style zero padding is added.
+- `bh_board_read_pcm` drains signed native-endian 16-bit samples at
+  44,100 Hz. `audio_channels` in the state is 1, or 2 on a board with a
+  stereo source such as [All chips v21](aica.md), where left and right
+  alternate. Capacity, count and `audio_pending` are 16-bit **values**, so a
+  stereo pair counts as two. The shared mixer emits the common prefix of
+  clocked sources, retaining any leading stem's tail until the others catch
+  up. Position audio by cumulative pairs or mono samples divided by 44,100.
+  A close discards remaining data, including unmatched tails. No final
+  WAV-style zero padding is added.
 - For either media call, pass a null buffer with capacity zero to query
   the count. A short buffer returns `BH_BOARD_BUFFER_TOO_SMALL` with the
   required count and leaves data untouched. A missing interface returns
   `BH_BOARD_UNSUPPORTED`. Boards without a play bus expose zero dimensions
   and no digital controls. A board without clocked audio reports rate zero.
-- Drain after each step. At 44,100 or more pending samples the next run
-  returns `BH_BOARD_DRAIN_AUDIO` before executing. Drain and retry the same
-  deadline. The queue holds at most 88,200 samples. A mixer failure or
-  excess in a step stops the session with `BH_BOARD_AUDIO_FAULT`.
+- Drain after each step. With one second or more of pending sound the next
+  run returns `BH_BOARD_DRAIN_AUDIO` before executing. Drain and retry the
+  same deadline. The queue holds at most two seconds, 88,200 values for each
+  channel. A mixer failure or excess in a step stops the session with
+  `BH_BOARD_AUDIO_FAULT`.
   `trace_dropped` concerns the runtime's bounded diagnostic trace only.
 
 ## Failures

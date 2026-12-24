@@ -1,4 +1,5 @@
 #include "board_model.h"
+#include "board_aica.h"
 #include "board_media_catalog.h"
 #include "board_raster_catalog.h"
 #include "board_path.h"
@@ -54,6 +55,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "lynx_mikey_audio",
         "odyssey2_audio",
         "console_dsp_audio",
+        "aica_sampler",
         "genesis_vdp", "pce_vdc", "pce_vce",
         "genesis_psg_sn76489",
         "genesis_fm_ym2612",
@@ -302,7 +304,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 20 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 21 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -508,6 +510,90 @@ bool validate_media_drive(ResolveReport &r, const JsonValue &lock,
         if (instances.count(id) && !instances.at(id)->at("disabled").as_bool() && !dma.count(id))
             return reject("an installed media target has no DMA route");
     return true;
+}
+
+// The analog controls are one more read-only word behind the ARM60's buttons.
+bool validate_play_axes(ResolveReport &r, const JsonValue &lock) {
+    const auto reject = [&](const char *message) {
+        make_error(r, "invalid_play_axes", message, {"board.play_controls"});
+        return false;
+    };
+    const auto &abi = lock.at("guest_abi");
+    int windows = 0;
+    for (const auto &w : lock.at("address_maps").as_array()) {
+        if (w.at("target_id").as_string() != "board.play_controls" ||
+            w.at("target_offset").as_u64() + w.at("size").as_u64() <= play_axes_offset) continue;
+        const auto &widths = w.at("allowed_widths").as_array();
+        if (w.at("master_id").as_string() != "3do.cpu_arm60" || w.at("base").as_u64() != play_axes_base ||
+            w.at("target_offset").as_u64() != play_axes_offset || w.at("size").as_u64() != 4 ||
+            !w.at("read").as_bool() || w.at("write").as_bool() || w.at("exec").as_bool() ||
+            w.has("alias_mask") || w.has("byte_lane") || w.has("bank_count") || w.has("bank_size") ||
+            widths.size() != 1 || widths[0].as_int() != 4)
+            return reject("the analog controls need one read-only word at their v21 address");
+        ++windows;
+    }
+    if (!abi.has("version")) return windows <= 1 || reject("the analog controls have one window");
+    const int expected = abi.at("version").as_int() >= 21;
+    if (windows != expected || (expected ? abi.at("arm60_play_axes").as_u64() != play_axes_base
+                                         : abi.has("arm60_play_axes")))
+        return reject("the analog controls belong to the v21 contract");
+    return true;
+}
+
+// The sample player keeps its channels in 64 blocks of 128 bytes and its
+// common registers behind them. A board with a fixed guest ABI connects both,
+// and the sound memory, to each processor that the ABI names.
+bool validate_aica(ResolveReport &r, const JsonValue &lock,
+                   const std::map<std::string, const JsonValue *> &instances) {
+    const auto reject = [&](const char *message) {
+        make_error(r, "invalid_aica", message, {aica_id});
+        return false;
+    };
+    const auto &abi = lock.at("guest_abi");
+    const auto version = abi.at("version").as_int();
+    const auto channels = lock.at("output_contracts").at("audio").at("channels").as_int(1);
+    if (channels != 1 && (channels != 2 || version < 21)) return reject("stereo output requires the v21 contract");
+    for (const auto &[id, inst] : instances)
+        if (inst->at("backend_kind").as_string() == "aica_sampler" && id != aica_id)
+            return reject("the sample player backend requires the AICA socket");
+    const auto chip = instances.find(aica_id), memory = instances.find(aica_memory_id);
+    if (chip == instances.end() || chip->second->at("disabled").as_bool() ||
+        chip->second->at("backend_kind").as_string() != "aica_sampler") return true;
+    if (memory == instances.end() || memory->second->at("disabled").as_bool() ||
+        memory->second->at("backend_kind").as_string() != "memory_bank" ||
+        memory->second->at("usable_bytes").as_u64() != aica_memory_bytes)
+        return reject("the sample player requires its complete 2 MiB sound memory");
+    if (!abi.has("version")) return true;
+    if (version < 21 || channels != 2 || abi.at("aica_channels").as_u64() != AicaSampler::channel_count ||
+        abi.at("aica_common_offset").as_u64() != AicaSampler::common_base)
+        return reject("the sample player requires the complete v21 contract");
+    unsigned expected = 0, connected = 0;
+    for (const auto &w : lock.at("address_maps").as_array())
+        connected += w.at("target_id").as_string() == aica_id;
+    for (const auto &port : aica_ports) {
+        const auto &bases = abi.at("aica_bases").at(port.cpu);
+        if (bases.at("registers").as_u64(1) != port.registers || bases.at("memory").as_u64(1) != port.memory)
+            return reject("aica_bases must keep the v21 addresses");
+        const auto cpu = instances.find(port.cpu);
+        if (cpu == instances.end() || cpu->second->at("disabled").as_bool()) continue;
+        const auto window = [&](const char *target, uint32_t base, uint32_t offset, uint32_t size) {
+            const auto &windows = lock.at("address_maps").as_array();
+            return 1 == std::count_if(windows.begin(), windows.end(), [&](const JsonValue &w) {
+                return w.at("master_id").as_string() == port.cpu && w.at("target_id").as_string() == target &&
+                       w.at("base").as_u64() == base && w.at("target_offset").as_u64() == offset &&
+                       w.at("size").as_u64() == size && w.at("read").as_bool() && w.at("write").as_bool() &&
+                       !w.has("alias_mask") && !w.has("byte_lane") && !w.has("via_id") &&
+                       !w.has("bank_count") && !w.has("bank_size");
+            });
+        };
+        if (!window(aica_id, port.registers, 0, AicaSampler::channel_bytes) ||
+            !window(aica_id, port.registers + AicaSampler::common_base, AicaSampler::common_base,
+                    AicaSampler::common_bytes) ||
+            !window(aica_memory_id, port.memory, 0, aica_memory_bytes))
+            return reject("each v21 port needs its channel, common and memory window");
+        expected += 2;
+    }
+    return connected == expected || reject("unexpected AICA register window");
 }
 
 // V12 uses two independent big-endian donor banks. A secondary sees the
@@ -716,7 +802,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 20) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 21) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -1057,7 +1143,8 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
     }
 
     if (!validate_player_io(r, lock_doc, instances) || !validate_play_video(r, lock_doc, instances) ||
-        !validate_auxiliary(r, lock_doc, instances) || !validate_media_drive(r, lock_doc, instances)) return r;
+        !validate_auxiliary(r, lock_doc, instances) || !validate_media_drive(r, lock_doc, instances) ||
+        !validate_play_axes(r, lock_doc) || !validate_aica(r, lock_doc, instances)) return r;
 
     // A capped bank must never invalidate the backing pointers used by a cartridge.
     for (const auto &b : CartridgeBus::stores) {

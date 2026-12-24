@@ -246,6 +246,10 @@ public:
         return word;
     }
 
+    // The left stick in two signed bytes, to the right and up, then the left
+    // and the right trigger. Zero at rest and without a gamepad.
+    uint32_t axes() const { return axes_; }
+
     void present(const std::vector<uint8_t> &rgb, int width, int height)
     {
         if (!hwnd_ || width <= 0 || height <= 0 ||
@@ -345,8 +349,16 @@ private:
     ULONGLONG next_pad_check_ = 0;
 #endif
     bool gamepad_ = false;
-    uint32_t pad_ = 0, pad_taps_ = 0, m68k_pad_taps_ = 0;
-    void clear_pad() { pad_ = pad_taps_ = m68k_pad_taps_ = 0; }
+    uint32_t pad_ = 0, pad_taps_ = 0, m68k_pad_taps_ = 0, axes_ = 0;
+    void clear_pad() { pad_ = pad_taps_ = m68k_pad_taps_ = axes_ = 0; }
+
+    // Outside its dead zone a stick or trigger starts at one and not at the
+    // size of the zone, so that gentle moves stay possible.
+    static int travel(int value, int rest, int limit, int scale) {
+        const int beyond = std::min(std::abs(value), limit) - rest;
+        const int part = beyond > 0 ? (beyond * scale + limit - rest - 1) / (limit - rest) : 0;
+        return value < 0 ? -part : part;
+    }
 
     void poll_pad() {
         if (!focused()) return clear_pad();
@@ -379,6 +391,14 @@ private:
         pad_taps_ |= keys & ~pad_;
         m68k_pad_taps_ |= keys & ~pad_;
         pad_ = keys;
+        const auto stick = [](int v) {
+            return uint32_t{static_cast<uint8_t>(travel(v, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, 32767, 127))};
+        };
+        const auto trigger = [](int v) {
+            return static_cast<uint32_t>(travel(v, XINPUT_GAMEPAD_TRIGGER_THRESHOLD, 255, 255));
+        };
+        axes_ = stick(p.sThumbLX) | stick(p.sThumbLY) << 8 | trigger(p.bLeftTrigger) << 16 |
+                trigger(p.bRightTrigger) << 24;
     }
     std::wstring base_title_;
     std::wstring display_title() const {
@@ -603,6 +623,7 @@ private:
     }
     bool pump() { return false; }
     uint32_t keys(bool = false) const { return 0; }
+    uint32_t axes() const { return 0; }
     void present(const std::vector<uint8_t> &, int, int) {}
 #endif
 };
