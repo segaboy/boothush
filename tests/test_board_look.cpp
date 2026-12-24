@@ -158,6 +158,11 @@ static void wide_panel_and_pad() {
         if (a != bits || b != bits)
             throw std::runtime_error("pad mismatch " + std::to_string(a) + "/" + std::to_string(b));
     };
+    auto expect_axes = [&](int x, int y, int left, int right) {
+        const auto word = uint32_t(uint8_t(x)) | uint32_t(uint8_t(y)) << 8 |
+                          uint32_t(left) << 16 | uint32_t(right) << 24;
+        if (window.axes() != word) throw std::runtime_error("axes mismatch " + std::to_string(window.axes()));
+    };
     auto key = [](UINT key) {
         SendMessageW(test_window, WM_KEYDOWN, key, 0);
         SendMessageW(test_window, WM_KEYUP, key, 0);
@@ -189,17 +194,29 @@ static void wide_panel_and_pad() {
     SendMessageW(test_window, WM_SETFOCUS, 0, 0);
     window.test_pad(p);
     expect(1 | 4 | 128);
+    expect_axes(-52, 0, 0, 255); // (18000-7849)*127 / (32767-7849), rounded up
     key('D');
     expect(1 | 4 | 8 | 128);
     window.test_pad(p, false);
     expect(0);
+    expect_axes(0, 0, 0, 0);
     p.bRightTrigger = XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
     p.sThumbLX = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE;
     p.wButtons = XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK;
     window.test_pad(p);
+    expect_axes(0, 0, 0, 0); // the edge of each dead zone
     window.test_pad({});
     expect(512 | 64 | 256);
     expect(0);
+    p.bRightTrigger = XINPUT_GAMEPAD_TRIGGER_THRESHOLD + 1;
+    p.sThumbLX = -32768;
+    p.sThumbLY = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE + 1;
+    window.test_pad(p);
+    expect_axes(-127, 1, 0, 2);
+    window.test_pad({});
+    expect(512 | 64 | 256 | 1 | 4);
+    p.sThumbLY = 0;
+    p.bRightTrigger = 0;
     p.bLeftTrigger = 180;
     p.sThumbLX = 18000;
     p.wButtons = XINPUT_GAMEPAD_LEFT_SHOULDER;
@@ -207,6 +224,7 @@ static void wide_panel_and_pad() {
     expect(2 | 8 | 16);
     SendMessageW(test_window, WM_KILLFOCUS, 0, 0);
     expect(0);
+    expect_axes(0, 0, 0, 0);
     SendMessageW(test_window, WM_SETFOCUS, 0, 0);
     p = {};
     p.wButtons = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_RIGHT_SHOULDER;

@@ -1,4 +1,4 @@
-"""Optional 44.1 kHz mono monitor for explicit desktop play sessions only."""
+"""Optional 44.1 kHz monitor, mono or stereo, for explicit desktop play sessions only."""
 import ctypes as c
 import errno
 import queue
@@ -8,7 +8,7 @@ import threading
 
 
 RATE = 44100
-BLOCK_BYTES = 2 * (RATE // 50)  # at most 20 ms per submission
+BLOCK_FRAMES = RATE // 50  # at most 20 ms per submission
 
 
 class _Header(c.Structure):
@@ -24,7 +24,8 @@ class _WaveOut:
     # As in board_play_sound.h, retain buffers if a broken driver still owns them.
     _retired = []
 
-    def __init__(self):
+    def __init__(self, channels=1):
+        self.frame = 2 * channels
         self.api = api = c.WinDLL("winmm.dll")
         api.waveOutOpen.argtypes = [c.POINTER(c.c_void_p), c.c_uint, c.c_char_p,
                                     c.c_size_t, c.c_size_t, c.c_uint]
@@ -33,12 +34,12 @@ class _WaveOut:
         api.waveOutReset.argtypes = api.waveOutClose.argtypes = [c.c_void_p]
         self.device = c.c_void_p()
         self.slots = []
-        fmt = struct.pack("<HHIIHHH", 1, 1, RATE, 2 * RATE, 2, 16, 0)
+        fmt = struct.pack("<HHIIHHH", 1, channels, RATE, self.frame * RATE, self.frame, 16, 0)
         self._check(api.waveOutOpen(c.byref(self.device), 0xffffffff, fmt, 0, 0, 0))
         try:
             for _ in range(6):
-                buffer = c.create_string_buffer(BLOCK_BYTES)
-                header = _Header(c.addressof(buffer), BLOCK_BYTES)
+                buffer = c.create_string_buffer(BLOCK_FRAMES * self.frame)
+                header = _Header(c.addressof(buffer), len(buffer))
                 self._check(api.waveOutPrepareHeader(self.device, c.byref(header), c.sizeof(header)))
                 self.slots.append((header, buffer))
         except Exception:
@@ -57,7 +58,7 @@ class _WaveOut:
             c.memmove(buffer, block, len(block))
             header.length = len(block)
             self._check(self.api.waveOutWrite(self.device, c.byref(header), c.sizeof(header)))
-            return len(block) // 2
+            return len(block) // self.frame
         return 0
 
     def close(self):
@@ -69,7 +70,8 @@ class _WaveOut:
 
 
 class _Alsa:
-    def __init__(self):
+    def __init__(self, channels=1):
+        self.frame = 2 * channels
         self.api = api = c.CDLL("libasound.so.2")
         api.snd_pcm_open.argtypes = [c.POINTER(c.c_void_p), c.c_char_p, c.c_int, c.c_int]
         api.snd_pcm_set_params.argtypes = [c.c_void_p, c.c_int, c.c_int, c.c_uint,
@@ -82,9 +84,9 @@ class _Alsa:
         self.device = c.c_void_p()
         self._check(api.snd_pcm_open(c.byref(self.device), b"default", 0, 1))  # nonblocking playback
         try:
-            # S16_LE or S16_BE, RW_INTERLEAVED, mono, software resampling, 60 ms buffer.
+            # S16_LE or S16_BE, RW_INTERLEAVED, software resampling, 60 ms buffer.
             fmt = 2 if sys.byteorder == "little" else 3
-            self._check(api.snd_pcm_set_params(self.device, fmt, 3, 1, RATE, 1, 60000))
+            self._check(api.snd_pcm_set_params(self.device, fmt, 3, channels, RATE, 1, 60000))
         except Exception:
             api.snd_pcm_close(self.device)
             raise
@@ -94,7 +96,7 @@ class _Alsa:
             raise OSError(self.api.snd_strerror(code).decode(errors="replace"))
 
     def push(self, block):
-        frames = len(block) // 2
+        frames = len(block) // self.frame
         count = self.api.snd_pcm_writei(self.device, block, frames)
         if count < 0 and count != -errno.EAGAIN:
             self._check(self.api.snd_pcm_recover(self.device, count, 1))
@@ -109,17 +111,18 @@ class _Alsa:
         self.api.snd_pcm_close(self.device)
 
 
-def _device():
+def _device(channels):
     if sys.platform == "win32":
-        return _WaveOut()
+        return _WaveOut(channels)
     if sys.platform.startswith("linux"):
-        return _Alsa()
+        return _Alsa(channels)
     raise OSError("no audio backend on this system")
 
 
 class AudioOutput:
     """Best-effort playback. The emulation and Tk loop never wait on the mixer."""
-    def __init__(self):
+    def __init__(self, channels=1):
+        self.channels, self.frame = channels, 2 * channels
         self.error = None
         self._overflow = self._busy = 0
         self._blocks = queue.Queue(maxsize=4)
@@ -137,20 +140,21 @@ class AudioOutput:
     def write(self, pcm):
         if self._stop.is_set() or self.error:
             return
-        if len(pcm) % 2:
+        if len(pcm) % self.frame:
             self.error = "Muted — incomplete 16-bit sample"
             self._stop.set()
             return
-        for offset in range(0, len(pcm), BLOCK_BYTES):
+        block = BLOCK_FRAMES * self.frame
+        for offset in range(0, len(pcm), block):
             try:
-                self._blocks.put_nowait(bytes(pcm[offset:offset + BLOCK_BYTES]))
+                self._blocks.put_nowait(bytes(pcm[offset:offset + block]))
             except queue.Full:
-                self._overflow += (len(pcm) - offset) // 2
+                self._overflow += (len(pcm) - offset) // self.frame
                 break
 
     def _stream(self):
         try:
-            out = _device()
+            out = _device(self.channels)
             try:
                 while not self._stop.is_set():
                     try:
@@ -159,7 +163,7 @@ class AudioOutput:
                         continue
                     if self._stop.is_set():
                         break
-                    self._busy += len(block) // 2 - out.push(block)
+                    self._busy += len(block) // self.frame - out.push(block)
             finally:
                 out.close()
         except Exception as exc:

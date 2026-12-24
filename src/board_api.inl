@@ -5,6 +5,10 @@
 
 struct bh_board {};
 
+// Fields added at the end must fit the padding that callers of version 1
+// already allocate, because the size is part of the call.
+static_assert(sizeof(bh_board_state) == 160);
+
 namespace {
 struct BoardSession final : bh_board {
     boothush::board::CustomBoardMachine machine;
@@ -14,7 +18,7 @@ struct BoardSession final : bh_board {
     std::vector<int16_t> pending;
 
     bool push(const int16_t *data, size_t count) {
-        if (count > BH_BOARD_AUDIO_CAPACITY - pending.size()) return false;
+        if (count > size_t{BH_BOARD_AUDIO_CAPACITY} * machine.audio_channels() - pending.size()) return false;
         pending.insert(pending.end(), data, data + count);
         return true;
     }
@@ -90,7 +94,10 @@ bh_board_result bh_board_get_state(const bh_board *board, bh_board_state *state)
         state->width = m.screen_width();
         state->height = m.screen_height();
     }
-    if (!m.audio_clocks.empty()) state->audio_rate = BH_BOARD_AUDIO_RATE;
+    if (!m.audio_clocks.empty()) {
+        state->audio_rate = BH_BOARD_AUDIO_RATE;
+        state->audio_channels = m.audio_channels();
+    }
     state->audio_pending = static_cast<uint32_t>(session.pending.size());
     state->terminal_result = session.terminal;
     state->deadline_us = session.deadline_us;
@@ -115,6 +122,16 @@ bh_board_result bh_board_set_buttons(bh_board *board, uint32_t buttons) {
     return BH_BOARD_OK;
 }
 
+bh_board_result bh_board_set_axes(bh_board *board, uint32_t axes) {
+    if (!board) return BH_BOARD_INVALID_ARGUMENT;
+    auto &session = *static_cast<BoardSession *>(board);
+    if (session.terminal) return session.terminal;
+    auto &m = session.machine;
+    if (!m.play_bus || !m.axes_port) return BH_BOARD_UNSUPPORTED;
+    m.play_axes = axes;
+    return BH_BOARD_OK;
+}
+
 bh_board_result bh_board_run_until(bh_board *board, uint64_t deadline_us,
                                    uint64_t max_ticks, uint32_t timeout_ms) {
     if (!board) return BH_BOARD_INVALID_ARGUMENT;
@@ -126,7 +143,8 @@ bh_board_result bh_board_run_until(bh_board *board, uint64_t deadline_us,
         !timeout_ms || timeout_ms > BH_BOARD_MAX_TIMEOUT_MS) return BH_BOARD_INVALID_ARGUMENT;
     // Leave one maximum step of headroom for a host that has not polled sound.
     auto &m = session.machine;
-    if (!m.skip_audio && session.pending.size() >= BH_BOARD_AUDIO_RATE) return BH_BOARD_DRAIN_AUDIO;
+    if (!m.skip_audio && session.pending.size() >= size_t{BH_BOARD_AUDIO_RATE} * m.audio_channels())
+        return BH_BOARD_DRAIN_AUDIO;
     try {
         // A stepping host can request the deferred picture via bh_board_read_rgb24.
         const std::string stop = m.run_loop(max_ticks, timeout_ms, deadline_us);

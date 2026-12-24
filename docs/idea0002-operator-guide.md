@@ -83,7 +83,7 @@ start time. No guest instructions or device ticks are skipped.
 ## Custom machine evidence
 
 With `--machine custom --evidence DIR`, add `--long-audio` once to extend
-all 44,100 Hz mono stem buffers to 1,323,000 samples each (30 seconds).
+all 44,100 Hz stem buffers to 1,323,000 sample periods each (30 seconds).
 The default stays at 15 seconds for devices other than the NES APU,
 which already holds 30 seconds. Extended manifests add
 `audio.stem_limit_samples`. This flag increases memory and disk use.

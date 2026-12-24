@@ -6,6 +6,7 @@
 
 #include "board_activity.h"
 #include "board_addons.h"
+#include "board_aica.h"
 #include "board_arm.h"
 #include "board_flat_memory.h"
 #include "board_atari2600.h"
@@ -245,16 +246,22 @@ static void write_ppm_file(const fs::path &path, uint32_t w, uint32_t h, const s
     write_artifact(path, full);
 }
 
-static void write_wav_file(const fs::path &path, const std::vector<int16_t> &samples, uint32_t sample_rate, AudioStats &stats) {
+// Two channels are interleaved, left first. Counts are in sample periods.
+static void write_wav_file(const fs::path &path, const std::vector<int16_t> &samples, uint32_t sample_rate, AudioStats &stats,
+                           uint16_t channels = 1) {
     stats = AudioStats{};
-    stats.samples = samples.size();
+    stats.samples = samples.size() / channels;
     double sum_sq = 0.0;
-    for (int16_t s : samples) {
-        int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
-        if (a > stats.peak) stats.peak = a;
-        if (a >= 32767) ++stats.clipped;
-        if (a > 8) ++stats.nonzero;
-        sum_sq += static_cast<double>(s) * static_cast<double>(s);
+    for (size_t i = 0; i < samples.size(); i += channels) {
+        int32_t loudest = 0;
+        for (size_t c = i; c < i + channels; ++c) {
+            const int32_t s = samples[c];
+            loudest = std::max(loudest, std::abs(s));
+            sum_sq += static_cast<double>(s) * static_cast<double>(s);
+        }
+        if (loudest > stats.peak) stats.peak = loudest;
+        if (loudest >= 32767) ++stats.clipped;
+        if (loudest > 8) ++stats.nonzero;
     }
     if (!samples.empty()) {
         stats.rms = std::sqrt(sum_sq / static_cast<double>(samples.size()));
@@ -263,10 +270,9 @@ static void write_wav_file(const fs::path &path, const std::vector<int16_t> &sam
 
     uint32_t data_bytes = static_cast<uint32_t>(samples.size() * 2);
     uint32_t riff_size = 36 + data_bytes;
-    uint32_t byte_rate = sample_rate * 2;
-    uint16_t block_align = 2;
+    uint32_t byte_rate = sample_rate * 2 * channels;
+    uint16_t block_align = static_cast<uint16_t>(2 * channels);
     uint16_t bits = 16;
-    uint16_t channels = 1;
     uint16_t pcm_fmt = 1;
     uint32_t fmt_size = 16;
 
@@ -370,6 +376,9 @@ struct ExtraCpu {
     bool active = false;
     bool big_endian = false;
     AudioTicks audio_ticks;
+    // Runs from this CPU's clock, also while the host skips sound, because
+    // the guest can read the channels' positions and the timers.
+    AicaSampler *sampler = nullptr;
     std::unique_ptr<BoardM68k> m68k;
     std::unique_ptr<CpuMips> mips;
     std::unique_ptr<CpuRsp> rsp;
@@ -600,6 +609,7 @@ public:
     std::map<std::string, MikeyAudio> mikey_audios;
     std::map<std::string, Odyssey2Audio> o2_audios;
     std::map<std::string, ConsoleDspAudio> dsp_audios;
+    std::map<std::string, AicaSampler> samplers;
     std::map<std::string, Atari2600Tia> extra_tias;
     std::map<std::string, CartridgeCoprocUnit> coproc_addons;
     std::map<std::string, Vrc6Audio> vrc6_audios;
@@ -608,6 +618,10 @@ public:
     AudioTicks nes_audio_ticks, atari_audio_ticks, m68k_audio_ticks;
     RationalClock direct_nes_clock{0, 1789773};
     std::map<std::string, const RationalClock *> audio_clocks;
+    // A stereo board mixes two channels, left first. Its mono sources go to
+    // both sides.
+    bool stereo = false;
+    unsigned audio_channels() const { return stereo ? 2 : 1; }
     // Q8 trims act on the captured mix only. Preserve raw stems for causal checks.
     int32_t master_gain_q8 = 256;
     std::map<std::string, int32_t> gain_q8;
@@ -1070,11 +1084,12 @@ public:
 
     struct Monitor {
         BoardPlaySound *device = nullptr;
-        uint64_t samples = 0;
+        unsigned channels = 1;
+        uint64_t samples = 0; // For each channel.
         Sha256 hash;
         std::string error;
         bool push(const int16_t *pcm, size_t n) {
-            samples += n;
+            samples += n / channels;
             hash.update(reinterpret_cast<const uint8_t *>(pcm), n * sizeof(*pcm));
             if (device) {
                 // A full host queue loses this block only. Keep the stream
@@ -1099,6 +1114,9 @@ public:
     } monitor;
     bool streaming = false;
     uint32_t play_keys = 0, last_keys = UINT32_MAX;
+    // The stick and the triggers, on boards whose ARM60 has a window for them.
+    uint32_t play_axes = 0;
+    bool axes_port = false;
     uint64_t key_reads = 0, play_frames = 0, last_publish_ns = 0;
     std::vector<uint8_t> play_rgb;
     std::vector<TraceEvent> trace;
@@ -1149,8 +1167,11 @@ public:
             play_mask = 1023;
             return;
         }
-        for (const auto &w : master_windows["3do.cpu_arm60"])
-            if (w.target_id == "board.play_controls" && w.allow_read) play_bus = true;
+        for (const auto &w : master_windows["3do.cpu_arm60"]) {
+            if (w.target_id != "board.play_controls" || !w.allow_read) continue;
+            if (w.target_offset == play_axes_offset) axes_port = true;
+            else play_bus = true;
+        }
     }
 
     bool init_from_lock(const JsonValue &lock, std::string &err) {
@@ -1368,6 +1389,8 @@ public:
                 o2_audios[id].reset();
             } else if (bk == "console_dsp_audio") {
                 dsp_audios[id].reset();
+            } else if (bk == "aica_sampler") {
+                samplers.try_emplace(id);
             } else if (bk == "atari2600_tia_audio" && id != "atari2600.tia_audio") {
                 extra_tias[id].reset();
             } else if (bk == "helper_mailbox" && id != "dreamcast.tmu0" &&
@@ -1408,6 +1431,16 @@ public:
             }
             media.battery = &battery;
         }
+        for (auto &[id, sampler] : samplers) {
+            const auto ram = banks.find(aica_memory_id);
+            if (ram == banks.end() || ram->second.read_only || ram->second.data.size() != aica_memory_bytes) {
+                err = id + " requires writable sound memory " + aica_memory_id;
+                return false;
+            }
+            sampler.ram = &ram->second;
+        }
+        // Small machines have no output contract. There the sources decide.
+        stereo = !samplers.empty() || lock.at("output_contracts").at("audio").at("channels").as_int(1) == 2;
         for (auto &[id, port] : raster_ports) {
             const auto &binding = raster_sockets[port.slot];
             auto attach = [&](const char *name, MemoryBank *&dst) {
@@ -1736,6 +1769,14 @@ public:
                               "invalid media drive register", pc, addr, width, now_ns);
             return value;
         }
+        if (const auto it = samplers.find(w->target_id); it != samplers.end()) {
+            step_io_reads |= 8; // Channels, monitor and timers move on their own.
+            uint32_t value = 0;
+            if (addr % width || !it->second.read(static_cast<uint32_t>(addr - w->base + w->target_offset), width, value))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              addr % width ? "misaligned register access" : it->second.error, pc, addr, width, now_ns);
+            return value;
+        }
         if (!raster_ports.empty() && addr >= raster_base && addr < raster_base + raster_count*raster_stride) {
             auto it = raster_ports.find(w->target_id);
             if (it != raster_ports.end()) {
@@ -1816,6 +1857,11 @@ public:
             if (width == 4 && off == 4) {
                 step_io_reads |= 2;
                 return static_cast<uint32_t>(now_ns / 1000);
+            }
+            if (width == 4 && off == play_axes_offset) {
+                ++key_reads;
+                step_io_reads |= 4;
+                return play_window ? play_window->axes() : play_axes;
             }
             if ((width == 4 && off == 0) || (width == 2 && (off == 0 || off == 2))) {
                 ++key_reads;
@@ -2138,6 +2184,16 @@ public:
                               "invalid media command, or registers changed during a transfer", pc, addr, width, now_ns);
             else if (off == MediaDrive::Command)
                 record_trace(now_ns, master, w->target_id, "media_command", pc, addr, val, width, waits_out);
+            return;
+        }
+        if (const auto it = samplers.find(w->target_id); it != samplers.end()) {
+            auto &sampler = it->second;
+            const auto commands = sampler.key_commands;
+            if (addr % width || !sampler.write(static_cast<uint32_t>(addr - w->base + w->target_offset), width, val))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "write",
+                              addr % width ? "misaligned register access" : sampler.error, pc, addr, width, now_ns);
+            else if (sampler.key_commands != commands)
+                record_trace(now_ns, master, w->target_id, "aica_keys", pc, addr, val, width, waits_out);
             return;
         }
         if (!raster_ports.empty() && addr >= raster_base && addr < raster_base + raster_count*raster_stride) {
@@ -2669,6 +2725,15 @@ public:
         // The donor's CPU need not be installed. Advance these devices from
         // the designated writer's elapsed cycles, including bus wait states.
         const auto hz = clock.hz;
+        if (const auto it = samplers.find(id); it != samplers.end()) {
+            const auto cpu = extra_cpus.find(master);
+            if (cpu == extra_cpus.end() || cpu->second->sampler) {
+                err = id + " needs a processor of its own as its clock, not " + master;
+                return false;
+            }
+            cpu->second->sampler = &it->second;
+            return true;
+        }
         if (id == "genesis.fm_ym2612") {
             ticks.emplace_back([this, hz](unsigned n) { ym2612.tick(n, hz, kAudioSampleRate); });
             return true;
@@ -3525,15 +3590,17 @@ public:
             const auto &device = ev.at("device_id").as_string();
             const bool pad = play_bus && (device == "board.play_controls" ||
                              (player_ram && device == "board.player_io")) && ev.at("pin").as_string() == "buttons";
+            const bool axes = play_bus && axes_port && device == "board.play_controls" && ev.at("pin").as_string() == "axes";
             const bool swcha = ev.at("device_id").as_string() == "atari2600.riot_6532" && ev.at("pin").as_string() == "swcha";
-            const uint32_t allowed = pad ? play_mask | ((play_mask & 4096u) ? 0xffff0000u : 0u) : 255u;
-            if ((!pad && !swcha) ||
+            const uint32_t allowed = axes ? UINT32_MAX : pad ? play_mask | ((play_mask & 4096u) ? 0xffff0000u : 0u) : 255u;
+            if ((!pad && !axes && !swcha) ||
                 !ev.at("time_ns").is_int() || ev.at("time_ns").as_int() < 0 ||
                 !ev.at("value").is_int() || ev.at("value").as_int() < 0 ||
                 (ev.at("value").as_u64() & ~uint64_t(allowed)) != 0) {
                 err = "expected nonnegative time_ns and RIOT swcha byte or routed play buttons 0.." +
                       std::to_string(play_mask);
                 if (play_mask & 4096u) err += " with optional motion bytes in bits 16..31";
+                if (axes_port) err += " or a 32-bit axes word";
                 return false;
             }
             InputEvent ie;
@@ -3598,9 +3665,9 @@ public:
                 ev.delivered = true;
                 record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0x0280, ev.value, 1, 0, "SWCHA");
             } else if (ev.device_id == "board.play_controls" || ev.device_id == "board.player_io") {
-                play_keys = ev.value;
+                (ev.pin == "axes" ? play_axes : play_keys) = ev.value;
                 ev.delivered = true;
-                record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0, ev.value, 4, 0, "buttons");
+                record_trace(now_ns, "harness_input", ev.device_id, "pin_set", 0, 0, ev.value, 4, 0, ev.pin);
             }
         }
     }
@@ -3752,6 +3819,7 @@ public:
         scheduler.start();
         gates_changed = true;
         BoardScheduler::Master gated{-1, nullptr};
+        for (auto &[id, sampler] : samplers) sampler.recording = !skip_audio;
         const auto start = std::chrono::steady_clock::now();
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
         auto epoch = start;
@@ -3852,15 +3920,20 @@ public:
             }
         };
         auto tick_warp_audio = [&](int s, uint64_t delta) {
-            if (skip_audio) return true;
+            ExtraCpu *extra = s >= 6 ? active[size_t(s - 6)] : nullptr;
+            AicaSampler *sampler = extra ? extra->sampler : nullptr;
+            if (skip_audio && !sampler) return true;
             while (delta) {
                 const unsigned chunk = unsigned(std::min<uint64_t>(delta, 1u << 20));
                 delta -= chunk;
-                if (s == 0) for (auto &tick : m68k_audio_ticks) tick(chunk);
+                if (sampler) sampler->tick(chunk, extra->clock.hz, kAudioSampleRate);
+                if (skip_audio) {
+                    // Only what the guest can observe has to follow the clock.
+                } else if (s == 0) for (auto &tick : m68k_audio_ticks) tick(chunk);
                 else if (s == 5) {
                     ym2612.tick(chunk, z80_clock.hz, kAudioSampleRate);
                     psg.tick(chunk, z80_clock.hz, kAudioSampleRate);
-                } else for (auto &tick : active[size_t(s - 6)]->audio_ticks) tick(chunk);
+                } else for (auto &tick : extra->audio_ticks) tick(chunk);
                 if (std::chrono::steady_clock::now() >= deadline) return false;
             }
             return true;
@@ -4030,6 +4103,7 @@ public:
                 const auto cpu_cycles = ec->step();
                 ec->clock.cycles += cpu_cycles;
                 const auto elapsed = static_cast<unsigned>(ec->clock.cycles - best.cycles);
+                if (ec->sampler) ec->sampler->tick(elapsed, ec->clock.hz, kAudioSampleRate);
                 if (!skip_audio) for (auto &tick : ec->audio_ticks) tick(elapsed);
                 if (ec->faulted() && !fault.active) {
                     trigger_fault(ec->fault_reason(), ec->instance_id, ec->instance_id,
@@ -4689,6 +4763,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     configure_pool(machine.mikey_audios);
     configure_pool(machine.o2_audios);
     configure_pool(machine.dsp_audios);
+    configure_pool(machine.samplers);
     configure_pool(machine.extra_tias);
     configure_pool(machine.vrc6_audios);
     configure_pool(machine.opll_audios);
@@ -4748,9 +4823,10 @@ static int run_custom_board(int argc, const char *const *argv) {
             machine.play_window = &window;
         }
         machine.streaming = !machine.audio_clocks.empty();
+        machine.monitor.channels = machine.audio_channels();
 #ifndef BOOTHUSH_BOARD_WINDOW_TEST
         if (window_requested && machine.streaming) {
-            if (sound.open(machine.monitor.error)) machine.monitor.device = &sound;
+            if (sound.open(machine.monitor.error, machine.monitor.channels)) machine.monitor.device = &sound;
             else std::cerr << machine.monitor.error << ". Continuing silently.\n";
         }
 #endif
@@ -4811,6 +4887,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         if (window_requested) manifest["play"]["input"] = "hidden_test_messages";
 #endif
         manifest["play"]["mixed_samples"] = machine.monitor.samples;
+        if (machine.stereo) manifest["play"]["audio_channels"] = uint64_t{machine.audio_channels()};
         manifest["play"]["pcm_sha256"] = machine.monitor.digest();
         manifest["play"]["submitted_samples"] = sound.queued_frames;
         manifest["play"]["rejected_samples"] = sound.dropped_frames;
@@ -5053,6 +5130,15 @@ static int run_custom_board(int argc, const char *const *argv) {
     for (const auto &[id, dev] : machine.extra_tias) if (dev.audio_writes > 0) manifest["devices"][id]["audio_writes"] = static_cast<int64_t>(dev.audio_writes);
     for (const auto &[id, dev] : machine.pwms) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
     for (const auto &[id, dev] : machine.dsp_audios) if (dev.reg_writes > 0) manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
+    for (const auto &[id, dev] : machine.samplers) if (dev.reg_writes > 0) {
+        auto &device = manifest["devices"][id];
+        device["reg_writes"] = dev.reg_writes;
+        device["key_ons"] = dev.key_ons;
+        device["samples_read"] = dev.samples_read;
+        device["peak_channels"] = uint64_t{dev.peak_channels};
+        device["playing_channels"] = uint64_t{dev.playing()};
+        device["clipped_samples"] = dev.clipped;
+    }
     for (const auto &[id, dev] : machine.ps1_spus) if (dev.reg_writes > 0) {
         manifest["devices"][id]["reg_writes"] = static_cast<int64_t>(dev.reg_writes);
         manifest["devices"][id]["kon_events"] = static_cast<int64_t>(dev.kon_events);
@@ -5272,31 +5358,35 @@ static int run_custom_board(int argc, const char *const *argv) {
         const size_t n_ym = machine.ym2612.stem_pcm.size();
         const size_t n_psg = machine.psg.stem_pcm.size();
         const size_t n_nes = machine.nes_apu_active ? machine.nes_apu.samples().size() : 0;
-        std::vector<std::pair<std::string, const std::vector<int16_t> *>> extra_stems;
-        for (const auto &[id, dev] : machine.extra_psgs) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.gb_apus) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.pokeys) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.pwms) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.ps1_spus) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.ay_psgs) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.wave_psgs) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.mikey_audios) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.o2_audios) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.dsp_audios) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.extra_tias) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.vrc6_audios) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.opll_audios) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
-        for (const auto &[id, dev] : machine.dpc_audios) if (!dev.stem_pcm.empty()) extra_stems.emplace_back(id, &dev.stem_pcm);
+        // Boards with a stereo source keep both sides, all others one.
+        const unsigned channels = machine.audio_channels();
+        struct ExtraStem { std::string id; const std::vector<int16_t> *left, *right; };
+        std::vector<ExtraStem> extra_stems;
+        for (const auto &[id, dev] : machine.extra_psgs) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.gb_apus) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.pokeys) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.pwms) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.ps1_spus) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.ay_psgs) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.wave_psgs) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.mikey_audios) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.o2_audios) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.dsp_audios) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.samplers) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_right});
+        for (const auto &[id, dev] : machine.extra_tias) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.vrc6_audios) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.opll_audios) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
+        for (const auto &[id, dev] : machine.dpc_audios) if (!dev.stem_pcm.empty()) extra_stems.push_back({id, &dev.stem_pcm, &dev.stem_pcm});
         size_t n_mix = std::max({n_tia, n_dsp, n_ym, n_psg, n_nes});
-        for (const auto &[id, vec] : extra_stems) n_mix = std::max(n_mix, vec->size());
+        for (const auto &stem : extra_stems) n_mix = std::max(n_mix, stem.left->size());
         if (n_mix > 0) {
             std::vector<int16_t> tia_aligned(n_mix, 0);
             std::vector<int16_t> dsp_aligned(n_mix, 0);
             std::vector<int16_t> ym_aligned(n_mix, 0);
             std::vector<int16_t> psg_aligned(n_mix, 0);
             std::vector<int16_t> nes_aligned(n_mix, 0);
-            std::vector<int64_t> mix_acc(n_mix, 0);
-            mix_pcm.resize(n_mix);
+            std::vector<int64_t> mix_acc(n_mix * channels, 0);
+            mix_pcm.resize(mix_acc.size());
             std::copy(machine.tia.stem_pcm.begin(), machine.tia.stem_pcm.end(), tia_aligned.begin());
             std::copy(machine.spc700.dsp.stem_pcm.begin(), machine.spc700.dsp.stem_pcm.end(), dsp_aligned.begin());
             std::copy(machine.ym2612.stem_pcm.begin(), machine.ym2612.stem_pcm.end(), ym_aligned.begin());
@@ -5307,16 +5397,20 @@ static int run_custom_board(int argc, const char *const *argv) {
                     nes_aligned[i] = static_cast<int16_t>(ns[i] / 2);
                 }
             }
-            auto mix_in = [&](const std::string &id, const std::vector<int16_t> &pcm, int divisor) {
+            auto mix_in = [&](const std::string &id, const std::vector<int16_t> &left,
+                              const std::vector<int16_t> &right, int divisor) {
                 const auto gain = machine.trim(id);
-                for (size_t i = 0; i < pcm.size(); ++i)
-                    mix_acc[i] += static_cast<int64_t>(pcm[i]) * gain / (256 * divisor);
+                for (unsigned c = 0; c < channels; ++c) {
+                    const auto &pcm = c ? right : left;
+                    for (size_t i = 0; i < pcm.size(); ++i)
+                        mix_acc[i * channels + c] += static_cast<int64_t>(pcm[i]) * gain / (256 * divisor);
+                }
             };
-            mix_in("atari2600.tia_audio", tia_aligned, 1);
-            mix_in("snes.dsp_sdsp", dsp_aligned, 1);
-            mix_in("genesis.fm_ym2612", ym_aligned, 1);
-            mix_in("genesis.psg_sn76489", psg_aligned, 1);
-            mix_in("nes.apu_2a03", nes_aligned, 1);
+            mix_in("atari2600.tia_audio", tia_aligned, tia_aligned, 1);
+            mix_in("snes.dsp_sdsp", dsp_aligned, dsp_aligned, 1);
+            mix_in("genesis.fm_ym2612", ym_aligned, ym_aligned, 1);
+            mix_in("genesis.psg_sn76489", psg_aligned, psg_aligned, 1);
+            mix_in("nes.apu_2a03", nes_aligned, nes_aligned, 1);
             auto put_stats = [](const AudioStats &st) {
                 JsonValue j;
                 j["samples"] = static_cast<int64_t>(st.samples);
@@ -5362,6 +5456,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             };
             AudioStats st_tia, st_dsp, st_ym, st_psg, st_nes, st_mix;
             manifest["audio"]["sample_rate_hz"] = static_cast<int64_t>(kAudioSampleRate);
+            if (machine.stereo) manifest["audio"]["channels"] = uint64_t{channels};
             if (stem_seconds) manifest["audio"]["stem_limit_samples"] = static_cast<int64_t>(kAudioSampleRate * stem_seconds);
             // Preserve legacy silent tracks on boards that install these
             // devices, without inventing TIA and S-DSP stems on small boards.
@@ -5392,31 +5487,36 @@ static int run_custom_board(int argc, const char *const *argv) {
                 put_stem("nes.apu_2a03", st_nes, n_nes);
             }
             const int32_t extra_divisor = (extra_stems.size() > 8) ? 3 : 1;
-            for (const auto &[id, vec] : extra_stems) {
-                mix_in(id, *vec, extra_divisor);
+            for (const auto &[id, left, right] : extra_stems) {
+                mix_in(id, *left, *right, extra_divisor);
                 if (evidence_dir.empty()) continue;
-                std::vector<int16_t> aligned(n_mix, 0);
-                std::copy(vec->begin(), vec->end(), aligned.begin());
+                const uint16_t sides = left == right ? 1 : 2;
+                std::vector<int16_t> aligned(n_mix * sides, 0);
+                for (size_t i = 0; i < left->size(); ++i) {
+                    aligned[i * sides] = (*left)[i];
+                    aligned[i * sides + sides - 1] = (*right)[i];
+                }
                 std::string fname = "stem_";
                 for (char ch : id) fname.push_back((ch == '.' || ch == '-') ? '_' : ch);
                 fname += ".wav";
                 AudioStats st;
-                write_wav_file(ed / fname, aligned, kAudioSampleRate, st);
-                put_stem(id, st, vec->size());
+                write_wav_file(ed / fname, aligned, kAudioSampleRate, st, sides);
+                put_stem(id, st, left->size());
+                if (sides > 1) manifest["audio"]["stems"][id]["channels"] = uint64_t{sides};
             }
             // Keep deterministic headroom for ensembles. Gain depends only on
             // routed sources, so muting a part cannot boost the remaining ones.
             const int32_t master_divisor = extra_stems.size() >= 5 ? 2 : 1;
             int64_t peak_before_clamp = 0;
             int64_t overflows = 0;
-            for (size_t i = 0; i < n_mix; ++i) {
+            for (size_t i = 0; i < mix_acc.size(); ++i) {
                 mix_acc[i] = mix_acc[i] * machine.master_gain_q8 / (256 * master_divisor);
                 peak_before_clamp = std::max(peak_before_clamp, std::abs(mix_acc[i]));
                 if (mix_acc[i] > 32767 || mix_acc[i] < -32768) ++overflows;
                 mix_pcm[i] = static_cast<int16_t>(std::clamp<int64_t>(mix_acc[i], -32768, 32767));
             }
             if (!evidence_dir.empty()) {
-                write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix);
+                write_wav_file(ed / "mix.wav", mix_pcm, kAudioSampleRate, st_mix, static_cast<uint16_t>(channels));
                 manifest["audio"]["mix"] = put_stats(st_mix);
                 if (machine.aux_bus)
                     manifest["devices"]["board.audio_mixer"]["nonzero_samples"] = int64_t(st_mix.nonzero);
@@ -5432,6 +5532,11 @@ static int run_custom_board(int argc, const char *const *argv) {
     if (machine.snes_comparator) {
         auto &comp = *machine.snes_comparator;
         std::string audio_error;
+        // Its reference is mono, and the S-DSP is on both sides of the mix.
+        if (const auto channels = machine.audio_channels(); channels > 1) {
+            for (size_t i = 0; i < mix_pcm.size(); i += channels) mix_pcm[i / channels] = mix_pcm[i];
+            mix_pcm.resize(mix_pcm.size() / channels);
+        }
         auto report = comp.build_report(snes_audio ? &mix_pcm : nullptr, nullptr, &audio_error);
         if (!audio_error.empty() || (!snes_ranges.empty() &&
             machine.captured_video_frames < comp.max_requested_port_frame()) || !machine.captured_video_frames) {

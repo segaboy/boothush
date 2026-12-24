@@ -21,6 +21,8 @@ extern "C" {
 #define BH_BOARD_MAX_TICKS 1000000000u
 #define BH_BOARD_MAX_TIMEOUT_MS 60000u
 #define BH_BOARD_AUDIO_RATE 44100u
+/* Sample periods that a board keeps for its host. A stereo board has two
+   16-bit samples in each of them. */
 #define BH_BOARD_AUDIO_CAPACITY (BH_BOARD_AUDIO_RATE * 2u)
 
 typedef struct bh_board bh_board;
@@ -53,12 +55,13 @@ typedef struct bh_board_state {
     uint32_t size; /* Set to sizeof(bh_board_state) before calling. */
     uint32_t button_mask, buttons;
     uint32_t width, height; /* RGB24 publication size, or zero. */
-    uint32_t audio_rate, audio_pending; /* Mono samples. */
+    uint32_t audio_rate, audio_pending; /* 16-bit samples of all channels. */
     uint32_t terminal_result; /* Zero while runnable. */
     uint64_t deadline_us, boundary_ns; /* Last successful stop. */
     uint64_t ticks, controls_reads, publications, last_publication_ns;
     uint64_t trace_dropped;
     char lock_sha256[65];
+    uint32_t audio_channels; /* 1, 2 for interleaved stereo, zero without sound. */
 } bh_board_state;
 
 BH_BOARD_API uint32_t bh_board_api_version(void);
@@ -77,11 +80,21 @@ BH_BOARD_API bh_board_result bh_board_run_until(bh_board *board, uint64_t deadli
 BH_BOARD_API bh_board_result bh_board_read_bank(const bh_board *board, const char *bank_id,
                                                uint64_t offset, uint8_t *bytes, size_t length);
 /* Query either size with NULL, 0. Short buffers never consume data.
-   RGB is the latest publication. A successful PCM copy drains pending samples. */
+   RGB is the latest publication. A successful PCM copy drains pending samples.
+   Capacity and samples count 16-bit values, so a stereo pair counts as two. */
 BH_BOARD_API bh_board_result bh_board_read_rgb24(const bh_board *board, uint8_t *rgb,
                                                 size_t capacity, size_t *bytes);
 BH_BOARD_API bh_board_result bh_board_read_pcm(bh_board *board, int16_t *pcm,
                                               size_t capacity, size_t *samples);
+
+/* Optional analog controls (additive v1 extension), for boards whose ARM60 has
+ * a window for them. The word holds a stick in two signed bytes, x to the right
+ * and y up, then a left and a right trigger from 0 to 255. It is zero at rest,
+ * so that a guest can fall back to the buttons. The word stays set. */
+#define BH_BOARD_AXES(x, y, left, right) \
+    ((uint32_t)(uint8_t)(x) | (uint32_t)(uint8_t)(y) << 8 | \
+     (uint32_t)(uint8_t)(left) << 16 | (uint32_t)(uint8_t)(right) << 24)
+BH_BOARD_API bh_board_result bh_board_set_axes(bh_board *board, uint32_t axes);
 
 /* Optional persistent memory (additive v1 extension). The image manifest's
  * "save" entry chooses the RAM. Mount a UTF-8 path once, before the first run.

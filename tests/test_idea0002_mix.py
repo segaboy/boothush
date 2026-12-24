@@ -18,11 +18,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def wav_bytes(a, b):
+def wav_bytes(*sides):
+    """Four samples (a, -a, b, -b) for one pair of values, or for each side."""
+    if not isinstance(sides[0], tuple):
+        sides = (sides,)
     stream = io.BytesIO()
     with wave.open(stream, "wb") as out:
-        out.setparams((1, 2, 44100, 0, "NONE", ""))
-        out.writeframes(struct.pack("<4h", a, -a, b, -b))
+        out.setparams((len(sides), 2, 44100, 0, "NONE", ""))
+        for part in zip(*((a, -a, b, -b) for a, b in sides)):
+            out.writeframes(struct.pack(f"<{len(sides)}h", *part))
     return stream.getvalue()
 
 
@@ -81,6 +85,23 @@ class MixerReconstructionTests(unittest.TestCase):
         pcm_hash, _, peak, overs = render([40000, -40000], 512)
         self.assertEqual(pcm_hash, digest(struct.pack("<hh", 32767, -32768)))
         self.assertEqual((peak, overs), (40000, 2))
+
+    def test_stereo_source(self):
+        # The left side keeps the mono result. The right one misses (1,2) of
+        # the sum, so three quarters of (45,85) give (33,63).
+        audio, chip = self.run_doc["audio"], "dreamcast.aica_dsp"
+        for path, stats, raw in (("stem_dreamcast_aica_dsp.wav", audio["stems"][chip], wav_bytes((5, 8), (0, 0))),
+                                 ("mix.wav", audio["mix"], wav_bytes((34, 65), (33, 63)))):
+            (self.root / path).write_bytes(raw)
+            stats["wav_sha256"] = digest(raw)
+        audio["channels"] = audio["stems"][chip]["channels"] = 2
+        save(self.manifest, self.run_doc)
+        self.assertEqual(check_mix(self.images, self.root)["pcm_sha256"],
+                         digest(struct.pack("<8h", 34, 33, -34, -33, 65, 63, -65, -63)))
+        del audio["channels"]
+        save(self.manifest, self.run_doc)
+        with self.assertRaisesRegex(ValueError, "unexpected channels"):
+            check_mix(self.images, self.root)
 
     def test_extended_stem_limit(self):
         audio = self.run_doc["audio"]
