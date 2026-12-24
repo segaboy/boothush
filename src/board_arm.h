@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board_flat_memory.h"
+
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -7,10 +9,20 @@
 
 namespace boothush::board {
 
+// Everything an instruction can change inside the processor.
+struct ArmState {
+    std::array<uint32_t, 16> r{}; // r[13]=SP, r[14]=LR, r[15]=PC
+    uint32_t instruction_pc = 0;
+    uint32_t cpsr = 0x13; // N=bit31, Z=bit30, C=bit29, V=bit28
+    uint32_t fault_opcode = 0;
+    uint64_t instructions = 0;
+    uint64_t cycles = 0;
+};
+
 // Standalone 32-bit ARMv3/ARMv4 CPU core for 3DO (ARM60) and Dreamcast AICA (ARM7DI).
 // Supports conditional execution, integer data processing and short/long multiply,
 // Single and block transfers, Branch (B/BL), and SWI standby wait.
-class CpuArm32 {
+class CpuArm32 : public ArmState {
 public:
     using Read8Fn = std::function<uint8_t(uint32_t)>;
     using Read16Fn = std::function<uint16_t(uint32_t)>;
@@ -19,17 +31,13 @@ public:
     using Write16Fn = std::function<void(uint32_t, uint16_t)>;
     using Write32Fn = std::function<void(uint32_t, uint32_t)>;
 
-    std::array<uint32_t, 16> r{}; // r[13]=SP, r[14]=LR, r[15]=PC
-    uint32_t instruction_pc = 0;
-    uint32_t cpsr = 0x13; // N=bit31, Z=bit30, C=bit29, V=bit28
     bool big_endian = false;
     unsigned standby_cycles = 64; // board-programmed sleep interval
-    uint64_t instructions = 0;
-    uint64_t cycles = 0;
     bool faulted = false;
     const char *fault_reason = nullptr;
-    uint32_t fault_opcode = 0;
 
+    // Plain memory is served directly. The functions see everything else.
+    const FlatMemory *plain = nullptr;
     Read8Fn read8;
     Read16Fn read16;
     Read32Fn read32;
@@ -50,29 +58,27 @@ public:
         fault_opcode = 0;
     }
 
+    // One bit for each of the 16 states of N, Z, C and V.
     bool cond_passed(uint32_t cond) const {
-        bool n = (cpsr & 0x80000000u) != 0;
-        bool z = (cpsr & 0x40000000u) != 0;
-        bool c = (cpsr & 0x20000000u) != 0;
-        bool v = (cpsr & 0x10000000u) != 0;
-        switch (cond & 0xFu) {
-        case 0x0: return z;                  // EQ
-        case 0x1: return !z;                 // NE
-        case 0x2: return c;                  // CS/HS
-        case 0x3: return !c;                 // CC/LO
-        case 0x4: return n;                  // MI
-        case 0x5: return !n;                 // PL
-        case 0x6: return v;                  // VS
-        case 0x7: return !v;                 // VC
-        case 0x8: return c && !z;            // HI
-        case 0x9: return !c || z;            // LS
-        case 0xA: return n == v;             // GE
-        case 0xB: return n != v;             // LT
-        case 0xC: return !z && (n == v);     // GT
-        case 0xD: return z || (n != v);      // LE
-        case 0xE: return true;               // AL
-        default: return false;
-        }
+        static constexpr std::array<uint16_t, 16> passes = [] {
+            std::array<uint16_t, 16> table{};
+            for (unsigned flags = 0; flags < 16; ++flags) {
+                const bool n = flags & 8, z = flags & 4, c = flags & 2, v = flags & 1;
+                const bool pass[16] = {
+                    z, !z,                   // EQ, NE
+                    c, !c,                   // CS/HS, CC/LO
+                    n, !n,                   // MI, PL
+                    v, !v,                   // VS, VC
+                    c && !z, !c || z,        // HI, LS
+                    n == v, n != v,          // GE, LT
+                    !z && n == v, z || n != v, // GT, LE
+                    true, false,             // AL, and a pattern that never executes
+                };
+                for (unsigned i = 0; i < 16; ++i) table[i] |= static_cast<uint16_t>(pass[i] << flags);
+            }
+            return table;
+        }();
+        return passes[cond & 15] >> (cpsr >> 28) & 1;
     }
 
     void set_nz(uint32_t res) {
@@ -112,13 +118,56 @@ public:
         }
     }
 
+    // Every address, through the plain memory or the board's bus.
+    struct BoardBus {
+        static constexpr bool local = false;
+        CpuArm32 &cpu;
+        bool reaches(uint32_t, uint32_t) const { return true; }
+        uint32_t fetch(uint32_t a) { return read32(a); }
+        uint32_t read8(uint32_t a) {
+            uint32_t v;
+            return cpu.plain && cpu.plain->read(a, 1, v) ? v : cpu.read8(a);
+        }
+        uint32_t read16(uint32_t a) {
+            uint32_t v;
+            return cpu.plain && cpu.plain->read(a, 2, v) ? v : cpu.read16(a);
+        }
+        uint32_t read32(uint32_t a) {
+            uint32_t v;
+            return cpu.plain && cpu.plain->read(a, 4, v) ? v : cpu.read32(a);
+        }
+        void write8(uint32_t a, uint8_t v) { if (!cpu.plain || !cpu.plain->write(a, 1, v)) cpu.write8(a, v); }
+        void write16(uint32_t a, uint16_t v) { if (!cpu.plain || !cpu.plain->write(a, 2, v)) cpu.write16(a, v); }
+        void write32(uint32_t a, uint32_t v) { if (!cpu.plain || !cpu.plain->write(a, 4, v)) cpu.write32(a, v); }
+    };
+
     unsigned step() {
         if (faulted) return 0;
-        uint32_t pc = r[15];
-        instruction_pc = pc;
-        uint32_t op = read32(pc);
-        fault_opcode = op;
-        if (faulted) return 0;
+        BoardBus bus{*this};
+        return execute(bus);
+    }
+
+    // Execute one instruction and return its cycles. A local bus covers a
+    // part of the address space only. There an instruction that needs more
+    // returns 0 and leaves no trace: unsupported operations, waits and every
+    // access that bus.reaches() declines are left to step().
+    template<class Bus>
+    unsigned execute(Bus &bus) {
+        const uint32_t pc = r[15];
+        if (!bus.reaches(pc, 4)) return 0;
+        if constexpr (!Bus::local) instruction_pc = pc;
+        const uint32_t op = bus.fetch(pc);
+        if constexpr (!Bus::local) {
+            fault_opcode = op;
+            if (faulted) return 0;
+        }
+        const auto refuse = [this](const char *reason) {
+            if constexpr (!Bus::local) {
+                faulted = true;
+                fault_reason = reason;
+            }
+            return 0u;
+        };
 
         uint32_t next_pc = pc + 4;
         bool pc_written = false;
@@ -129,6 +178,7 @@ public:
             uint32_t cls = (op >> 25) & 7u;
             if (cls == 0x7 && ((op >> 24) & 1u)) {
                 // SWI (used as deterministic low-power standby wait)
+                if constexpr (Bus::local) return 0;
                 is_wait = true;
             } else if (cls == 0x5) {
                 // Branch B / BL
@@ -149,23 +199,22 @@ public:
                 uint32_t base = r[rn];
                 if (!list || rn == 15 || (base & 3u) || (op & (1u << 22)) ||
                     (wb && (list & (1u << rn)))) {
-                    faulted = true;
-                    fault_reason = "unsupported_arm_block_transfer";
-                    return 0;
+                    return refuse("unsupported_arm_block_transfer");
                 }
                 block_words = std::popcount(list);
                 uint32_t size = 4u * block_words;
                 uint32_t address = up ? base + (pre ? 4u : 0u) : base - size + (pre ? 0u : 4u);
+                if (!bus.reaches(address, size)) return 0;
                 // Consume only selected registers, still in ascending bus order.
                 for (; list; list &= list - 1) {
                     const unsigned reg = std::countr_zero(list);
                     if (load) {
-                        uint32_t word = read32(address);
+                        uint32_t word = bus.read32(address);
                         if (faulted) return 0;
                         r[reg] = reg == 15 ? (word & ~3u) : word;
                         if (reg == 15) pc_written = true;
                     } else {
-                        write32(address, reg == 15 ? pc + 12u : r[reg]);
+                        bus.write32(address, reg == 15 ? pc + 12u : r[reg]);
                         if (faulted) return 0;
                     }
                     address += 4;
@@ -183,21 +232,20 @@ public:
                 uint32_t rd = (op >> 12) & 0xFu;
                 uint32_t base = (rn == 15) ? (pc + 8) : r[rn];
                 if (is_reg && ((op & 0x10u) || (op & 0xFu) == 15)) {
-                    faulted = true;
-                    fault_reason = "unsupported_arm_address_shift";
-                    return 0;
+                    return refuse("unsupported_arm_address_shift");
                 }
                 bool carry = (cpsr & 0x20000000u) != 0;
                 uint32_t off = is_reg ? shift(r[op & 15u], (op >> 5) & 3u, (op >> 7) & 31u, false, carry)
                                       : (op & 0xFFFu);
                 uint32_t ea = pre ? (up ? base + off : base - off) : base;
+                if (!bus.reaches(ea, byte ? 1 : 4)) return 0;
                 if (load) {
-                    r[rd] = byte ? static_cast<uint32_t>(read8(ea)) : read32(ea);
+                    r[rd] = byte ? bus.read8(ea) : bus.read32(ea);
                     if (rd == 15) pc_written = true;
                 } else {
                     uint32_t val = (rd == 15) ? (pc + 8) : r[rd];
-                    if (byte) write8(ea, static_cast<uint8_t>(val & 0xFF));
-                    else write32(ea, val);
+                    if (byte) bus.write8(ea, static_cast<uint8_t>(val & 0xFF));
+                    else bus.write32(ea, val);
                 }
                 if (!pre || wb) {
                     r[rn] = up ? base + off : base - off;
@@ -207,9 +255,7 @@ public:
                 uint32_t rs = (op >> 8) & 15u, rm = op & 15u;
                 bool accumulate = (op & (1u << 21)) != 0;
                 if (rd == 15 || rn == 15 || rs == 15 || rm == 15 || rd == rm || (!accumulate && rn)) {
-                    faulted = true;
-                    fault_reason = "unsupported_arm_multiply_operands";
-                    return 0;
+                    return refuse("unsupported_arm_multiply_operands");
                 }
                 r[rd] = r[rm] * r[rs] + (accumulate ? r[rn] : 0u);
                 if (op & (1u << 20)) set_nz(r[rd]);
@@ -219,9 +265,7 @@ public:
                 unsigned rs = op >> 8 & 15, rm = op & 15;
                 if (hi == 15 || lo == 15 || rs == 15 || rm == 15 ||
                     hi == lo || hi == rm || lo == rm) {
-                    faulted = true;
-                    fault_reason = "unsupported_arm_long_multiply_operands";
-                    return 0;
+                    return refuse("unsupported_arm_long_multiply_operands");
                 }
                 uint64_t product = (op & (1u << 22))
                     ? uint64_t(int64_t(int32_t(r[rm])) * int32_t(r[rs]))
@@ -241,25 +285,22 @@ public:
                 if ((!pre && write) || (rn == 15 && (!pre || write)) || rd == 15 ||
                     ((!pre || write) && rd == rn) || (!load && kind != 1) ||
                     (!imm && (rm == 15 || (op & 0xf00)))) {
-                    faulted = true;
-                    fault_reason = "unsupported_arm_extra_transfer";
-                    return 0;
+                    return refuse("unsupported_arm_extra_transfer");
                 }
                 const uint32_t off = imm ? ((op >> 4 & 0xf0) | rm) : r[rm];
                 const uint32_t base = rn == 15 ? pc + 8 : r[rn];
                 const uint32_t next = (op & (1u << 23)) ? base + off : base - off;
                 const uint32_t addr = pre ? next : base;
                 if (kind != 2 && (addr & 1)) {
-                    faulted = true;
-                    fault_reason = "unaligned_arm_halfword";
-                    return 0;
+                    return refuse("unaligned_arm_halfword");
                 }
+                if (!bus.reaches(addr, kind == 2 ? 1 : 2)) return 0;
                 if (load) {
-                    uint32_t value = kind == 2 ? uint32_t(int8_t(read8(addr))) : read16(addr);
+                    uint32_t value = kind == 2 ? uint32_t(int8_t(bus.read8(addr))) : bus.read16(addr);
                     if (faulted) return 0;
                     r[rd] = kind == 3 ? uint32_t(int16_t(value)) : value;
                 } else {
-                    write16(addr, uint16_t(r[rd]));
+                    bus.write16(addr, uint16_t(r[rd]));
                     if (faulted) return 0;
                 }
                 if (!pre || write) r[rn] = next;
@@ -276,9 +317,7 @@ public:
                 // encodings instead of treating them as arithmetic instructions.
                 if ((test && !set_flags) || (!test && set_flags && rd == 15) ||
                     (reg_shift && ((op & 0x80) || ((op >> 8) & 15u) == 15))) {
-                    faulted = true;
-                    fault_reason = "unsupported_arm_dp";
-                    return 0;
+                    return refuse("unsupported_arm_dp");
                 }
                 uint32_t visible_pc = pc + (reg_shift ? 12u : 8u);
                 uint32_t lhs = rn == 15 ? visible_pc : r[rn];
@@ -328,12 +367,16 @@ public:
                     if (rd == 15) pc_written = true;
                 }
             } else {
-                faulted = true;
-                fault_reason = "unsupported_arm_opcode";
+                return refuse("unsupported_arm_opcode");
             }
         }
 
-        if (faulted) return 0;
+        if constexpr (Bus::local) {
+            instruction_pc = pc;
+            fault_opcode = op;
+        } else if (faulted) {
+            return 0;
+        }
         if (!pc_written) r[15] = next_pc;
         ++instructions;
         unsigned elapsed = is_wait ? standby_cycles : 2u + block_words;

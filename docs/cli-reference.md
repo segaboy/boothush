@@ -56,6 +56,7 @@ explains the stop reasons and capture timing.
 | `--idle-labels FILE` | Load only the polling ranges from a dashboard labels file. |
 | `--idle-range CPU:BEGIN:END` | Specify a half-open instruction address range. Repeat for different active CPU IDs. |
 | `--skip-audio`, `--skip-video`, `--skip-media` | Suppress audio work, defer paired video composition, or request both. The report records `warp.skip_audio` and `warp.skip_video`. |
+| `--single-steps` | Dispatch every instruction by itself. The result is the same and the run is slower. See the [operator guide](idea0002-operator-guide.md#checking-scheduling-and-video-optimizations). |
 | `--video-rgb FILE` | Write consecutive headerless RGB24 samples at the board's output dimensions. Defaults to 60 Hz. |
 | `--video-rgb-256` | Resample the `--video-rgb` stream to 256 × 224 using the comparison mapping. |
 | `--compare-snes DIR` | Compare timed samples against `DIR/frames.rgb` during the run. Requires 60 Hz. |

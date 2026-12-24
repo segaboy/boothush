@@ -148,7 +148,9 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_aica.py")
     add_test(NAME machine_play_axes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_play_axes.py")
-    set_tests_properties(machine_media machine_aica machine_play_axes PROPERTIES TIMEOUT 90
+    add_test(NAME machine_single_steps COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_single_steps.py")
+    set_tests_properties(machine_media machine_aica machine_play_axes machine_single_steps PROPERTIES TIMEOUT 90
         ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>;BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
     set_tests_properties(machine_aux PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     foreach(suite IN ITEMS examples player sdk validation cartridge dual_video)
@@ -248,7 +250,7 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_pvr_tiles_test PRIVATE -static)
     endif()
     add_test(NAME board_pvr_tiles COMMAND boothush_pvr_tiles_test)
-    foreach(suite IN ITEMS perf_graphics arm_perf19 aica)
+    foreach(suite IN ITEMS perf_graphics arm_perf19 arm_local_run aica)
         add_executable(boothush_${suite}_test tests/test_${suite}.cpp)
         target_compile_features(boothush_${suite}_test PRIVATE cxx_std_20)
         target_include_directories(boothush_${suite}_test PRIVATE src)

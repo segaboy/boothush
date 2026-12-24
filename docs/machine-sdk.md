@@ -117,7 +117,8 @@ Both `run` and `run_cartridge` accept these additional keyword arguments.
 - Set `warp_idle=True` with `idle_labels=path` or
   `idle_ranges=[(cpu_id, begin, end)]`. Use [polling loop addresses](idle-profile.md)
   from this build. `skip_audio=True`, `skip_video=True` and `skip_media=True`
-  request the corresponding headless options.
+  request the corresponding headless options. `single_steps=True` runs
+  every instruction by itself, for the same result in more time.
 - Set `video_rgb=path` for a raw RGB24 recording and
   `video_rgb_256=True` for 256 × 224 output. For a live comparison,
   pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
