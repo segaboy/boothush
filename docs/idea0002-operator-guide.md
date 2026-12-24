@@ -78,7 +78,9 @@ and its bus waits, the scheduler updates only the comparisons on that
 processor's path through a tournament tree. For 16 continuously active
 masters that takes four comparisons instead of 15. The SH-4 is considered
 separately because a different master can hold it in reset or change its
-start time. No guest instructions or device ticks are skipped.
+start time. No guest instructions or device ticks are skipped. The
+[shortcuts](#checking-scheduling-and-video-optimizations) that save host
+time give the same result.
 
 ## Custom machine evidence
 
@@ -424,6 +426,25 @@ equal clocks. Page lookup and direct ARM video writes retain mapped bounds,
 clock ordering and activity accounting. The PS1 rasterizer reduces repeated
 palette and dither work. The PVR2 compositor skips transparent RGB565 runs
 while charging the guest for the same display reads.
+
+An ARM program can run ahead of bus order in a memory that the board maps for
+its processor and nothing else, such as the 16 KB of the ST018. It goes on as
+long as it needs only its registers and this memory. It ends at any other
+access, wait or unsupported instruction, before the next input, picture,
+sound or media event, and at the instruction budget. When a fault, a
+published picture with statistics or an earlier media event comes first, the
+board takes back the instructions that are not due yet. A processor that
+drives a sound device never runs ahead. With `--warp-idle` none does.
+
+Sound devices whose samples do not depend on how their clock cycles are
+divided advance in batches, and before every access to their registers.
+
+`--single-steps` dispatches every instruction by itself. The report, the
+evidence and the activity file stay the same, so use it to rule out the
+running ahead when a result looks wrong. `tests/test_single_steps.py`
+compares both ways at deadlines, instruction budgets, faults and pictures,
+with two processors that depend on each other's timing. The
+`board_arm_local_run` test does the same for random programs without a board.
 
 Run these checks from the worktree with a guest-only build in out/arm.
 

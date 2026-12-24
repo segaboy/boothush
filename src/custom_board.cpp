@@ -16,6 +16,7 @@
 #include "board_cpu6502.h"
 #include "board_gb.h"
 #include "board_json.h"
+#include "board_local_run.h"
 #include "board_memory.h"
 #include "board_mips.h"
 #include "board_rsp.h"
@@ -148,6 +149,7 @@ struct AddrWindow {
     uint32_t wait_states = 0;
     bool master_endian_registers = false;
     CartridgeBus::Kind cartridge = CartridgeBus::Kind::None;
+    bool sound = false; // Leads to a device with batched ticks.
 
     // The unmarked v1-v5 bridges put low bytes/words at low offsets even on
     // big-endian masters. A native bridge reverses subregister lanes only.
@@ -338,11 +340,14 @@ public:
 
     uint64_t instructions = 0;
     uint64_t wait_cycles = 0;
-    uint32_t last_pc = 0;
+    uint32_t instruction_pc = 0;
+    static constexpr bool faulted = false; // A bus fault stops the board instead.
+    static constexpr const char *fault_reason = nullptr;
 
     ExtraCpu *sampled = nullptr;
     void reset_cpu();
-    unsigned step_one();
+    unsigned step();
+    void bind_memory(bool warping);
     void bind_write_counter(uint64_t *w) { ram_.set_writes(w); }
     uint64_t idle_rom_end = UINT64_MAX;
     const AddrWindow *idle_rom_window = nullptr;
@@ -365,9 +370,28 @@ private:
     void write32(moira::u32 addr, moira::u32 val) const override;
 };
 
-// Bind each routed stem to one clock once at load time. This also avoids
-// repeated string searches across every chip type on each CPU instruction.
-using AudioTicks = std::vector<std::function<void(unsigned)>>;
+// The sound devices that one processor's clock drives, bound once at load
+// time. Most of them give the same samples however the cycles are divided
+// into ticks. They are only advanced now and then, and before anything reads
+// or writes their registers. A device whose output samples see the end of a
+// tick needs one for each instruction.
+struct SoundTicks {
+    using Tick = std::function<void(unsigned)>;
+    std::vector<Tick> each, batched;
+    uint64_t waiting = 0;
+
+    bool empty() const { return each.empty() && batched.empty(); }
+    void advance(uint64_t cycles) {
+        for (auto &tick : each) tick(static_cast<unsigned>(cycles));
+        waiting += cycles;
+        if (waiting >= 65536) flush();
+    }
+    void flush() {
+        const auto cycles = static_cast<unsigned>(waiting);
+        waiting = 0;
+        if (cycles) for (auto &tick : batched) tick(cycles);
+    }
+};
 
 struct ExtraCpu {
     std::string instance_id;
@@ -375,7 +399,7 @@ struct ExtraCpu {
     RationalClock clock{0, 1000000};
     bool active = false;
     bool big_endian = false;
-    AudioTicks audio_ticks;
+    SoundTicks sound;
     // Runs from this CPU's clock, also while the host skips sound, because
     // the guest can read the channels' positions and the timers.
     AicaSampler *sampler = nullptr;
@@ -388,6 +412,7 @@ struct ExtraCpu {
     std::unique_ptr<CpuSh4> sh;
     std::unique_ptr<CpuArm32> arm;
     FlatMemory ram;
+    bool direct = false; // Reaches plain memory through ram.
     // Only the first byte of a plain, readable worker latch can take
     // this path. All writes still use the ordinary traced transaction.
     SimpleMailbox *poll_port = nullptr;
@@ -427,22 +452,39 @@ struct ExtraCpu {
     std::unique_ptr<CpuTlcs900h> tlcs900h;
     std::unique_ptr<CpuSuperFx> superfx;
 
+    enum class Core : uint8_t {
+        None, M68k, Rsp, Jag, Mips, Sh, Arm, Z80, C6502, Lr35902, V30mz, C8048, Cp1610, Tlcs900h, SuperFx
+    };
+    Core core = Core::None; // Known once an image starts the processor.
+    Core installed() const {
+        return m68k ? Core::M68k : rsp ? Core::Rsp : jag ? Core::Jag : mips ? Core::Mips : sh ? Core::Sh :
+               arm ? Core::Arm : z80 ? Core::Z80 : c6502 ? Core::C6502 : lr35902 ? Core::Lr35902 :
+               v30mz ? Core::V30mz : c8048 ? Core::C8048 : cp1610 ? Core::Cp1610 :
+               tlcs900h ? Core::Tlcs900h : superfx ? Core::SuperFx : Core::None;
+    }
+    template<class F>
+    auto visit(F &&use) const {
+        switch (core == Core::None ? installed() : core) {
+        case Core::M68k: return use(*m68k);
+        case Core::Rsp: return use(*rsp);
+        case Core::Jag: return use(*jag);
+        case Core::Mips: return use(*mips);
+        case Core::Sh: return use(*sh);
+        case Core::Arm: return use(*arm);
+        case Core::Z80: return use(*z80);
+        case Core::C6502: return use(*c6502);
+        case Core::Lr35902: return use(*lr35902);
+        case Core::V30mz: return use(*v30mz);
+        case Core::C8048: return use(*c8048);
+        case Core::Cp1610: return use(*cp1610);
+        case Core::Tlcs900h: return use(*tlcs900h);
+        case Core::SuperFx: return use(*superfx);
+        case Core::None: break;
+        }
+        return decltype(use(*arm)){};
+    }
     uint32_t current_pc() const {
-        if (m68k) return m68k->last_pc;
-        if (rsp) return rsp->instruction_pc;
-        if (jag) return jag->instruction_pc;
-        if (mips) return mips->instruction_pc;
-        if (sh) return sh->instruction_pc;
-        if (arm) return arm->instruction_pc;
-        if (z80) return z80->instruction_pc;
-        if (c6502) return c6502->instruction_pc;
-        if (lr35902) return lr35902->instruction_pc;
-        if (v30mz) return v30mz->instruction_pc;
-        if (c8048) return c8048->instruction_pc;
-        if (cp1610) return cp1610->instruction_pc;
-        if (tlcs900h) return tlcs900h->instruction_pc;
-        if (superfx) return superfx->instruction_pc;
-        return 0;
+        return visit([](auto &cpu) { return uint32_t{cpu.instruction_pc}; });
     }
     uint32_t live_pc() const {
         if (m68k) return m68k->getPC();
@@ -479,54 +521,25 @@ struct ExtraCpu {
         return 0;
     }
     bool faulted() const {
-        if (rsp) return rsp->faulted;
-        if (jag) return jag->faulted;
-        if (mips) return mips->faulted;
-        if (sh) return sh->faulted;
-        if (arm) return arm->faulted;
-        if (z80) return z80->faulted;
-        if (c6502) return c6502->faulted;
-        if (lr35902) return lr35902->faulted;
-        if (v30mz) return v30mz->faulted;
-        if (c8048) return c8048->faulted;
-        if (cp1610) return cp1610->faulted;
-        if (tlcs900h) return tlcs900h->faulted;
-        if (superfx) return superfx->faulted;
-        return false;
+        return visit([](auto &cpu) { return bool{cpu.faulted}; });
     }
     const char *fault_reason() const {
-        if (rsp && rsp->fault_reason) return rsp->fault_reason;
-        if (jag && jag->fault_reason) return jag->fault_reason;
-        if (mips && mips->fault_reason) return mips->fault_reason;
-        if (sh && sh->fault_reason) return sh->fault_reason;
-        if (arm && arm->fault_reason) return arm->fault_reason;
-        if (z80 && z80->fault_reason) return z80->fault_reason;
-        if (c6502 && c6502->fault_reason) return c6502->fault_reason;
-        if (lr35902 && lr35902->fault_reason) return lr35902->fault_reason;
-        if (v30mz && v30mz->fault_reason) return v30mz->fault_reason;
-        if (c8048 && c8048->fault_reason) return c8048->fault_reason;
-        if (cp1610 && cp1610->fault_reason) return cp1610->fault_reason;
-        if (tlcs900h && tlcs900h->fault_reason) return tlcs900h->fault_reason;
-        if (superfx && superfx->fault_reason) return superfx->fault_reason;
-        return "cpu_fault";
+        const char *reason = visit([](auto &cpu) { return static_cast<const char *>(cpu.fault_reason); });
+        return reason ? reason : "cpu_fault";
     }
     unsigned step() {
-        if (m68k) return m68k->step_one();
-        if (rsp) return rsp->step();
-        if (jag) return jag->step();
-        if (mips) return mips->step();
-        if (sh) return sh->step();
-        if (arm) return arm->step();
-        if (z80) return z80->step();
-        if (c6502) return c6502->step();
-        if (lr35902) return lr35902->step();
-        if (v30mz) return v30mz->step();
-        if (c8048) return c8048->step();
-        if (cp1610) return cp1610->step();
-        if (tlcs900h) return tlcs900h->step();
-        if (superfx) return superfx->step();
-        return 0;
+        return visit([](auto &cpu) { return static_cast<unsigned>(cpu.step()); });
     }
+
+    // Where the scheduler has this processor, and its declared idle range.
+    int slot = -1;
+    size_t leaf = 0;
+    IdleProfile *profile = nullptr;
+    // Set for a processor with a memory of its own. The stretch ends before
+    // the board's next event, here in this processor's cycles.
+    std::unique_ptr<ArmLocalRun> ahead;
+    uint64_t event_ns = 0, event_cycles = 0;
+    uint64_t *stores = nullptr;
 };
 
 class CustomBoardMachine {
@@ -615,7 +628,8 @@ public:
     std::map<std::string, Vrc6Audio> vrc6_audios;
     std::map<std::string, OpllYm2413Audio> opll_audios;
     std::map<std::string, DpcPitfallAudio> dpc_audios;
-    AudioTicks nes_audio_ticks, atari_audio_ticks, m68k_audio_ticks;
+    SoundTicks m68k_sound, atari_sound, nes_sound, z80_sound;
+    SoundTicks nes_apu_clock; // Runs without sound too, the guest reads its status.
     RationalClock direct_nes_clock{0, 1789773};
     std::map<std::string, const RationalClock *> audio_clocks;
     // A stereo board mixes two channels, left first. Its mono sources go to
@@ -1655,7 +1669,7 @@ public:
     }
 
     uint32_t current_master_pc(const std::string &master) const {
-        if (master == m68k_id && m68k) return m68k->last_pc;
+        if (master == m68k_id && m68k) return m68k->instruction_pc;
         if (master == cpu_6507_id) return cpu_6507.instruction_pc;
         if (master == cpu_nes_id) return cpu_nes.instruction_pc;
         if (master == spc700_id) return spc700.instruction_pc;
@@ -1714,6 +1728,7 @@ public:
         }
 
         waits_out = w->wait_states;
+        if (w->sound) flush_sound();
         if (w->via_id == "board.addr_decoder_m68k") ++decoder_transactions;
         // A timer-only wait may run ahead of an active peer. Every other
         // decoded read disqualifies it, even one with no side effects.
@@ -2083,6 +2098,7 @@ public:
         ++play_frames;
         last_publish_ns = now_ns;
         record_trace(now_ns, w.master_id, w.target_id, "present", pc, addr, val, width, waits);
+        if (activity_view || !probes.empty() || !jobs.empty()) settle(dispatched);
         for (auto &probe : probes) probe.second.sample();
         for (auto &job : jobs) job.second.sample(now_ns);
         if (activity_view) activity_view->activity(activity_frame(now_ns));
@@ -2123,6 +2139,7 @@ public:
         }
 
         waits_out = w->wait_states;
+        if (w->sound) flush_sound();
         ++step_bus_writes;
         if (warp_idle && !is_output_only_target(w->target_id)) ++step_wake_writes;
         if (w->via_id == "board.addr_decoder_m68k") ++decoder_transactions;
@@ -2705,7 +2722,7 @@ public:
     }
 
     bool bind_audio(const std::string &master, const std::string &id, const RationalClock &clock,
-                    AudioTicks &ticks, std::string &err) {
+                    SoundTicks &ticks, std::string &err) {
         const auto &windows = master_windows[master];
         const bool genesis_byte_port = master != m68k_id &&
             (id == "genesis.fm_ym2612" || id == "genesis.psg_sn76489");
@@ -2735,16 +2752,16 @@ public:
             return true;
         }
         if (id == "genesis.fm_ym2612") {
-            ticks.emplace_back([this, hz](unsigned n) { ym2612.tick(n, hz, kAudioSampleRate); });
+            ticks.batched.emplace_back([this, hz](unsigned n) { ym2612.tick(n, hz, kAudioSampleRate); });
             return true;
         }
         if (id == "genesis.psg_sn76489") {
-            ticks.emplace_back([this, hz](unsigned n) { psg.tick(n, hz, kAudioSampleRate); });
+            ticks.batched.emplace_back([this, hz](unsigned n) { psg.tick(n, hz, kAudioSampleRate); });
             return true;
         }
         if (master == m68k_id) {
             if (id == "atari2600.tia_audio") {
-                ticks.emplace_back([this, hz](unsigned n) { tia.tick_audio(n, hz, kAudioSampleRate); });
+                ticks.each.emplace_back([this, hz](unsigned n) { tia.tick_audio(n, hz, kAudioSampleRate); });
                 return true;
             }
             if (id == "snes.dsp_sdsp") {
@@ -2755,7 +2772,7 @@ public:
                 }
                 spc700.aram = it->second.data.data();
                 spc700.dsp.reset();
-                ticks.emplace_back([this, hz](unsigned n) { spc700.dsp.tick(n, spc700.aram, hz, kAudioSampleRate); });
+                ticks.each.emplace_back([this, hz](unsigned n) { spc700.dsp.tick(n, spc700.aram, hz, kAudioSampleRate); });
                 return true;
             }
             if (id == "nes.apu_2a03" && nes_apu_present) {
@@ -2767,7 +2784,7 @@ public:
                 // APU timers run at NTSC CPU rate even when no 2A03 is
                 // executing. Count only whole elapsed APU clocks.
                 audio_clocks.at(id) = &direct_nes_clock;
-                ticks.emplace_back([this, hz, phase = uint64_t{0}](unsigned n) mutable {
+                ticks.batched.emplace_back([this, hz, phase = uint64_t{0}](unsigned n) mutable {
                     phase += n * direct_nes_clock.hz;
                     auto whole = static_cast<unsigned>(phase / hz);
                     phase %= hz;
@@ -2780,7 +2797,7 @@ public:
         auto bind = [&](auto &pool) {
             auto it = pool.find(id);
             if (it == pool.end()) return false;
-            ticks.emplace_back([dev = &it->second, hz = clock.hz](unsigned cycles) {
+            ticks.batched.emplace_back([dev = &it->second, hz = clock.hz](unsigned cycles) {
                 dev->tick(cycles, hz, kAudioSampleRate);
             });
             return true;
@@ -2789,7 +2806,7 @@ public:
             bind(ay_psgs) || bind(wave_psgs) || bind(mikey_audios) || bind(o2_audios) ||
             bind(dsp_audios) || bind(vrc6_audios) || bind(opll_audios) || bind(dpc_audios)) return true;
         if (auto it = extra_tias.find(id); it != extra_tias.end()) {
-            ticks.emplace_back([dev = &it->second, hz = clock.hz](unsigned cycles) {
+            ticks.each.emplace_back([dev = &it->second, hz = clock.hz](unsigned cycles) {
                 dev->tick_audio(cycles, hz, kAudioSampleRate);
             });
             return true;
@@ -3180,13 +3197,15 @@ public:
                     return false;
                 }
                 ExtraCpu *ec = it->second.get();
+                ec->core = ec->installed();
                 // v11 also binds plain MIPS and SH-2 memory to the underlying
                 // banks. Preserve all clock boundaries, waits and bus faults.
                 if (ec->poll_wait_cycles || ec->z80 || ec->lr35902 || ec->c6502 || (ec->arm && !ec->big_endian) ||
                     ((ec->mips || ec->sh || ec->v30mz || ec->superfx || ec->tlcs900h || ec->c8048 || ec->cp1610)
                      && lock_doc.at("guest_abi").at("version").as_int() >= 11)) {
                     const auto &windows = master_windows[cid];
-                    ec->ram.init(windows, banks, write_counter(ec->instance_id));
+                    ec->direct = true;
+                    bind_memory(*ec, warp_idle);
                     for (const auto &w : windows) {
                         auto port = extra_mailboxes.find(w.target_id);
                         if (port == extra_mailboxes.end() || !plain_poll(w)) continue;
@@ -3203,7 +3222,7 @@ public:
                 uint32_t entry = static_cast<uint32_t>(img.at("entry_pc").as_u64(0));
                 uint32_t sp = static_cast<uint32_t>(img.at("init_sp").as_u64(0));
                 if (img.has("paired_audio_id")) {
-                    if (!bind_audio(cid, img.at("paired_audio_id").as_string(), ec->clock, ec->audio_ticks, err))
+                    if (!bind_audio(cid, img.at("paired_audio_id").as_string(), ec->clock, ec->sound, err))
                         return false;
                 }
                 if (img.has("extra_audio_ids")) {
@@ -3212,7 +3231,7 @@ public:
                         return false;
                     }
                     for (const auto &aid : img.at("extra_audio_ids").as_array()) {
-                        if (!bind_audio(cid, aid.as_string(), ec->clock, ec->audio_ticks, err)) return false;
+                        if (!bind_audio(cid, aid.as_string(), ec->clock, ec->sound, err)) return false;
                     }
                 }
                 if (ec->rsp || ec->jag) {
@@ -3360,6 +3379,7 @@ public:
                     ec->active = true;
                 } else if (ec->backend_kind == "m68000_moira") {
                     ec->m68k = std::make_unique<BoardM68k>(*this, ec->instance_id);
+                    ec->core = ExtraCpu::Core::M68k;
                     if (ec->poll_wait_cycles) ec->m68k->sampled = ec;
                     ec->m68k->reset_cpu();
                     ec->active = true;
@@ -3422,6 +3442,7 @@ public:
                         uint32_t w = 0; bus_write(ec->instance_id, a, 4, v, be, w);
                         ec->clock.cycles += w; if (fault.active) { ec->arm->faulted = true; ec->arm->fault_reason = fault.code.c_str(); }
                     };
+                    ec->arm->plain = &ec->ram;
                     ec->arm->reset(entry, sp, be);
                     ec->arm->standby_cycles = sleep_cycles;
                     ec->active = true;
@@ -3492,18 +3513,18 @@ public:
         // A cartridge's timeline begins at reset, including all silence before
         // the first guest write. A register access cannot start a new clock.
         if (cpu_6507_active && dpc_audios.count("atari2600.addon_dpc") &&
-            !bind_audio(cpu_6507_id, "atari2600.addon_dpc", cpu_6507_clock, atari_audio_ticks, err))
+            !bind_audio(cpu_6507_id, "atari2600.addon_dpc", cpu_6507_clock, atari_sound, err))
             return false;
         if (cpu_nes_active) {
             for (const auto &id : nes_audio) {
-                if (!bind_audio(cpu_nes_id, id, cpu_nes_clock, nes_audio_ticks, err)) return false;
+                if (!bind_audio(cpu_nes_id, id, cpu_nes_clock, nes_sound, err)) return false;
             }
             for (const auto &w : master_windows[cpu_nes_id]) {
                 if (!w.allow_write || (!vrc6_audios.count(w.target_id) && !opll_audios.count(w.target_id) &&
                     !ay_psgs.count(w.target_id) && !wave_psgs.count(w.target_id) && !dsp_audios.count(w.target_id)))
                     continue;
                 if (audio_clocks.count(w.target_id) && audio_clocks.at(w.target_id) == &cpu_nes_clock) continue;
-                if (!bind_audio(cpu_nes_id, w.target_id, cpu_nes_clock, nes_audio_ticks, err)) return false;
+                if (!bind_audio(cpu_nes_id, w.target_id, cpu_nes_clock, nes_sound, err)) return false;
             }
         }
         if (cpu_6507_active) audio_clocks.emplace("atari2600.tia_audio", &cpu_6507_clock);
@@ -3516,9 +3537,13 @@ public:
                     return false;
                 }
             }
+            z80_sound.batched.emplace_back([this](unsigned n) { ym2612.tick(n, z80_clock.hz, kAudioSampleRate); });
+            z80_sound.batched.emplace_back([this](unsigned n) { psg.tick(n, z80_clock.hz, kAudioSampleRate); });
         }
+        if (cpu_nes_active && nes_apu_active && audio_clocks.at("nes.apu_2a03") == &cpu_nes_clock)
+            nes_apu_clock.batched.emplace_back([this](unsigned n) { nes_apu.advance(n); });
         for (const auto &id : direct_audio) {
-            if (!bind_audio(m68k_id, id, m68k_clock, m68k_audio_ticks, err)) return false;
+            if (!bind_audio(m68k_id, id, m68k_clock, m68k_sound, err)) return false;
         }
         if (man.has("mix_q8")) {
             const auto &profile = man.at("mix_q8");
@@ -3563,7 +3588,36 @@ public:
             }
             if (!media.mount((base_dir / board_path_utf8(name)).lexically_normal(), sha, err)) return false;
         }
+        for (auto &[id, windows] : master_windows)
+            for (auto &w : windows) w.sound = audio_clocks.count(w.target_id) != 0;
+        for (auto *cpu : extra_cpu_order) if (cpu->active) bind_local_memory(*cpu);
         return true;
+    }
+
+    void bind_memory(ExtraCpu &cpu, bool warping) {
+        if (cpu.m68k) cpu.m68k->bind_memory(warping);
+        if (cpu.direct)
+            cpu.ram.init(master_windows[cpu.instance_id], banks, write_counter(cpu.instance_id),
+                         warping ? nullptr : &decoder_transactions);
+    }
+
+    // An ARM program may run ahead in a memory that the board maps for its
+    // processor alone. A route to that memory would mean a device, and a
+    // processor that drives sound has to keep step with its devices.
+    void bind_local_memory(ExtraCpu &cpu) {
+        if (!cpu.arm || !cpu.sound.empty() || cpu.sampler) return;
+        const auto memory = cpu.ram.window(cpu.arm->r[15]);
+        if (!memory.bank || memory.bank == player_ram || memory.size < 64) return;
+        const auto &bank = memory.bank->instance_id;
+        size_t mapped = 0;
+        for (const auto &[id, windows] : master_windows)
+            for (const auto &w : windows) mapped += w.target_id == bank || w.via_id == bank;
+        const auto &routes = lock_doc.at("routes").as_array();
+        const auto routed = [&](const JsonValue &route) {
+            return route.at("from_id").as_string() == bank || route.at("to_id").as_string() == bank;
+        };
+        if (mapped == 1 && std::none_of(routes.begin(), routes.end(), routed))
+            cpu.ahead = std::make_unique<ArmLocalRun>(*cpu.arm, memory);
     }
 
     // The image manifest chooses the memory. Only the host chooses the file.
@@ -3791,6 +3845,79 @@ public:
     };
 
     std::string run_loop(uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
+        BoardScheduler scheduler;
+        schedule = &scheduler;
+        const auto status = dispatch_loop(scheduler, max_ticks, timeout_ms, until_us);
+        settle(dispatched);
+        schedule = nullptr;
+        flush_sound();
+        return status;
+    }
+
+    void flush_sound() {
+        for (auto *clock : {&m68k_sound, &atari_sound, &nes_sound, &z80_sound, &nes_apu_clock}) clock->flush();
+        for (auto *cpu : extra_cpu_order) cpu->sound.flush();
+    }
+
+    // A place in bus order. Equal times follow the slots.
+    struct Dispatch {
+        RationalClock start;
+        int slot = -1;
+    };
+    Dispatch dispatched; // In progress, or the last one.
+    BoardScheduler *schedule = nullptr;
+    std::vector<ExtraCpu *> ahead; // Processors that can run ahead of it.
+    // Dispatch every instruction by itself. The result is the same, only slower.
+    bool single_steps = false;
+
+    void step_ahead(ExtraCpu &cpu, uint64_t next_event_ns, uint64_t instructions) {
+        if (cpu.event_ns != next_event_ns) {
+            cpu.event_ns = next_event_ns;
+            cpu.event_cycles = next_event_ns == UINT64_MAX ? UINT64_MAX
+                : mul_u64_div_ceil(next_event_ns, cpu.clock.hz, 1000000000ULL);
+        }
+        if (cpu.clock.cycles >= cpu.event_cycles) return;
+        auto &run = *cpu.ahead;
+        run.run(cpu.event_cycles - cpu.clock.cycles, instructions,
+                cpu.profile ? cpu.profile->begin : 0, cpu.profile ? cpu.profile->end : 0);
+        cpu.clock.cycles += run.cycles();
+        steps_completed += run.instructions();
+        if (cpu.profile) cpu.profile->other += run.cycles();
+    }
+
+    // Put every processor that passed this place in bus order back in front
+    // of it. Returns whether there was one.
+    bool settle(const Dispatch &place) {
+        bool moved = false;
+        for (auto *cpu : ahead) {
+            auto &run = *cpu->ahead;
+            if (!run.instructions()) continue;
+            const auto due = [&](const RationalClock &at) {
+                return cpu->slot < place.slot ? !RationalClock::less(place.start, at)
+                                              : RationalClock::less(at, place.start);
+            };
+            const uint64_t begin = cpu->clock.cycles - run.cycles();
+            if (due({begin + run.last_start(), cpu->clock.hz})) {
+                run.commit(cpu->stores);
+                continue;
+            }
+            moved = true;
+            cpu->clock.cycles = begin;
+            steps_completed -= run.instructions();
+            if (cpu->profile) cpu->profile->other -= run.cycles();
+            run.undo();
+            while (due(cpu->clock)) {
+                const auto cycles = cpu->step();
+                cpu->clock.cycles += cycles;
+                if (cpu->profile) cpu->profile->account(cpu->current_pc(), cycles);
+                ++steps_completed;
+            }
+            schedule->refresh(cpu->leaf);
+        }
+        return moved;
+    }
+
+    std::string dispatch_loop(BoardScheduler &scheduler, uint64_t max_ticks, uint32_t timeout_ms, uint64_t until_us) {
         std::vector<ExtraCpu *> active;
         for (auto *cpu : extra_cpu_order) if (cpu->active) active.push_back(cpu);
         // Bind once in scheduler slot order. No string lookup in the hot path.
@@ -3803,22 +3930,23 @@ public:
             for (const auto *id : {&m68k_id, &cpu_6507_id, &spc700_id, &cpu_nes_id, &sh4_id, &z80_id}) bind(*id);
             for (auto *cpu : active) bind(cpu->instance_id);
         }
-        BoardScheduler scheduler;
         if (m68k_active) scheduler.add(0, m68k_clock);
         if (cpu_6507_active) scheduler.add(1, cpu_6507_clock);
         if (spc700_active) scheduler.add(2, spc700_clock);
         if (cpu_nes_active) scheduler.add(3, cpu_nes_clock);
-        const BoardScheduler::Master resettable{4, &sh4_clock};
+        const BoardScheduler::Master resettable{4, &sh4_clock, 0};
         if (z80_active) scheduler.add(5, z80_clock);
         std::vector<BoardScheduler::Master> controlled;
         for (size_t i = 0; i < active.size(); ++i) {
             const int id = 6 + static_cast<int>(i);
-            if (active[i]->rsp || active[i]->jag) controlled.push_back({id, &active[i]->clock});
-            else scheduler.add(id, active[i]->clock);
+            active[i]->slot = id;
+            active[i]->profile = profiles.empty() ? nullptr : profiles[static_cast<size_t>(id)];
+            if (active[i]->rsp || active[i]->jag) controlled.push_back({id, &active[i]->clock, 0});
+            else active[i]->leaf = scheduler.add(id, active[i]->clock);
         }
         scheduler.start();
         gates_changed = true;
-        BoardScheduler::Master gated{-1, nullptr};
+        BoardScheduler::Master gated{-1, nullptr, 0};
         for (auto &[id, sampler] : samplers) sampler.recording = !skip_audio;
         const auto start = std::chrono::steady_clock::now();
         const auto deadline = start + std::chrono::milliseconds(timeout_ms);
@@ -3830,7 +3958,18 @@ public:
         const bool warping = warp_idle && !play_window && !profiles.empty();
         std::vector<WarpSlot> warp(warping ? profiles.size() : 0);
         std::vector<int> scheduled;
+        // A settled wait looks at the clocks of its peers and at every bus
+        // access. Both have to follow bus order step by step.
+        ahead.clear();
+        for (auto *cpu : active) if (cpu->ahead && !warping && !single_steps) {
+            cpu->stores = write_counter(cpu->instance_id);
+            cpu->event_ns = 0;
+            cpu->event_cycles = 0;
+            ahead.push_back(cpu);
+        }
         if (warping) {
+            if (m68k) m68k->bind_memory(true);
+            for (auto *cpu : active) bind_memory(*cpu, true);
             if (m68k) m68k->bind_write_counter(&store_counts[m68k_id]);
             if (z80_active) z80_ram.set_writes(&store_counts[z80_id]);
             if (cpu_6507_active) memory_6507.set_writes(&store_counts[cpu_6507_id]);
@@ -3864,7 +4003,7 @@ public:
                 ws.watched.assign(counts.begin(), counts.end());
                 // FlatMemory rejects overlapping windows. Restrict fast
                 // reads in a timer-only poll to the immutable boot ROM.
-                if (s == 0 && (skip_audio || m68k_audio_ticks.empty())) {
+                if (s == 0 && (skip_audio || m68k_sound.empty())) {
                     for (const auto &w : master_windows[ids[s]]) {
                         auto b = banks.find(w.target_id);
                         if (w.allow_read && !w.base && !w.bank_count && !w.bank_register &&
@@ -3929,21 +4068,27 @@ public:
                 if (sampler) sampler->tick(chunk, extra->clock.hz, kAudioSampleRate);
                 if (skip_audio) {
                     // Only what the guest can observe has to follow the clock.
-                } else if (s == 0) for (auto &tick : m68k_audio_ticks) tick(chunk);
-                else if (s == 5) {
-                    ym2612.tick(chunk, z80_clock.hz, kAudioSampleRate);
-                    psg.tick(chunk, z80_clock.hz, kAudioSampleRate);
-                } else for (auto &tick : extra->audio_ticks) tick(chunk);
+                } else if (s == 0) m68k_sound.advance(chunk);
+                else if (s == 5) z80_sound.advance(chunk);
+                else extra->sound.advance(chunk);
                 if (std::chrono::steady_clock::now() >= deadline) return false;
             }
             return true;
         };
         uint64_t writes_before = 0;
 
-        const bool tick_nes_apu = cpu_nes_active && nes_apu_active &&
-                                  audio_clocks.at("nes.apu_2a03") == &cpu_nes_clock;
-        for (uint64_t step = 0; step < max_ticks; ++step) {
-            if ((step & 0x3FF) == 0) {
+        bool running_ahead = !ahead.empty();
+        uint64_t last_step = steps_completed + max_ticks; // Jumps count against it.
+        unsigned until_check = 1;
+        for (;;) {
+            if (steps_completed >= last_step) {
+                // The budget counts instructions in bus order.
+                running_ahead = false;
+                if (!settle(dispatched)) return "tick_limit";
+                continue;
+            }
+            if (--until_check == 0) {
+                until_check = 1024;
                 auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - start).count();
                 if (elapsed_ms >= static_cast<int64_t>(timeout_ms)) {
@@ -3968,6 +4113,10 @@ public:
 
             const auto dispatch_ns = external ? best.to_ns() : scheduler.winner_ns();
             if (dispatch_ns >= next_event_ns) {
+                // A transfer can finish sooner than the event that a stretch
+                // was meant for. Every instruction before it comes first.
+                if (settle({{next_event_ns, 1000000000}, -1})) continue;
+                flush_sound();
                 // The capture interval is [0, deadline). No dispatch, input or
                 // video sampling at the first boundary at or beyond the deadline.
                 if (until_us && dispatch_ns >= until_us * 1000) {
@@ -4014,6 +4163,7 @@ public:
                 if (video_capture_fps > 0) next_event_ns = std::min(next_event_ns, next_video_capture_ns);
             }
 
+            dispatched = {best, chosen};
             const bool warp_slot = warping && !external && warp[size_t(chosen)].eligible;
             if (warp_slot) {
                 auto &ws = warp[size_t(chosen)];
@@ -4052,6 +4202,7 @@ public:
                             profiles[size_t(chosen)]->idle += delta;
                             ++warp_jumps;
                             warp_cycles += delta;
+                            --last_step;
                             scheduler.refresh();
                             continue;
                         }
@@ -4061,13 +4212,17 @@ public:
                 writes_before = step_bus_writes + *ws.own_stores;
             }
 
-            if (chosen == 0) {
-                unsigned cyc = m68k->step_one();
-                m68k_clock.cycles += cyc;
-                if (!skip_audio) for (auto &tick : m68k_audio_ticks) tick(cyc);
-            } else if (chosen == 1) {
-                const auto cpu_cycles = cpu_6507.step();
-                cpu_6507_clock.cycles += cpu_cycles;
+            ExtraCpu *extra = nullptr;
+            switch (chosen) {
+            case 0: {
+                const auto cycles = m68k->step();
+                m68k_clock.cycles += cycles;
+                if (!skip_audio) m68k_sound.advance(cycles);
+                break;
+            }
+            case 1: {
+                const auto cycles = cpu_6507.step();
+                cpu_6507_clock.cycles += cycles;
                 // Bus callbacks may already have advanced the master clock by
                 // wait states. Only charge them once, including for peripherals.
                 const auto elapsed = static_cast<unsigned>(cpu_6507_clock.cycles - best.cycles);
@@ -4075,51 +4230,60 @@ public:
                     riot.tick(elapsed);
                     if (!skip_audio) {
                         tia.tick_audio(elapsed, cpu_6507_clock.hz, kAudioSampleRate);
-                        for (auto &tick : atari_audio_ticks) tick(elapsed);
+                        atari_sound.advance(elapsed);
                     }
                 }
-            } else if (chosen == 2) {
-                unsigned cyc = spc700.step();
-                if (cyc > 0) spc700_clock.cycles += cyc;
-            } else if (chosen == 3) {
-                const auto cpu_cycles = cpu_nes.step();
-                cpu_nes_clock.cycles += cpu_cycles;
-                const auto elapsed = static_cast<unsigned>(cpu_nes_clock.cycles - best.cycles);
-                if (tick_nes_apu) nes_apu.advance(elapsed);
-                if (!skip_audio) for (auto &tick : nes_audio_ticks) tick(elapsed);
-            } else if (chosen == 4) {
-                unsigned cyc = sh4.step();
-                if (cyc > 0) sh4_clock.cycles += cyc;
-            } else if (chosen == 5) {
-                const auto cpu_cycles = z80.step();
-                z80_clock.cycles += cpu_cycles;
-                const auto elapsed = static_cast<unsigned>(z80_clock.cycles - best.cycles);
-                if (!skip_audio) {
-                    ym2612.tick(elapsed, z80_clock.hz, kAudioSampleRate);
-                    psg.tick(elapsed, z80_clock.hz, kAudioSampleRate);
-                }
-            } else if (chosen >= 6) {
-                ExtraCpu *ec = active[static_cast<size_t>(chosen - 6)];
-                const auto cpu_cycles = ec->step();
-                ec->clock.cycles += cpu_cycles;
-                const auto elapsed = static_cast<unsigned>(ec->clock.cycles - best.cycles);
-                if (ec->sampler) ec->sampler->tick(elapsed, ec->clock.hz, kAudioSampleRate);
-                if (!skip_audio) for (auto &tick : ec->audio_ticks) tick(elapsed);
-                if (ec->faulted() && !fault.active) {
-                    trigger_fault(ec->fault_reason(), ec->instance_id, ec->instance_id,
-                                  ec->instance_id, "exec", "extra CPU execution fault", ec->current_pc(),
-                                  ec->current_pc(), 1, ec->clock.to_ns());
+                break;
+            }
+            case 2: {
+                const auto cycles = spc700.step();
+                spc700_clock.cycles += cycles;
+                break;
+            }
+            case 3: {
+                const auto cycles = cpu_nes.step();
+                cpu_nes_clock.cycles += cycles;
+                const auto elapsed = cpu_nes_clock.cycles - best.cycles;
+                nes_apu_clock.advance(elapsed);
+                if (!skip_audio) nes_sound.advance(elapsed);
+                break;
+            }
+            case 4: {
+                const auto cycles = sh4.step();
+                sh4_clock.cycles += cycles;
+                break;
+            }
+            case 5: {
+                const auto cycles = z80.step();
+                z80_clock.cycles += cycles;
+                if (!skip_audio) z80_sound.advance(z80_clock.cycles - best.cycles);
+                break;
+            }
+            default: {
+                extra = active[static_cast<size_t>(chosen - 6)];
+                if (extra->ahead) extra->ahead->commit(extra->stores);
+                const auto cycles = extra->step();
+                extra->clock.cycles += cycles;
+                const auto elapsed = extra->clock.cycles - best.cycles;
+                if (extra->sampler)
+                    extra->sampler->tick(static_cast<unsigned>(elapsed), extra->clock.hz, kAudioSampleRate);
+                if (!skip_audio) extra->sound.advance(elapsed);
+                if (extra->faulted() && !fault.active) {
+                    trigger_fault(extra->fault_reason(), extra->instance_id, extra->instance_id,
+                                  extra->instance_id, "exec", "extra CPU execution fault", extra->current_pc(),
+                                  extra->current_pc(), 1, extra->clock.to_ns());
                     return "cpu_fault";
                 }
+            }
             }
 
             if (!profiles.empty() && profiles[chosen]) {
                 // The cores retain the instruction PC after step(). Use the
                 // selected clock's delta so MMIO and polling waits count once.
-                const uint32_t pc = chosen == 0 ? m68k->last_pc : chosen == 1 ? cpu_6507.instruction_pc :
+                const uint32_t pc = chosen == 0 ? m68k->instruction_pc : chosen == 1 ? cpu_6507.instruction_pc :
                     chosen == 2 ? spc700.instruction_pc : chosen == 3 ? cpu_nes.instruction_pc :
                     chosen == 4 ? sh4.instruction_pc : chosen == 5 ? z80.instruction_pc :
-                    active[size_t(chosen - 6)]->current_pc();
+                    extra->current_pc();
                 profiles[chosen]->account(pc, master.clock->cycles - best.cycles);
                 if (warp_slot) {
                     auto &ws = warp[size_t(chosen)];
@@ -4167,57 +4331,50 @@ public:
                 media.rearm = false;
             }
             ++steps_completed;
-            if (external) gates_changed = true;
-            else scheduler.refresh();
             if (fault.active) return "bus_fault";
-            if (cpu_6507_active && cpu_6507.faulted) {
-                trigger_fault(cpu_6507.fault_reason ? cpu_6507.fault_reason : "cpu_fault", cpu_6507_id, cpu_6507_id,
-                              cpu_6507_id, "exec", "6507 execution fault", cpu_6507.instruction_pc, cpu_6507.fault_address,
-                              1, cpu_6507_clock.to_ns());
-                return "cpu_fault";
-            }
-            if (cpu_nes_active && cpu_nes.faulted) {
-                trigger_fault(cpu_nes.fault_reason ? cpu_nes.fault_reason : "cpu_fault", cpu_nes_id, cpu_nes_id,
-                              cpu_nes_id, "exec", "6502 execution fault", cpu_nes.instruction_pc, cpu_nes.fault_address,
-                              1, cpu_nes_clock.to_ns());
-                return "cpu_fault";
-            }
-            if (spc700_active && spc700.faulted) {
-                trigger_fault(spc700.fault_reason ? spc700.fault_reason : "cpu_fault", spc700_id, spc700_id,
-                              spc700_id, "exec", "SPC700 execution fault", spc700.instruction_pc, spc700.instruction_pc,
-                              1, spc700_clock.to_ns());
-                return "cpu_fault";
-            }
-            if (sh4_active && sh4.faulted) {
-                trigger_fault(sh4.fault_reason ? sh4.fault_reason : "cpu_fault", sh4_id, sh4_id,
-                              sh4_id, "exec", "SH-4 execution fault", sh4.instruction_pc, sh4.instruction_pc,
-                              2, sh4_clock.to_ns());
-                return "cpu_fault";
-            }
-            if (z80_active && z80.faulted) {
-                trigger_fault(z80.fault_reason ? z80.fault_reason : "cpu_fault", z80_id, z80_id,
-                              z80_id, "exec", "Z80A execution fault", z80.instruction_pc, z80.instruction_pc,
-                              1, z80_clock.to_ns());
-                return "cpu_fault";
-            }
+            // The other processors have their own check above.
+            const auto stopped = [&](const auto &cpu, const std::string &id, const char *what,
+                                     uint32_t address, uint8_t width, const RationalClock &clock) {
+                if (!cpu.faulted) return false;
+                trigger_fault(cpu.fault_reason ? cpu.fault_reason : "cpu_fault", id, id, id, "exec", what,
+                              cpu.instruction_pc, address, width, clock.to_ns());
+                return true;
+            };
+            if ((chosen == 1 && stopped(cpu_6507, cpu_6507_id, "6507 execution fault",
+                                        cpu_6507.fault_address, 1, cpu_6507_clock)) ||
+                (chosen == 3 && stopped(cpu_nes, cpu_nes_id, "6502 execution fault",
+                                        cpu_nes.fault_address, 1, cpu_nes_clock)) ||
+                (chosen == 2 && stopped(spc700, spc700_id, "SPC700 execution fault",
+                                        spc700.instruction_pc, 1, spc700_clock)) ||
+                (chosen == 4 && stopped(sh4, sh4_id, "SH-4 execution fault",
+                                        sh4.instruction_pc, 2, sh4_clock)) ||
+                (chosen == 5 && stopped(z80, z80_id, "Z80A execution fault",
+                                        z80.instruction_pc, 1, z80_clock))) return "cpu_fault";
+            if (running_ahead && extra && extra->ahead) step_ahead(*extra, next_event_ns, last_step - steps_completed);
+            if (external) gates_changed = true;
+            else scheduler.refresh(master.index);
         }
-        return "tick_limit";
     }
 };
 
+void BoardM68k::bind_memory(bool warping) {
+    ram_.init(board_.master_windows[master_id_], board_.banks, board_.write_counter(master_id_),
+              warping ? nullptr : &board_.decoder_transactions);
+}
+
 void BoardM68k::reset_cpu() {
-    ram_.init(board_.master_windows[master_id_], board_.banks, board_.write_counter(master_id_));
+    bind_memory(board_.warp_idle);
     setModel(moira::Model::M68000);
     clock = 0;
     instructions = 0;
     wait_cycles = 0;
     moira::Moira::reset();
-    last_pc = getPC();
+    instruction_pc = getPC();
 }
 
-unsigned BoardM68k::step_one() {
+unsigned BoardM68k::step() {
     last_sync_cycles_ = 0;
-    last_pc = getPC();
+    instruction_pc = getPC();
     try {
         execute();
         ++instructions;
@@ -4403,7 +4560,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint64_t until_us = 0;
     uint32_t timeout_ms = 10000;
     uint32_t video_fps = 0;
-    bool warp_idle = false, skip_audio = false, skip_video = false;
+    bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
     uint64_t snes_stride = 0;
     std::string idle_labels, rgb_path, dump_dir, snes_report;
@@ -4438,6 +4595,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--skip-audio") skip_audio = true;
         else if (arg == "--skip-video") skip_video = true;
         else if (arg == "--skip-media") skip_audio = skip_video = true;
+        else if (arg == "--single-steps") single_steps = true;
         else if (arg == "--video-rgb-256") rgb_256 = true;
         else if (arg == "--snes-audio") snes_audio = true;
         else if (arg == "--snes-stride" && i + 1 < argc) {
@@ -4618,6 +4776,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     CustomBoardMachine machine;
     machine.warp_idle = warp_idle;
     machine.skip_audio = skip_audio;
+    machine.single_steps = single_steps;
     machine.skip_video = skip_video && evidence_dir.empty() && !capture_panel && !capture_stream;
     machine.track_activity = track_activity;
     machine.extended_audio = stem_seconds == 60;

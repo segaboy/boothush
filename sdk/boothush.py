@@ -268,7 +268,7 @@ class BootHush(CartridgeSDK):
             warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
             compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None,
-            save_file=None):
+            save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -286,7 +286,7 @@ class BootHush(CartridgeSDK):
         for flag, enabled in (("--strict-full", strict_full), ("--warp-idle", warp_idle),
                               ("--skip-audio", skip_audio), ("--skip-video", skip_video),
                               ("--skip-media", skip_media), ("--video-rgb-256", video_rgb_256),
-                              ("--snes-audio", snes_audio)):
+                              ("--snes-audio", snes_audio), ("--single-steps", single_steps)):
             if enabled:
                 args.append(flag)
         for cpu, begin, end in idle_ranges:

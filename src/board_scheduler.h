@@ -31,10 +31,15 @@ public:
     struct Master {
         int id;
         const RationalClock *clock;
+        size_t index = 0;
     };
 
     // Append in bus arbitration order. Lower IDs win equal rational times.
-    void add(int id, const RationalClock &clock) { masters_.push_back({id, &clock}); }
+    // Returns the index for refresh().
+    size_t add(int id, const RationalClock &clock) {
+        masters_.push_back({id, &clock, masters_.size()});
+        return masters_.size() - 1;
+    }
 
     void start() {
         leaves_ = std::bit_ceil(masters_.size());
@@ -50,7 +55,7 @@ public:
     }
 
     Master next(const Master *dynamic = nullptr) const {
-        if (winners_[1] == empty) return dynamic ? *dynamic : Master{-1, nullptr};
+        if (winners_[1] == empty) return dynamic ? *dynamic : Master{-1, nullptr, 0};
         const auto &winner = masters_[winners_[1] & mask_];
         if (dynamic) {
             const bool precedes = dynamic->id < winner.id
@@ -69,8 +74,11 @@ public:
         return masters_[winners_[1] & mask_].clock->to_ns();
     }
 
-    void refresh() {
-        const auto index = winners_[1] & mask_;
+    // The winner was dispatched and its clock moved on.
+    void refresh() { refresh(winners_[1] & mask_); }
+
+    // Any clock changed, also backwards.
+    void refresh(size_t index) {
         if (scaled_) {
             const auto &clock = *masters_[index].clock;
             const auto &scale = scales_[index];
