@@ -123,7 +123,8 @@ def smoke(bh, path, *, until_us=650_000, buttons=0):
 
 
 _KEYS = {"w": 1, "up": 1, "s": 2, "down": 2, "a": 4, "d": 8, "left": 16, "right": 32,
-         "e": 64, "f": 128, "control_l": 128, "r": 256}
+         "e": 64, "f": 128, "control_l": 128, "r": 256,
+         "shift_l": 1024, "shift_r": 1024, "b": 2048, "c": 4096, "q": 8192}
 
 
 def _buttons(held, mask):
@@ -194,7 +195,8 @@ def _window(tk, root, board, manifest, output):
         sound = current
         jump = "jump" if state.button_mask & 512 else "use"
         mode = "P resume" if paused else "P pause"
-        status.configure(text=f"WASD move   ·   ← → turn   ·   Space {jump}   ·   E use   ·   F fire\n"
+        more = "Shift hand brake   ·   B look back   ·   C camera   ·   Q display\n" if state.button_mask & 8192 else ""
+        status.configure(text=f"WASD move   ·   ← → turn   ·   Space {jump}   ·   E use   ·   F fire\n{more}"
                               f"R restart   ·   {mode}   ·   Esc close   ·   {sound}")
 
     def release(event=None):

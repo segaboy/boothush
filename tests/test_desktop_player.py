@@ -80,6 +80,9 @@ class DesktopPlayerTests(unittest.TestCase):
         self.assertEqual(player._buttons({"w", "up", "left", "f"}, 1023), 1 + 16 + 128)
         self.assertEqual(player._buttons({"r", "control_l", "other"}, 128), 128)
         self.assertEqual(player._buttons(set(), 1023), 0)
+        more = {"shift_l", "b", "c", "q"}  # Buttons of board v22.
+        self.assertEqual(player._buttons(more, 1023), 0)
+        self.assertEqual(player._buttons(more, 16383), 1024 + 2048 + 4096 + 8192)
 
     def test_simulated_window_loop_pauses_releases_and_closes(self):
         # Mock toolkit callbacks, with no Tk instance or host-device input.

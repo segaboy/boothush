@@ -28,7 +28,9 @@ then up while tinted, then stops. The guest publishes seven frames. The
 To play on Windows, explicitly request the window. Move with WASD, hold
 Space to change color and press Escape to close. Add `--gamepad` to opt in to
 XInput. The example is silent. The [v21 board](aica.md#analog-controls) also
-gives its ARM60 the stick and the triggers in fine steps.
+gives its ARM60 the stick and the triggers in fine steps. The
+[v22 board](mdec.md#four-more-buttons) adds a hand brake, look back, camera
+and display button, and the gamepad's motors.
 
 ```powershell
 out/idea0002-audit-v6/boothush.exe --machine custom --board out/player/player.bhm --images out/player/images.json --ticks 200000000 --timeout-ms 120000 --play-window

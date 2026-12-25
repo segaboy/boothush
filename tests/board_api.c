@@ -37,6 +37,7 @@ int main(int argc, char **argv) {
     bh_board_state sa = {0}, sb = {0};
     char error[512] = {0};
     size_t bytes, first, second, total;
+    uint32_t motors = 7;
     int result = 1;
 
     CHECK(argc == 3);
@@ -61,6 +62,7 @@ int main(int argc, char **argv) {
     CHECK(bh_board_read_rgb24(a, NULL, 0, &bytes) == BH_BOARD_NO_FRAME && !bytes);
     CHECK(bh_board_set_buttons(a, 1024) == BH_BOARD_OUT_OF_RANGE);
     CHECK(bh_board_set_axes(a, BH_BOARD_AXES(-1, 0, 0, 255)) == BH_BOARD_UNSUPPORTED);
+    CHECK(bh_board_get_motors(a, &motors) == BH_BOARD_UNSUPPORTED && motors == 7);
     CHECK(bh_board_read_bank(a, "missing", 0, frame_a, 1) == BH_BOARD_UNSUPPORTED);
     CHECK(bh_board_read_bank(a, "3do.dram_2m", UINT64_MAX, frame_a, 4) == BH_BOARD_OUT_OF_RANGE);
     CHECK(bh_board_read_bank(a, "3do.dram_2m", 0, frame_a, SIZE_MAX) == BH_BOARD_OUT_OF_RANGE);

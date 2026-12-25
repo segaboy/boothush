@@ -66,6 +66,9 @@ struct GpuActivity {
     bool pce_mixed = false;
     uint16_t scroll_x = 0, scroll_y = 0;
     uint64_t vdc_writes = 0, vce_writes = 0, vdp_ctrl_writes = 0, vdp_data_writes = 0;
+    // The PS1's motion decoder at work. All but the squares are bytes.
+    bool movie = false;
+    uint64_t squares = 0, codes = 0, decoded = 0, uploaded = 0;
 };
 
 // Classify completed dispatches by their instruction address. A zero end

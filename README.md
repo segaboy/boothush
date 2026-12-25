@@ -74,6 +74,7 @@ firmware download, external emulator or graphics window is required.
 | [All chips v19](boards/all-chips-v19.bhm) | Add ARM cartridge buses, two inset planes and 21 independent banks to the [raster board](docs/auxiliary.md). | Use the v19 image manifest and `--strict-full`. |
 | [All chips v20](boards/all-chips-v20.bhm) | Add a [media drive](docs/media-drive.md) for loading during play and guest save commits. | Use the v20 image manifest and `--strict-full`. |
 | [All chips v21](boards/all-chips-v21.bhm) | Play samples on a 64-channel [AICA](docs/aica.md), mix in stereo and read an analog stick. | Use the v21 image manifest and `--strict-full`. |
+| [All chips v22](boards/all-chips-v22.bhm) | Play movies on the PlayStation's [motion decoder](docs/mdec.md) in 24-bit color, and add four buttons and a gamepad's motors. | Use the v22 image manifest and `--strict-full`. |
 | [All chips v18 raster](boards/raster-v18/all-chips-v18.bhm) | Keep the v17 display stack and add 25 [raster and DMA ports](docs/raster.md). | Check both ARM masters with `--strict-full`. |
 | [All chips v17](boards/all-chips.bhm) | Select the entire v17 reference board, preserving its wiring and exact lock hash. | See which parts have implementations and which still need work. |
 
@@ -183,7 +184,7 @@ removes the loose build files before checking that Right moves the ship.
 | Application | Interface |
 | --- | --- |
 | Build scripts, developer tools and CI | [Python SDK](sdk/boothush.py) or `--machine custom` with bounded runs, replay, inspection and evidence files |
-| Console shell or native application | [C API](docs/board-api.md) with independent sessions, guest-time stepping, digital buttons, an analog stick and triggers, RGB24 frames, signed mono or stereo PCM and physical memory access |
+| Console shell or native application | [C API](docs/board-api.md) with independent sessions, guest-time stepping, digital buttons, an analog stick and triggers, a gamepad's motors, RGB24 frames, signed mono or stereo PCM and physical memory access |
 | Playtesting on Windows | Opt in to `--play-window`, [gamepad input and the activity panel](docs/board-activity.md) |
 | Fixed-machine port development | [Macintosh 128K and PC/AT 286](docs/classick-integration.md), [NES](docs/nes.md), [NES C library](docs/nes-api.md), [frame capture](docs/headless-capture.md) and [x64 development probes](docs/classick-x64.md) |
 
@@ -265,10 +266,11 @@ build, optional shared library and host limitations.
 ## What the numbers mean
 
 The inventories v17 to v19 have **254 entries from 26 donor systems and
-board helpers**. V20 and v21 have **255** with the [media drive](docs/media-drive.md).
+board helpers**. V20 and v21 have **255** with the [media drive](docs/media-drive.md),
+and v22 has **257** with the PlayStation's [motion decoder](docs/mdec.md) and its DMA channels.
 BootHush recognizes **229** implementations in v17 and **231** in v18,
 which adds the two TurboGrafx-16 video models. Every entry has a registered
-model in v19 to v21 and in the [v18 raster board](docs/raster.md) they
+model in v19 to v22 and in the [v18 raster board](docs/raster.md) they
 build on. Those [raster devices](docs/raster.md) implement specific
 operations, including tile fetches, blits, color math, scanout samples and
 a DMA transfer. The counts include memory, bridges and subfunctions. They

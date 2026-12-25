@@ -28,6 +28,10 @@ public:
     mutable uint64_t vram_reads = 0, display_reads = 0;
     bool display_disabled = true, mode_320x240 = false;
     bool wide_allowed = false, mode_640x480 = false;
+    // Boards with a motion decoder also show 320x240 in 24-bit color and let
+    // DMA fill the GPU. See docs/mdec.md.
+    bool deep_allowed = false, mode_24bit = false;
+    unsigned dma_direction = 0;
     unsigned display_x = 0, display_y = 0;
     std::string error;
 
@@ -43,10 +47,10 @@ public:
     bool pending() const { return used_ != 0 || remaining_ != 0; }
 
     uint32_t status() const {
-        // Always ready for synchronous PIO, non-interlaced, no DMA or IRQ.
+        // Always ready for synchronous PIO, non-interlaced, no IRQ.
         return 0x14002000u | (mode_ & 0x7ffu) | (mask_ << 11) |
-               (mode_640x480 ? (0x27u << 17) : mode_320x240 ? 1u << 17 : 0u) |
-               (display_disabled ? 1u << 23 : 0u);
+               (mode_640x480 ? 0x27u << 17 : mode_24bit ? 0x11u << 17 : mode_320x240 ? 1u << 17 : 0u) |
+               (display_disabled ? 1u << 23 : 0u) | (dma_direction ? 1u << 25 | dma_direction << 29 : 0u);
     }
 
     bool write(unsigned offset, uint32_t value) {
@@ -97,6 +101,24 @@ public:
         return true;
     }
 
+    bool deep() const { return mode_24bit && !display_disabled && vram_; }
+
+    // One row of a 24-bit picture. Three bytes per pixel, so its 320 pixels
+    // take 480 halfwords.
+    void deep_row(unsigned y, uint8_t *out) const {
+        constexpr unsigned words = kWidth * 3 / 2;
+        const unsigned first = (std::min)(words, 1024 - display_x);
+        const auto copy = [this, &out](unsigned offset, unsigned count) {
+            if (activity_) activity_->read(offset, 2*count);
+            std::memcpy(out, vram_ + offset, count * 2);
+            out += count * 2;
+        };
+        copy(address(display_x, display_y+y), first);
+        if (first < words) copy(address(0, display_y+y), words-first);
+        display_reads += words;
+        vram_reads += words;
+    }
+
     std::vector<uint8_t> render_rgb24() const {
         std::vector<uint8_t> rgb(kWidth * kHeight * 3, 0);
         if (!vram_ || display_disabled || !mode_320x240) return rgb;
@@ -142,7 +164,8 @@ private:
         switch (value >> 24) {
         case 0x00:
             display_disabled = true;
-            mode_320x240 = mode_640x480 = false;
+            mode_320x240 = mode_640x480 = mode_24bit = false;
+            dma_direction = 0;
             display_x = display_y = 0;
             mode_ = mask_ = 0;
             left_ = top_ = right_ = bottom_ = dx_ = dy_ = 0;
@@ -155,17 +178,21 @@ private:
         case 0x02: return true; // IRQ acknowledge with no pending IRQ.
         case 0x03: display_disabled = (value & 1) != 0; return true;
         case 0x04:
-            if (value & 3) return fail("Unsupported PS1 GPU DMA direction", value);
+            if ((value & 3) && !(deep_allowed && (value & 3) == 2))
+                return fail("Unsupported PS1 GPU DMA direction", value);
+            dma_direction = value & 3;
             return true;
         case 0x05:
             display_x = value & 1023;
             display_y = (value >> 10) & 511;
             return true;
         case 0x08:
-            if ((value & 255) != 1 && !(wide_allowed && (value & 255) == 0x27))
+            if ((value & 255) != 1 && !(wide_allowed && (value & 255) == 0x27) &&
+                !(deep_allowed && (value & 255) == 0x11))
                 return fail("Unsupported PS1 GPU display mode", value);
             mode_320x240 = (value & 255) == 1;
-            mode_640x480 = !mode_320x240;
+            mode_640x480 = (value & 255) == 0x27;
+            mode_24bit = (value & 255) == 0x11;
             return true;
         default: return fail("Unsupported PS1 GPU GP1 command", value);
         }

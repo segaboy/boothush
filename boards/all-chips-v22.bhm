@@ -1,0 +1,6 @@
+{
+  "schema_version": "boothush.machine.v1",
+  "base": "idea0002-full-v22.lock.json",
+  "base_sha256": "4b274cd683658d56634589592aac0e0f3cc742a952986799a9cfce6751e07b5b",
+  "hardware": "all"
+}

@@ -67,6 +67,7 @@
 #include "board_stream_mix.h"
 #include "board_battery.h"
 #include "board_media_drive.h"
+#include "board_mdec.h"
 #include "board_present.h"
 #include "board_snes_live.h"
 #include "board_verify_suite.h"
@@ -651,6 +652,9 @@ public:
     bool vdp_present = false;
     bool aux_bus = false;
     MediaDrive media;
+    // The PS1's motion decoder with the DMA channels that serve it and the GPU.
+    Ps1Dma ps1_dma;
+    bool mdec_present = false, ps1_dma_present = false;
     BoardBattery battery;
     struct SaveRegion { std::string bank; size_t offset = 0, length = 0; } save_region;
     uint64_t composite_frames = 0;
@@ -727,6 +731,16 @@ public:
     }
     unsigned screen_width() const { return pvr_present && !player_ram ? 640 : 320; }
     unsigned screen_height() const { return pvr_present && !player_ram ? 480 : 240; }
+    JsonValue mdec_report() const {
+        const auto &decoder = ps1_dma.decoder;
+        JsonValue v;
+        v["commands"] = decoder.commands;
+        v["words_in"] = decoder.words_in;
+        v["words_out"] = decoder.words_out;
+        v["blocks"] = decoder.blocks;
+        v["squares"] = decoder.squares;
+        return v;
+    }
     JsonValue pvr_report() const {
         JsonValue device;
         device["frames"] = pvr.frames;
@@ -756,7 +770,7 @@ public:
         return device;
     }
     Ps1Gpu ps1_gpu;
-    uint64_t gp0_arm60 = 0, gp0_st018 = 0, gp0_at_present = 0;
+    uint64_t gp0_arm60 = 0, gp0_st018 = 0, gp0_r3000a = 0, gp0_at_present = 0;
     HandshakeLatch latch_2600_to_m68k;
 
     // Input schedule & trace
@@ -977,6 +991,13 @@ public:
                 f.gpu.vdp_ctrl_writes = vdp.ctrl_writes;
                 f.gpu.vdp_data_writes = vdp.data_writes;
             }
+            if (mdec_present && ps1_dma.working(now_ns)) {
+                f.gpu.movie = true;
+                f.gpu.squares = ps1_dma.decoder.squares;
+                f.gpu.codes = 4 * ps1_dma.decoder.words_in;
+                f.gpu.decoded = 4 * ps1_dma.decoder.words_out;
+                f.gpu.uploaded = 4 * ps1_dma.words[Ps1Dma::Gpu];
+            }
         }
         auto cpu = [&](const std::string &id, const RationalClock &clock) {
             const auto writes = id == spc700_id ? spc700.store_count : store_counts[id];
@@ -1044,6 +1065,7 @@ public:
             if (has_saturn_background) doc["gpus"]["saturn.vdp2"] = vdp2_report();
             if (has_saturn_video) doc["gpus"]["saturn.vdp1"] = vdp1_report();
             if (has_32x_video) doc["gpus"]["sega32x.vdp_315_5781"] = vdp32x_report();
+            if (mdec_present) doc["gpus"][mdec_id] = mdec_report();
             if (f.gpu.present) {
                 auto &g = doc["gpus"]["ps1.gpu"];
                 g["gp0_submitted"] = f.gpu.submitted;
@@ -1129,8 +1151,10 @@ public:
     bool streaming = false;
     uint32_t play_keys = 0, last_keys = UINT32_MAX;
     // The stick and the triggers, on boards whose ARM60 has a window for them.
-    uint32_t play_axes = 0;
-    bool axes_port = false;
+    uint32_t play_axes = 0, play_motors = 0;
+    bool axes_port = false, motors_port = false;
+    uint64_t motor_writes = 0, motors_since = 0;
+    uint32_t motors(uint64_t now_ns) const { return now_ns - motors_since < play_motors_ns ? play_motors : 0; }
     uint64_t key_reads = 0, play_frames = 0, last_publish_ns = 0;
     std::vector<uint8_t> play_rgb;
     std::vector<TraceEvent> trace;
@@ -1182,8 +1206,10 @@ public:
             return;
         }
         for (const auto &w : master_windows["3do.cpu_arm60"]) {
-            if (w.target_id != "board.play_controls" || !w.allow_read) continue;
-            if (w.target_offset == play_axes_offset) axes_port = true;
+            if (w.target_id != "board.play_controls") continue;
+            if (w.target_offset == play_motors_offset) motors_port = true;
+            else if (!w.allow_read) continue;
+            else if (w.target_offset == play_axes_offset) axes_port = true;
             else play_bus = true;
         }
     }
@@ -1196,6 +1222,7 @@ public:
         aux_bus = abi.at("version").as_int() >= 19;
         if (abi.at("version").as_int() >= 9 && abi.at("play_jump_mask").as_int() == 512)
             play_mask |= 512;
+        if (abi.at("play_more_mask").as_int() == play_more_buttons) play_mask |= play_more_buttons;
 
         // 1. Allocate all physical memory banks (single backing store per physical bank!).
         uint64_t allocated = 0;
@@ -1420,6 +1447,10 @@ public:
                 vdp_present = true;
             } else if (bk == "ps1_gpu" && id == "ps1.gpu") {
                 ps1_gpu_present = true;
+            } else if (bk == "ps1_mdec" && id == mdec_id) {
+                mdec_present = true;
+            } else if (bk == "ps1_dma" && id == ps1_dma_id) {
+                ps1_dma_present = true;
             } else if ((bk == "pvr2_display" || bk == "pvr2_ta") && id == "dreamcast.pvr2_clx2") {
                 ta_present = bk == "pvr2_ta";
                 pvr_present = true;
@@ -1556,6 +1587,17 @@ public:
             ps1_gpu.reset(bank->second.data.data(), bank->second.live_written_bitmap.data(),
                           track_activity ? &bank->second.activity : nullptr);
             ps1_gpu.wide_allowed = pvr_present;
+        }
+        if (mdec_present || ps1_dma_present) {
+            const auto ram = banks.find(ps1_ram_id);
+            if (!mdec_present || !ps1_dma_present || !ps1_gpu_present || !pvr_present || ram == banks.end() ||
+                ram->second.read_only || ram->second.data.size() != ps1_ram_bytes) {
+                err = "the PS1 motion decoder requires its DMA channels, main memory and GPU, and a board with 640x480 scanout";
+                return false;
+            }
+            ps1_dma.ram = &ram->second;
+            ps1_dma.gpu = &ps1_gpu;
+            ps1_gpu.deep_allowed = true;
         }
         if (has_saturn_background) {
             auto it = banks.find("saturn.vdp2_vram_512k");
@@ -1782,6 +1824,17 @@ public:
             if (width != 4 || !media.read(uint32_t(addr - w->base), value))
                 trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
                               "invalid media drive register", pc, addr, width, now_ns);
+            return value;
+        }
+        if (mdec_present && (w->target_id == mdec_id || w->target_id == ps1_dma_id)) {
+            step_io_reads |= 8; // Transfers and the decoder move on their own.
+            const auto off = uint32_t(addr - w->base + w->target_offset);
+            const bool decoder = w->target_id == mdec_id;
+            uint32_t value = 0;
+            if (width != 4 || !(decoder ? ps1_dma.decoder_read(off, value) : ps1_dma.read(off, value)))
+                trigger_fault("invalid_register_access", master, w->target_id, w->via_id, "read",
+                              width != 4 ? "expected a word" : decoder ? ps1_dma.error : "there is no such DMA register",
+                              pc, addr, width, now_ns);
             return value;
         }
         if (const auto it = samplers.find(w->target_id); it != samplers.end()) {
@@ -2203,6 +2256,16 @@ public:
                 record_trace(now_ns, master, w->target_id, "media_command", pc, addr, val, width, waits_out);
             return;
         }
+        if (mdec_present && (w->target_id == mdec_id || w->target_id == ps1_dma_id)) {
+            const auto off = uint32_t(addr - w->base + w->target_offset);
+            const bool decoder = w->target_id == mdec_id;
+            if (width != 4 || !(decoder ? ps1_dma.decoder_write(off, val, now_ns) : ps1_dma.write(off, val, now_ns)))
+                trigger_fault(decoder ? "ps1_mdec_command" : "ps1_dma_command", master, w->target_id, w->via_id, "write",
+                              width != 4 ? "expected a word" : ps1_dma.error, pc, addr, width, now_ns);
+            else if (!decoder && off % 16 == 8 && off < ps1_dma_common)
+                record_trace(now_ns, master, w->target_id, "dma_control", pc, addr, val, width, waits_out);
+            return;
+        }
         if (const auto it = samplers.find(w->target_id); it != samplers.end()) {
             auto &sampler = it->second;
             const auto commands = sampler.key_commands;
@@ -2275,6 +2338,7 @@ public:
             }
             if (port) record_trace(now_ns, master, w->target_id, "gp1_write", pc, addr, val, width, waits_out);
             else if (master == "3do.cpu_arm60") ++gp0_arm60;
+            else if (master == ps1_cpu_id) ++gp0_r3000a;
             else ++gp0_st018;
             return;
         }
@@ -2321,6 +2385,20 @@ public:
             return;
         }
         if (w->target_id == "board.play_controls") {
+            if (width == 4 && w->target_offset + addr - w->base == play_motors_offset) {
+                if (val > 0xffff) {
+                    trigger_fault("invalid_register_value", master, w->target_id, w->via_id, "write",
+                                  "each motor takes one byte", pc, addr, width, now_ns);
+                    return;
+                }
+                if (val != play_motors)
+                    record_trace(now_ns, master, w->target_id, "motors_write", pc, addr, val, width, waits_out);
+                play_motors = val;
+                motors_since = now_ns;
+                ++motor_writes;
+                if (play_window) play_window->motors(val);
+                return;
+            }
             // A release strobe publishes the completed surface, including its HUD.
             // The guest may start overwriting VRAM immediately after this write.
             auto bank = banks.find("dreamcast.vram_8m");
@@ -2335,13 +2413,14 @@ public:
                 // Summarize the command stream per publication. Individual
                 // texture words would exhaust the bounded trace in seconds.
                 if (pvr_present) {
+                    const auto scanned = pvr.pixels_read;
                     if (!pvr.present(bank->second.data, track_activity ? &bank->second.activity : nullptr,
                                      ps1_gpu, play_rgb, has_saturn_background ? &vdp2 : nullptr)) {
                         trigger_fault("invalid_display_route", master, "dreamcast.pvr2_clx2", w->via_id, "read",
                                       "PVR2 scanout off or beyond VRAM", pc, addr, width, now_ns);
                         return;
                     }
-                    bank->second.read_count += 640*480;
+                    bank->second.read_count += pvr.pixels_read - scanned; // None behind a 24-bit picture.
                     if (ta_present && !ta.publish(bank->second, play_rgb)) {
                         trigger_fault("invalid_display_route", master, "dreamcast.pvr2_clx2", w->via_id,
                                       "read", "invalid TA overlay", pc, addr, width, now_ns);
@@ -3646,14 +3725,15 @@ public:
                              (player_ram && device == "board.player_io")) && ev.at("pin").as_string() == "buttons";
             const bool axes = play_bus && axes_port && device == "board.play_controls" && ev.at("pin").as_string() == "axes";
             const bool swcha = ev.at("device_id").as_string() == "atari2600.riot_6532" && ev.at("pin").as_string() == "swcha";
-            const uint32_t allowed = axes ? UINT32_MAX : pad ? play_mask | ((play_mask & 4096u) ? 0xffff0000u : 0u) : 255u;
+            const bool look = BoardPlayWindow::looks(play_mask);
+            const uint32_t allowed = axes ? UINT32_MAX : pad ? play_mask | (look ? 0xffff0000u : 0u) : 255u;
             if ((!pad && !axes && !swcha) ||
                 !ev.at("time_ns").is_int() || ev.at("time_ns").as_int() < 0 ||
                 !ev.at("value").is_int() || ev.at("value").as_int() < 0 ||
                 (ev.at("value").as_u64() & ~uint64_t(allowed)) != 0) {
                 err = "expected nonnegative time_ns and RIOT swcha byte or routed play buttons 0.." +
                       std::to_string(play_mask);
-                if (play_mask & 4096u) err += " with optional motion bytes in bits 16..31";
+                if (look) err += " with optional motion bytes in bits 16..31";
                 if (axes_port) err += " or a 32-bit axes word";
                 return false;
             }
@@ -4152,11 +4232,21 @@ public:
                     maybe_capture_video_frame(dispatch_ns);
                 }
 
-                while (dispatch_ns >= media.due_ns) media.advance();
-                media.rearm = false;
+                // Both move data in the same memories, so the earlier goes first.
+                while (dispatch_ns >= std::min(media.due_ns, ps1_dma.due_ns)) {
+                    if (media.due_ns <= ps1_dma.due_ns) {
+                        media.advance();
+                        continue;
+                    }
+                    const auto due = ps1_dma.due_ns;
+                    if (ps1_dma.advance()) continue;
+                    trigger_fault("ps1_dma_transfer", ps1_dma_id, mdec_id, "", "write", ps1_dma.error, 0, 0, 4, due);
+                    return "bus_fault";
+                }
+                media.rearm = ps1_dma.rearm = false;
 
                 next_event_ns = until_us ? until_us * 1000 : UINT64_MAX;
-                next_event_ns = std::min(next_event_ns, media.due_ns);
+                next_event_ns = std::min({next_event_ns, media.due_ns, ps1_dma.due_ns});
                 if (play_window) next_event_ns = std::min(next_event_ns, next_pump);
                 if (streaming) next_event_ns = std::min(next_event_ns, next_audio);
                 if (next_input < inputs.size()) next_event_ns = std::min(next_event_ns, inputs[next_input].time_ns);
@@ -4326,9 +4416,9 @@ public:
                     }
                 }
             }
-            if (media.rearm) {
-                next_event_ns = std::min(next_event_ns, media.due_ns);
-                media.rearm = false;
+            if (media.rearm || ps1_dma.rearm) {
+                next_event_ns = std::min({next_event_ns, media.due_ns, ps1_dma.due_ns});
+                media.rearm = ps1_dma.rearm = false;
             }
             ++steps_completed;
             if (fault.active) return "bus_fault";
@@ -5108,6 +5198,10 @@ static int run_custom_board(int argc, const char *const *argv) {
             manifest["video"]["height"] = int64_t(machine.screen_height());
         }
         if (look_controls) manifest["input_accounting"]["look_controls"] = true;
+        if (machine.motors_port) {
+            manifest["input_accounting"]["motor_writes"] = static_cast<int64_t>(machine.motor_writes);
+            manifest["input_accounting"]["motors"] = static_cast<int64_t>(machine.motors(machine.boundary_ns));
+        }
         manifest["video"]["published_frames"] = static_cast<int64_t>(machine.play_frames);
         manifest["video"]["last_publish_ns"] = static_cast<int64_t>(machine.last_publish_ns);
     }
@@ -5317,6 +5411,19 @@ static int run_custom_board(int argc, const char *const *argv) {
         device["gp1_words"] = gpu.gp1_words;
         device["gp0_arm60"] = machine.gp0_arm60;
         device["gp0_st018"] = machine.gp0_st018;
+        if (machine.mdec_present) {
+            const auto &dma = machine.ps1_dma;
+            device["gp0_r3000a"] = machine.gp0_r3000a;
+            device["gp0_dma"] = dma.words[Ps1Dma::Gpu];
+            manifest["devices"][mdec_id] = machine.mdec_report();
+            auto &channels = manifest["devices"][ps1_dma_id];
+            channels["reg_writes"] = dma.reg_writes;
+            constexpr const char *names[] = {"mdec_in", "mdec_out", "gpu"};
+            for (size_t i = 0; i < Ps1Dma::kChannels; ++i) {
+                channels[names[i]]["transfers"] = dma.transfers[i];
+                channels[names[i]]["words"] = dma.words[i];
+            }
+        }
         device["unpublished_gp0_words"] = gpu.gp0_words - machine.gp0_at_present;
         device["pending"] = gpu.pending();
         device["triangles"] = gpu.triangles;

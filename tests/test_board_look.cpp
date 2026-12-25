@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace boothush::board {
 
@@ -29,7 +30,7 @@ static void exercise(uint32_t mask) {
                                      std::to_string(arm) + "/" + std::to_string(m68k));
     };
     constexpr auto origin = MAKELPARAM(40, 40);
-    const bool look = mask & BoardPlayWindow::look_mask;
+    const bool look = BoardPlayWindow::looks(mask);
     send(WM_SETFOCUS);
     XINPUT_GAMEPAD ignored{};
     ignored.wButtons = XINPUT_GAMEPAD_A;
@@ -230,7 +231,8 @@ static void wide_panel_and_pad() {
     p.wButtons = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_RIGHT_SHOULDER;
     window.test_pad(p);
     expect(1 | 4 | 32);
-    window.test_pad({});
+    p.wButtons = XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y | XINPUT_GAMEPAD_LEFT_THUMB | XINPUT_GAMEPAD_RIGHT_THUMB;
+    window.test_pad(p); // Only board v22 has buttons for them.
     expect(0);
     auto aspect = [&](int w, int h) {
         RECT rect{}, client{};
@@ -279,11 +281,70 @@ static void wide_panel_and_pad() {
     std::cout << "Hidden 640x480 panel and synthetic XInput passed " << json_canonical(doc) << '\n';
 }
 
+// The four buttons and the two motors of board v22.
+static void more_buttons_and_motors() {
+    BoardPlayWindow window;
+    std::string error;
+    if (!window.open(error, 16383, true, false, {}, true)) throw std::runtime_error(error);
+    auto expect = [&](uint32_t bits) {
+        const auto a = window.keys(), b = window.keys(true);
+        if (a != bits || b != bits)
+            throw std::runtime_error("expected button " + std::to_string(bits) + ", got " + std::to_string(a) +
+                                     "/" + std::to_string(b));
+    };
+    SendMessageW(test_window, WM_SETFOCUS, 0, 0);
+    constexpr std::pair<WPARAM, uint32_t> keys[] = {{VK_SHIFT, 1024}, {'B', 2048}, {'C', 4096}, {'Q', 8192}};
+    for (const auto &[key, bit] : keys) {
+        SendMessageW(test_window, WM_KEYDOWN, key, 0);
+        expect(bit);
+        expect(bit);
+        SendMessageW(test_window, WM_KEYUP, key, 0);
+        expect(0);
+    }
+    constexpr std::pair<WORD, uint32_t> buttons[] = {
+        {WORD(XINPUT_GAMEPAD_X), 1024}, {WORD(XINPUT_GAMEPAD_Y), 2048},
+        {WORD(XINPUT_GAMEPAD_RIGHT_THUMB), 4096}, {WORD(XINPUT_GAMEPAD_LEFT_THUMB), 8192}};
+    XINPUT_GAMEPAD pad{};
+    for (const auto &[button, bit] : buttons) {
+        pad.wButtons = button;
+        window.test_pad(pad);
+        expect(bit);
+    }
+    window.test_pad({});
+    expect(0);
+
+    auto motors = [&](uint64_t later, uint32_t word) {
+        const auto now = window.test_motors(later);
+        if (now != word)
+            throw std::runtime_error("expected motors " + std::to_string(word) + ", got " + std::to_string(now));
+    };
+    motors(0, 0);
+    window.motors(0x40ff);
+    motors(0, 0x40ff);
+    motors(249, 0x40ff);
+    motors(1, 0); // They rest a quarter of a second after the last word.
+    window.motors(0x0102);
+    motors(200, 0x0102);
+    window.motors(0x0102);
+    motors(200, 0x0102);
+    window.test_pad({}, false);
+    motors(0, 0);
+    window.test_pad({});
+    motors(0, 0x0102);
+    SendMessageW(test_window, WM_KILLFOCUS, 0, 0);
+    motors(0, 0);
+    SendMessageW(test_window, WM_SETFOCUS, 0, 0);
+    motors(0, 0x0102);
+    window.motors(0);
+    motors(0, 0);
+}
+
 } // namespace boothush::board
 
 int main() {
     try {
-        for (uint32_t mask : {511u, 1023u, 8191u}) boothush::board::exercise(mask);
+        for (uint32_t mask : {511u, 1023u, 8191u, 16383u}) boothush::board::exercise(mask);
+        boothush::board::more_buttons_and_motors();
         boothush::board::wide_panel_and_pad();
         std::cout << "Hidden look controls, aliases, focus and legacy masks passed\n";
         return 0;

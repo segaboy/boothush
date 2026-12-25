@@ -46,6 +46,11 @@ struct Pvr2Display {
         if (uint64_t(start) + 479* pitch + 1280 > vram.size()) return false;
         if (background && (!background->vram || background->vram->data.size() != 524288)) return false;
         rgb.resize(640*480*3);
+        if (gpu.deep()) {
+            enlarge(gpu, rgb);
+            ++frames;
+            return true;
+        }
         std::array<uint16_t,640> row;
         auto *p = rgb.data();
         uint64_t exposed = 0;
@@ -80,6 +85,30 @@ struct Pvr2Display {
         pixels_read += 640*480;
         visible_pixels += exposed;
         return true;
+    }
+
+    // The board's scaler for the PS1's 24-bit pictures of 320x240. Each new
+    // pixel takes 9/16 of the nearest old one, 3/16 of the next one in its row
+    // and in its column, and 1/16 of the one across. Nothing lies behind such
+    // a picture, so the scanout of the other chips rests.
+    static void enlarge(const Ps1Gpu &gpu, std::vector<uint8_t> &rgb) {
+        constexpr unsigned width = Ps1Gpu::kWidth, height = Ps1Gpu::kHeight, bytes = 3*width;
+        std::vector<uint8_t> in(bytes * height);
+        for (unsigned y=0; y<height; ++y) gpu.deep_row(y, in.data() + y*bytes);
+        std::array<unsigned,bytes> mix;
+        for (unsigned y=0; y<2*height; ++y) {
+            const unsigned near = y/2, far = y & 1 ? (std::min)(near+1, height-1) : near - (near > 0);
+            const auto *a = in.data() + near*bytes, *b = in.data() + far*bytes;
+            for (unsigned i=0; i<bytes; ++i) mix[i] = 3u*a[i] + b[i];
+            auto *out = rgb.data() + y*2*bytes;
+            for (unsigned x=0; x<width; ++x) {
+                for (unsigned i=3*x; i<3*x+3; ++i, ++out) {
+                    out[0] = uint8_t((3*mix[i] + mix[x ? i-3 : i] + 8) >> 4);
+                    out[3] = uint8_t((3*mix[i] + mix[x+1 < width ? i+3 : i] + 8) >> 4);
+                }
+                out += 3;
+            }
+        }
     }
 };
 } // namespace boothush::board

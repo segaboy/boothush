@@ -105,6 +105,12 @@ No pointers into guest RAM, video or audio buffers escape the implementation.
   boards with [analog controls](aica.md#analog-controls). Other boards give
   `BH_BOARD_UNSUPPORTED`. It extends API v1, so check the symbol when you
   load an older library.
+- `bh_board_get_motors` reads what a guest wants from the
+  [motors of a gamepad](mdec.md#motors-of-a-gamepad), the heavy one in bits
+  7:0 and the light one in bits 15:8. Read it after each step. It is zero a
+  quarter of a second of guest time after the guest's last write, and a
+  stopped session gives zero. Boards without this port give
+  `BH_BOARD_UNSUPPORTED`. This is another extension of API v1.
 - The API exposes the board's digital play bus when its guest processor
   is active. The CLI's optional relative look extension, scripted input
   files and OS input are separate.

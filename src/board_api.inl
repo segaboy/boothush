@@ -132,6 +132,14 @@ bh_board_result bh_board_set_axes(bh_board *board, uint32_t axes) {
     return BH_BOARD_OK;
 }
 
+bh_board_result bh_board_get_motors(const bh_board *board, uint32_t *motors) {
+    if (!board || !motors) return BH_BOARD_INVALID_ARGUMENT;
+    const auto &session = *static_cast<const BoardSession *>(board);
+    if (!session.machine.motors_port) return BH_BOARD_UNSUPPORTED;
+    *motors = session.terminal ? 0 : session.machine.motors(session.boundary_ns);
+    return BH_BOARD_OK;
+}
+
 bh_board_result bh_board_run_until(bh_board *board, uint64_t deadline_us,
                                    uint64_t max_ticks, uint32_t timeout_ms) {
     if (!board) return BH_BOARD_INVALID_ARGUMENT;
