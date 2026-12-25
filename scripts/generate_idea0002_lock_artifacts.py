@@ -139,7 +139,7 @@ def generate(lock_path: Path, out_prefix: Path):
         "addon_obc1", "addon_dsp2", "addon_srtc", "addon_mmc3", "addon_mbc3", "addon_mbc7",
         "atari2600_riot", "atari2600_tia_audio", "atari2600_tia_video", "atari_pokey",
         "ay3_8914", "wavetable_psg", "lynx_mikey_audio", "odyssey2_audio", "console_dsp_audio",
-        "aica_sampler",
+        "aica_sampler", "ps1_mdec", "ps1_dma",
         "genesis_vdp", "genesis_psg_sn76489", "genesis_fm_ym2612",
         "gb_apu", "sega32x_pwm", "sega32x_vdp_direct", "saturn_vdp1", "saturn_vdp2", "ps1_spu", "ps1_gpu", "pvr2_display", "pvr2_ta", "ps1_gte",
         "nes_apu", "snes_spc700", "snes_sdsp", "memory_bank", "memory_rom",

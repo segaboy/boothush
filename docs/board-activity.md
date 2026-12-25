@@ -175,6 +175,12 @@ line shows completed PS1 GP0 commands, PS1 triangles and texture bytes
 past the overview for the full GP0 counters. Earlier boards retain the
 original GPU strip. The CPU and memory rows share the same layout on both.
 
+On v22 boards the [motion decoder](mdec.md) takes the first two lines while a
+movie plays, and for a quarter of a second after its last square. They show
+the squares decoded so far (SQUARES), the bytes of codes read (CODES IN), the
+bytes of pixels written (PIXELS OUT) and the bytes that DMA sent to the PS1
+GPU (TO GPU).
+
 With `details`, `--activity-json` adds `roster`, `gpus`, `last_interval_ns`,
 optional simulation and phase values, per-job sampled tags and per-bank
 byte totals. The bank totals follow addressable accesses through the
@@ -203,12 +209,15 @@ the XInput loader at compile time.
 | Shoulder buttons | Left and right arrows |
 | A and B | F and Space |
 | Start and Back | E and R |
+| X and Y, from v22 on | Shift and B |
+| Right and left stick pressed, from v22 on | C and Q |
 
 The thresholds convert the left stick and triggers to digital buttons.
 Boards up to v20 give their guest nothing else, and their play port and
 replay format stay as they were. From v21 on the guest can also read how far
 the left stick and the triggers go. See
-[analog controls](aica.md#analog-controls).
+[analog controls](aica.md#analog-controls). A v22 guest can make the gamepad
+[shake](mdec.md#motors-of-a-gamepad).
 
 ## Reading the meters
 

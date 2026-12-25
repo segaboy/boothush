@@ -90,6 +90,7 @@ install(FILES boards/idea0002-full-v18.lock.json boards/idea0002-full-v17.lock.j
     boards/nes-genesis.bhm boards/mips-16bit.bhm boards/idea0002-full-v19.lock.json boards/all-chips-v19.bhm
     boards/idea0002-full-v20.lock.json boards/all-chips-v20.bhm
     boards/idea0002-full-v21.lock.json boards/all-chips-v21.bhm
+    boards/idea0002-full-v22.lock.json boards/all-chips-v22.bhm
     DESTINATION share/boothush/boards)
 install(FILES boards/raster-v18/idea0002-full-v18.lock.json boards/raster-v18/all-chips-v18.bhm
     DESTINATION share/boothush/boards/raster-v18)
@@ -146,11 +147,16 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_media_drive.py")
     add_test(NAME machine_aica COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_aica.py")
+    add_test(NAME machine_mdec COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mdec.py")
     add_test(NAME machine_play_axes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_play_axes.py")
+    add_test(NAME machine_play_pad COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_play_pad.py")
     add_test(NAME machine_single_steps COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_single_steps.py")
-    set_tests_properties(machine_media machine_aica machine_play_axes machine_single_steps PROPERTIES TIMEOUT 90
+    set_tests_properties(machine_media machine_aica machine_mdec machine_play_axes machine_play_pad machine_single_steps
+        PROPERTIES TIMEOUT 90
         ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>;BOOTHUSH_BOARD_LIBRARY=$<TARGET_FILE:boothush_board_api>")
     set_tests_properties(machine_aux PROPERTIES TIMEOUT 90 ENVIRONMENT "BOOTHUSH_EXE=$<TARGET_FILE:boothush>")
     foreach(suite IN ITEMS examples player sdk validation cartridge dual_video)
@@ -250,7 +256,7 @@ if cli.with_name('boothush_quake_wad_loader_test.exe').is_file():
         target_link_options(boothush_pvr_tiles_test PRIVATE -static)
     endif()
     add_test(NAME board_pvr_tiles COMMAND boothush_pvr_tiles_test)
-    foreach(suite IN ITEMS perf_graphics arm_perf19 arm_local_run aica)
+    foreach(suite IN ITEMS perf_graphics arm_perf19 arm_local_run aica mdec)
         add_executable(boothush_${suite}_test tests/test_${suite}.cpp)
         target_compile_features(boothush_${suite}_test PRIVATE cxx_std_20)
         target_include_directories(boothush_${suite}_test PRIVATE src)

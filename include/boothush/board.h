@@ -48,7 +48,10 @@ enum bh_board_buttons {
     BH_BOARD_LEFT = 4, BH_BOARD_RIGHT = 8,
     BH_BOARD_TURN_LEFT = 16, BH_BOARD_TURN_RIGHT = 32,
     BH_BOARD_USE = 64, BH_BOARD_FIRE = 128,
-    BH_BOARD_RESTART = 256, BH_BOARD_JUMP = 512
+    BH_BOARD_RESTART = 256, BH_BOARD_JUMP = 512,
+    /* From board v22 on. button_mask says which ones a board has. */
+    BH_BOARD_HAND_BRAKE = 1024, BH_BOARD_LOOK_BACK = 2048,
+    BH_BOARD_CAMERA = 4096, BH_BOARD_DISPLAY = 8192
 };
 
 typedef struct bh_board_state {
@@ -95,6 +98,12 @@ BH_BOARD_API bh_board_result bh_board_read_pcm(bh_board *board, int16_t *pcm,
     ((uint32_t)(uint8_t)(x) | (uint32_t)(uint8_t)(y) << 8 | \
      (uint32_t)(uint8_t)(left) << 16 | (uint32_t)(uint8_t)(right) << 24)
 BH_BOARD_API bh_board_result bh_board_set_axes(bh_board *board, uint32_t axes);
+
+/* The motors of a gamepad (additive v1 extension), for boards whose ARM60 has
+ * a window for them: the heavy one in the low byte and the light one above it,
+ * each from 0 to 255. They rest a quarter of a second of guest time after the
+ * guest has written the word for the last time. */
+BH_BOARD_API bh_board_result bh_board_get_motors(const bh_board *board, uint32_t *motors);
 
 /* Optional persistent memory (additive v1 extension). The image manifest's
  * "save" entry chooses the RAM. Mount a UTF-8 path once, before the first run.

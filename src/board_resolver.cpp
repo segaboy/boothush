@@ -1,5 +1,6 @@
 #include "board_model.h"
 #include "board_aica.h"
+#include "board_mdec.h"
 #include "board_media_catalog.h"
 #include "board_raster_catalog.h"
 #include "board_path.h"
@@ -63,6 +64,7 @@ bool backend_is_implemented(const std::string &backend_kind) {
         "sega32x_pwm",
         "ps1_gpu",
         "ps1_gte",
+        "ps1_mdec", "ps1_dma",
         "pvr2_display",
         "pvr2_ta",
         "sega32x_vdp_direct",
@@ -304,7 +306,7 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     };
     if (layered) {
         if (!pvr_enabled || !abi.at("version").is_int() ||
-            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 21 ||
+            abi.at("version").as_int() < 11 || abi.at("version").as_int() > 22 ||
             !number(abi, "pvr2_base", pvr_base) ||
             !number(abi, "arm60_vram_base", shared) || !number(abi, "st018_vram_base", shared) ||
             !number(abi, "st018_vram_size", 8 << 20)) {
@@ -347,11 +349,15 @@ bool validate_play_video(ResolveReport &r, const JsonValue &lock,
     for (const auto &w : maps) {
         const auto &master = w.at("master_id").as_string();
         const auto &target = w.at("target_id").as_string();
+        // From v22 on the R3000A has the console's own port to its GPU.
+        if (abi.at("version").as_int() >= 22 && target == gpu && master == ps1_cpu_id &&
+            w.at("base").as_u64() == ps1_gpu_port_base) continue;
         const bool fifo = ta && target == pvr && number(w, "base", fifo_base);
         const bool direct = ta && target == dc && number(w, "base", vram32_base);
         const bool gp = target == gpu, mmio = target == pvr && !fifo;
         const bool memory = layered && target == dc && !direct && (master == arm || master == worker);
-        const bool publication = target == latch && w.at("write").as_bool();
+        const bool publication = target == latch && w.at("write").as_bool() &&
+                                 !(abi.at("version").as_int() >= 22 && number(w, "target_offset", play_motors_offset));
         if (!gp && !mmio && !memory && !publication && !direct && !fifo) continue;
         const auto &widths = w.at("allowed_widths").as_array();
         const int start = gp ? base : mmio ? pvr_base : memory ? shared :
@@ -513,30 +519,38 @@ bool validate_media_drive(ResolveReport &r, const JsonValue &lock,
 }
 
 // The analog controls are one more read-only word behind the ARM60's buttons.
+// Behind them, v22 has a word that only takes writes, for a gamepad's motors.
 bool validate_play_axes(ResolveReport &r, const JsonValue &lock) {
     const auto reject = [&](const char *message) {
         make_error(r, "invalid_play_axes", message, {"board.play_controls"});
         return false;
     };
     const auto &abi = lock.at("guest_abi");
-    int windows = 0;
+    int axes = 0, motors = 0;
     for (const auto &w : lock.at("address_maps").as_array()) {
         if (w.at("target_id").as_string() != "board.play_controls" ||
             w.at("target_offset").as_u64() + w.at("size").as_u64() <= play_axes_offset) continue;
         const auto &widths = w.at("allowed_widths").as_array();
-        if (w.at("master_id").as_string() != "3do.cpu_arm60" || w.at("base").as_u64() != play_axes_base ||
-            w.at("target_offset").as_u64() != play_axes_offset || w.at("size").as_u64() != 4 ||
-            !w.at("read").as_bool() || w.at("write").as_bool() || w.at("exec").as_bool() ||
+        const bool motor = w.at("target_offset").as_u64() == play_motors_offset;
+        if (w.at("master_id").as_string() != "3do.cpu_arm60" ||
+            w.at("base").as_u64() != (motor ? play_motors_base : play_axes_base) ||
+            (!motor && w.at("target_offset").as_u64() != play_axes_offset) || w.at("size").as_u64() != 4 ||
+            w.at("read").as_bool() == motor || w.at("write").as_bool() != motor || w.at("exec").as_bool() ||
             w.has("alias_mask") || w.has("byte_lane") || w.has("bank_count") || w.has("bank_size") ||
             widths.size() != 1 || widths[0].as_int() != 4)
-            return reject("the analog controls need one read-only word at their v21 address");
-        ++windows;
+            return reject("the analog controls need one read-only word at their v21 address, "
+                          "and the motors one write-only word behind it");
+        ++(motor ? motors : axes);
     }
-    if (!abi.has("version")) return windows <= 1 || reject("the analog controls have one window");
-    const int expected = abi.at("version").as_int() >= 21;
-    if (windows != expected || (expected ? abi.at("arm60_play_axes").as_u64() != play_axes_base
+    if (!abi.has("version")) return (axes <= 1 && motors <= 1) || reject("the analog controls have one window");
+    const int version = static_cast<int>(abi.at("version").as_int());
+    if (axes != (version >= 21) || (axes ? abi.at("arm60_play_axes").as_u64() != play_axes_base
                                          : abi.has("arm60_play_axes")))
         return reject("the analog controls belong to the v21 contract");
+    if (motors != (version >= 22) || (motors ? abi.at("arm60_play_motors").as_u64() != play_motors_base ||
+                                               abi.at("play_more_mask").as_u64() != play_more_buttons
+                                             : abi.has("arm60_play_motors") || abi.has("play_more_mask")))
+        return reject("the motors and four more buttons belong to the v22 contract");
     return true;
 }
 
@@ -594,6 +608,100 @@ bool validate_aica(ResolveReport &r, const JsonValue &lock,
         expected += 2;
     }
     return connected == expected || reject("unexpected AICA register window");
+}
+
+// The PS1's motion decoder and its DMA channels keep their places in the
+// R3000A's address space, beside its own port to the GPU. The ARM60 reaches the
+// same main memory, so one program can bring a film that the other decodes.
+bool validate_ps1_mdec(ResolveReport &r, const JsonValue &lock,
+                       const std::map<std::string, const JsonValue *> &instances) {
+    const auto reject = [&](const char *message) {
+        make_error(r, "invalid_ps1_mdec", message, {mdec_id, ps1_dma_id});
+        return false;
+    };
+    const auto active = [&](const char *id, const char *backend) {
+        const auto found = instances.find(id);
+        return found != instances.end() && !found->second->at("disabled").as_bool() &&
+               found->second->at("backend_kind").as_string() == backend;
+    };
+    for (const auto &[id, inst] : instances) {
+        const auto &kind = inst->at("backend_kind").as_string();
+        if ((kind == "ps1_mdec" && id != mdec_id) || (kind == "ps1_dma" && id != ps1_dma_id))
+            return reject("the motion decoder and its DMA channels require their own sockets");
+    }
+    const bool decoder = active(mdec_id, "ps1_mdec");
+    if (decoder != active(ps1_dma_id, "ps1_dma")) return reject("the motion decoder and its DMA channels need each other");
+    if (!decoder) return true;
+
+    const auto &abi = lock.at("guest_abi");
+    const auto ram = instances.find(ps1_ram_id);
+    if (abi.at("version").as_int() < 22 || abi.at("ps1_mdec_base").as_u64() != mdec_base ||
+        abi.at("ps1_dma_base").as_u64() != ps1_dma_base || abi.at("ps1_gpu_local_base").as_u64() != ps1_gpu_port_base ||
+        abi.at("arm60_ps1_ram_base").as_u64() != ps1_ram_arm60_base ||
+        abi.at("mdec_macroblocks_per_second").as_u64() != mdec_macroblocks_per_second)
+        return reject("the motion decoder requires the complete v22 contract");
+    if (!active(ps1_cpu_id, "mips_r3000a") || !active("ps1.gpu", "ps1_gpu") || !active(ps1_ram_id, "memory_bank") ||
+        ram->second->at("usable_bytes").as_u64() != ps1_ram_bytes)
+        return reject("the motion decoder requires the R3000A, its GPU and its complete 2 MiB main memory");
+    struct Window { const char *cpu, *target; uint32_t base, offset, size; std::vector<int64_t> widths; };
+    const std::vector<Window> expected{
+        {ps1_cpu_id, ps1_dma_id, ps1_dma_base, 0, 16 * Ps1Dma::kChannels, {4}},
+        {ps1_cpu_id, ps1_dma_id, ps1_dma_base + ps1_dma_common, ps1_dma_common, 8, {4}},
+        {ps1_cpu_id, mdec_id, mdec_base, 0, mdec_bytes, {4}},
+        {ps1_cpu_id, "ps1.gpu", ps1_gpu_port_base, 0, 8, {4}},
+        {"3do.cpu_arm60", ps1_ram_id, ps1_ram_arm60_base, 0, ps1_ram_bytes, {1, 2, 4}},
+    };
+    unsigned registers = 0;
+    std::vector<unsigned> found(expected.size());
+    for (const auto &w : lock.at("address_maps").as_array()) {
+        const auto &cpu = w.at("master_id").as_string(), &target = w.at("target_id").as_string();
+        registers += target == mdec_id || target == ps1_dma_id;
+        const auto &widths = w.at("allowed_widths").as_array();
+        for (size_t i = 0; i < expected.size(); ++i) {
+            const auto &e = expected[i];
+            found[i] += cpu == e.cpu && target == e.target && w.at("base").as_u64() == e.base &&
+                        w.at("target_offset").as_u64() == e.offset && w.at("size").as_u64() == e.size &&
+                        w.at("read").as_bool() && w.at("write").as_bool() && !w.at("exec").as_bool() &&
+                        !w.at("wait_states").as_u64() && !w.has("alias_mask") && !w.has("byte_lane") &&
+                        !w.has("via_id") && !w.has("bank_count") && !w.has("bank_size") &&
+                        std::equal(widths.begin(), widths.end(), e.widths.begin(), e.widths.end(),
+                                   [](const JsonValue &v, int64_t n) { return v.is_int() && v.as_int() == n; });
+        }
+    }
+    if (registers != 3 || std::any_of(found.begin(), found.end(), [](unsigned n) { return n != 1; }))
+        return reject("missing or unexpected window of the motion decoder");
+    struct Route { const char *from, *to, *kind, *protocol; int width; };
+    static constexpr Route wires[] = {
+        {ps1_cpu_id, mdec_id, "register_bus", "ps1_mdec_mmio", 32},
+        {ps1_cpu_id, ps1_dma_id, "register_bus", "ps1_dma_mmio", 32},
+        {ps1_cpu_id, "ps1.gpu", "register_bus", "ps1_gp0_gp1", 32},
+        {ps1_dma_id, ps1_ram_id, "memory_bus", "ps1_dma_blocks", 32},
+        {ps1_dma_id, mdec_id, "register_bus", "ps1_dma_request", 32},
+        {ps1_dma_id, "ps1.gpu", "register_bus", "ps1_dma_request", 32},
+        {"3do.cpu_arm60", ps1_ram_id, "memory_bus", "arm60_ps1_ram", 32},
+        {"ps1.gpu", "dreamcast.pvr2_clx2", "video_scanout", "rgb888_320x240_opaque", 16},
+    };
+    unsigned joined = 0;
+    const auto &routes = lock.at("routes").as_array();
+    for (const auto &rt : routes)
+        for (const auto &end : {rt.at("from_id").as_string(), rt.at("to_id").as_string()})
+            joined += end == mdec_id || end == ps1_dma_id;
+    for (const auto &e : wires) {
+        if (std::count_if(routes.begin(), routes.end(), [&](const JsonValue &rt) {
+                return rt.at("from_id").as_string() == e.from && rt.at("to_id").as_string() == e.to &&
+                       rt.at("kind").as_string() == e.kind && rt.at("protocol").as_string() == e.protocol &&
+                       !rt.has("via_id") && rt.at("width_bits").as_int() == e.width && !rt.at("wait_states").as_int();
+            }) != 1) return reject("missing or ambiguous route of the motion decoder");
+    }
+    if (joined != 6) return reject("unexpected route of the motion decoder");
+    const auto &picture = lock.at("output_contracts").at("play_display").at("ps1_24bit");
+    if (picture.at("device_id").as_string() != "ps1.gpu" || picture.at("memory_id").as_string() != "ps1.vram_1m" ||
+        picture.at("format").as_string() != "RGB888" || picture.at("mode").as_string() != "opaque" ||
+        picture.at("origin").as_string() != "gp1_display_start" || picture.at("before").as_string() != "dreamcast.pvr2_clx2" ||
+        picture.at("width").as_int() != Ps1Gpu::kWidth || picture.at("height").as_int() != Ps1Gpu::kHeight ||
+        picture.at("scale").as_int() != 2)
+        return reject("the motion decoder requires the 24-bit picture of the PS1 GPU");
+    return true;
 }
 
 // V12 uses two independent big-endian donor banks. A secondary sees the
@@ -802,7 +910,7 @@ bool validate_auxiliary(ResolveReport &r, const JsonValue &lock,
             !wire(secondary, bank, "memory_bus", "sh2_shared_ram", 32)) return false;
     }
     if (version < 13 && !abi.has("rsp_imem_base") && !abi.has("jaguar_gpu_ram_base")) return true;
-    if ((version < 13 || version > 21) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
+    if ((version < 13 || version > 22) || !field(abi, "rsp_imem_base", 0) || !field(abi, "rsp_dmem_base", 0x1000) ||
         !field(abi, "vr4300_sp_dmem", 0x04000000) || !field(abi, "vr4300_sp_status", 0x04040010) ||
         !field(abi, "jaguar_gpu_ram_base", 0xf03000) || !field(abi, "jaguar_gpu_regs", 0xf02100) ||
         !field(abi, "coprocessor_exchange_offset", 0xf00) ||
@@ -1144,7 +1252,8 @@ ResolveReport validate_board_lock(const JsonValue &lock_doc, bool verify_hash) {
 
     if (!validate_player_io(r, lock_doc, instances) || !validate_play_video(r, lock_doc, instances) ||
         !validate_auxiliary(r, lock_doc, instances) || !validate_media_drive(r, lock_doc, instances) ||
-        !validate_play_axes(r, lock_doc) || !validate_aica(r, lock_doc, instances)) return r;
+        !validate_play_axes(r, lock_doc) || !validate_aica(r, lock_doc, instances) ||
+        !validate_ps1_mdec(r, lock_doc, instances)) return r;
 
     // A capped bank must never invalidate the backing pointers used by a cartridge.
     for (const auto &b : CartridgeBus::stores) {

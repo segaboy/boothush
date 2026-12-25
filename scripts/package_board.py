@@ -17,6 +17,7 @@ FILES = (
     "boards/idea0002-full-v19.lock.json", "boards/all-chips-v19.bhm",
     "boards/idea0002-full-v20.lock.json", "boards/all-chips-v20.bhm", "docs/media-drive.md",
     "boards/idea0002-full-v21.lock.json", "boards/all-chips-v21.bhm", "docs/aica.md",
+    "boards/idea0002-full-v22.lock.json", "boards/all-chips-v22.bhm", "docs/mdec.md",
     "boards/raster-v18/idea0002-full-v18.lock.json", "boards/raster-v18/all-chips-v18.bhm",
     "docs/raster.md", "docs/raster-classic.md", "docs/raster-blit.md",
     "docs/raster-colors.md", "docs/raster-planar.md", "docs/auxiliary.md",

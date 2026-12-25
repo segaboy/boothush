@@ -42,6 +42,7 @@
 
 #include "board_dashboard.h"
 #include "board_display.h"
+#include "board_model.h"
 
 namespace boothush::board {
 
@@ -64,6 +65,9 @@ public:
     // Optional v10 play-port extension. Keep host aliases above the 16-bit guest word.
     static constexpr uint32_t look_up = 1024, look_down = 2048, look_center = 4096;
     static constexpr uint32_t look_mask = look_up | look_down | look_center;
+    // V22 has four other buttons in their place, and the display button is not one of the look controls.
+    static constexpr uint32_t hand_brake = 1024, look_back = 2048, camera = 4096, display_button = 8192;
+    static constexpr bool looks(uint32_t play_mask) { return (play_mask & look_mask) && !(play_mask & display_button); }
     BoardPlayWindow() = default;
     BoardPlayWindow(const BoardPlayWindow &) = delete;
     BoardPlayWindow &operator=(const BoardPlayWindow &) = delete;
@@ -137,11 +141,19 @@ private:
 public:
 #ifdef _WIN32
     ~BoardPlayWindow() {
+        clear_pad(); // This stops the motors.
         if (hwnd_) DestroyWindow(hwnd_);
 #ifndef BOOTHUSH_BOARD_WINDOW_TEST
         if (xinput_) FreeLibrary(xinput_);
 #endif
         if (old_context_) SetThreadDpiAwarenessContext(old_context_);
+    }
+
+    // Two motors of the gamepad, the heavy one in the low byte. They stop on their own, so that a guest
+    // which has stopped or lost the window never leaves them running.
+    void motors(uint32_t word) {
+        motors_ = word;
+        motors_until_ = clock() + play_motors_ns/1000000;
     }
 
     bool open(std::string &error, uint32_t play_mask = 511, [[maybe_unused]] bool double_rate = false,
@@ -158,7 +170,9 @@ public:
             xinput_ = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             if (xinput_)
                 get_state_ = reinterpret_cast<decltype(get_state_)>(GetProcAddress(xinput_, "XInputGetState"));
-            if (!get_state_) {
+            if (xinput_)
+                set_state_ = reinterpret_cast<decltype(set_state_)>(GetProcAddress(xinput_, "XInputSetState"));
+            if (!get_state_ || !set_state_) {
                 error = "XInput 1.4 unavailable. Remove --gamepad for keyboard-only play";
                 return false;
             }
@@ -177,10 +191,11 @@ public:
         }
 
         std::wstring title = L"BootHush  |  Click to focus  |  WASD move  |  ";
-        title += play_mask_ & look_mask ? L"Right drag look  |  Left click fire  |  " : L"Arrows or drag turn  |  ";
+        title += looks(play_mask_) ? L"Right drag look  |  Left click fire  |  " : L"Arrows or drag turn  |  ";
         if (play_mask_ & 512u) title += L"Space jump  |  E use  |  ";
         else title += L"E / Space use  |  ";
-        if (play_mask_ & look_mask) title += L"I/K tilt  |  J center  |  ";
+        if (looks(play_mask_)) title += L"I/K tilt  |  J center  |  ";
+        if (play_mask_ & display_button) title += L"Shift hand brake  |  B look back  |  C camera  |  Q display  |  ";
         title += L"F / LCtrl fire  |  R restart  |  Esc quit";
         if (dashboard_.detailed()) title = dashboard_.title() + L"  |  Esc quit";
         if (configured_) title += L"  |  F2 panel  |  F11 size";
@@ -217,7 +232,10 @@ public:
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if (hwnd_ && gamepad_) poll_pad();
+        if (hwnd_ && gamepad_) {
+            poll_pad();
+            shake(clock() < motors_until_ ? motors_ : 0);
+        }
         return hwnd_ != nullptr;
     }
 
@@ -234,7 +252,7 @@ public:
         uint32_t word = (k & play_mask_) | ((k >> 16) & 3u) | ((k & (ctrl_fire | mouse_fire)) ? 128u : 0u) | turn_;
         // The 32-bit play-port reader owns relative movement. Preserve
         // sub-step motion between polls without drifting at rest.
-        if (!m68k && (play_mask_ & look_mask)) {
+        if (!m68k && looks(play_mask_)) {
             auto take = [](int &pixels) -> uint32_t {
                 const int delta = std::clamp(pixels / 5, -127, 127);
                 pixels %= 5;
@@ -334,7 +352,16 @@ private:
     bool focused() const { return test_focus_; }
     XINPUT_GAMEPAD test_pad_{};
     bool test_connected_ = false;
+    uint64_t test_clock_ = 0;
+    uint64_t clock() const { return test_clock_; }
+    static void send_state(uint32_t) {}
 public:
+    // What the motors do after so many milliseconds.
+    uint32_t test_motors(uint64_t milliseconds) {
+        test_clock_ += milliseconds;
+        pump();
+        return shaken_;
+    }
     RECT test_bounds(RECT work, UINT dpi) const { return bounds(work, dpi); }
     void test_pad(const XINPUT_GAMEPAD &pad, bool connected = true) {
         test_pad_ = pad;
@@ -346,11 +373,30 @@ private:
     bool focused() const { return GetFocus() == hwnd_; }
     HMODULE xinput_ = nullptr;
     decltype(&XInputGetState) get_state_ = nullptr;
+    decltype(&XInputSetState) set_state_ = nullptr;
     ULONGLONG next_pad_check_ = 0;
+    static uint64_t clock() { return GetTickCount64(); }
+    void send_state(uint32_t word) {
+        XINPUT_VIBRATION speeds{WORD((word & 255)*257), WORD((word >> 8 & 255)*257)};
+        if (set_state_) set_state_(0, &speeds);
+    }
 #endif
-    bool gamepad_ = false;
+    bool gamepad_ = false, pad_there_ = false;
     uint32_t pad_ = 0, pad_taps_ = 0, m68k_pad_taps_ = 0, axes_ = 0;
-    void clear_pad() { pad_ = pad_taps_ = m68k_pad_taps_ = axes_ = 0; }
+    uint32_t motors_ = 0, shaken_ = 0; // What the guest wants, and what the gamepad does.
+    uint64_t motors_until_ = 0;
+    // One call for each change. Without the focus the motors rest.
+    void shake(uint32_t word) {
+        if (!pad_there_) word = 0;
+        if (word == shaken_) return;
+        shaken_ = word;
+        send_state(word);
+    }
+    void clear_pad() {
+        pad_ = pad_taps_ = m68k_pad_taps_ = axes_ = 0;
+        pad_there_ = false;
+        shake(0);
+    }
 
     // Outside its dead zone a stick or trigger starts at one and not at the
     // size of the zone, so that gentle moves stay possible.
@@ -376,6 +422,7 @@ private:
         }
         const auto &p = state.Gamepad;
 #endif
+        pad_there_ = true;
         uint32_t keys = p.wButtons & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN |
                                      XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
         if (p.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) keys |= 1;
@@ -388,6 +435,12 @@ private:
         if (p.wButtons & XINPUT_GAMEPAD_A) keys |= 128;
         if (p.wButtons & XINPUT_GAMEPAD_BACK) keys |= 256;
         if (p.wButtons & XINPUT_GAMEPAD_B) keys |= (play_mask_ & 512u) ? 512 : 64;
+        if (play_mask_ & display_button) {
+            if (p.wButtons & XINPUT_GAMEPAD_X) keys |= hand_brake;
+            if (p.wButtons & XINPUT_GAMEPAD_Y) keys |= look_back;
+            if (p.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) keys |= camera;
+            if (p.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) keys |= display_button;
+        }
         pad_taps_ |= keys & ~pad_;
         m68k_pad_taps_ |= keys & ~pad_;
         pad_ = keys;
@@ -425,13 +478,21 @@ private:
         case VK_SPACE: return (play_mask_ & 512u) ? 512 : 64;
         case 'F': return 128;
         case 'R': return 256;
-        case 'I': return look_up;
-        case 'K': return look_down;
-        case 'J': return look_center;
+        case 'I': return looks(play_mask_) ? look_up : 0;
+        case 'K': return looks(play_mask_) ? look_down : 0;
+        case 'J': return looks(play_mask_) ? look_center : 0;
         case VK_UP: return 1u << 16;
         case VK_DOWN: return 1u << 17;
         case VK_LCONTROL: return ctrl_fire;
         case VK_CONTROL: return (flags & (1L << 24)) ? 0 : ctrl_fire;
+        default: break;
+        }
+        if (!(play_mask_ & display_button)) return 0;
+        switch (key) {
+        case VK_SHIFT: return hand_brake;
+        case 'B': return look_back;
+        case 'C': return camera;
+        case 'Q': return display_button;
         default: return 0;
         }
     }
@@ -517,7 +578,7 @@ private:
             self->held_ &= ~self->binding(key, data);
             break;
         case WM_RBUTTONDOWN:
-            if (!(self->play_mask_ & look_mask)) break;
+            if (!looks(self->play_mask_)) break;
             [[fallthrough]];
         case WM_LBUTTONDOWN:
             if (self->focused()) {
@@ -533,7 +594,7 @@ private:
                 TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
                 if (!TrackMouseEvent(&tracking)) return 0;
 #endif
-                if (message == WM_LBUTTONDOWN && (self->play_mask_ & look_mask)) {
+                if (message == WM_LBUTTONDOWN && looks(self->play_mask_)) {
                     self->press(mouse_fire);
                     return 0;
                 }
@@ -546,7 +607,7 @@ private:
         case WM_MOUSEMOVE:
             if (key & self->drag_button_) {
                 const int dx = static_cast<short>(LOWORD(data)) - self->drag_x_;
-                if (self->play_mask_ & look_mask) {
+                if (looks(self->play_mask_)) {
                     const int dy = static_cast<short>(HIWORD(data)) - self->drag_y_;
                     self->motion_x_ = std::clamp(self->motion_x_ + dx, -635, 635);
                     self->motion_y_ = std::clamp(self->motion_y_ - dy, -635, 635);
@@ -568,7 +629,7 @@ private:
             if (self->drag_button_ == MK_LBUTTON) self->end_drag();
             return 0;
         case WM_RBUTTONUP:
-            if (!(self->play_mask_ & look_mask)) break;
+            if (!looks(self->play_mask_)) break;
             if (self->drag_button_ == MK_RBUTTON) self->end_drag();
             return 0;
 #ifdef BOOTHUSH_BOARD_WINDOW_TEST
@@ -624,6 +685,7 @@ private:
     bool pump() { return false; }
     uint32_t keys(bool = false) const { return 0; }
     uint32_t axes() const { return 0; }
+    void motors(uint32_t) {}
     void present(const std::vector<uint8_t> &, int, int) {}
 #endif
 };

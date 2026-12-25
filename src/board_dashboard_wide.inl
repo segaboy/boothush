@@ -100,11 +100,21 @@ inline void BoardDashboard::draw_wide() {
         text(Title, 120*i, 120*(i+1), 69, 30, values[i], i < 2 ? cyan : white, DT_CENTER);
     }
     // Keep the three-row GPU strip. Detail pages retain the complete GP0 view.
-    const bool show_ta = gpu.ta && page < summary;
-    band(105, gpu.pce_mixed ? "GENESIS + TURBOGRAFX-16" : show_ta ? "PVR2 TILE ACCELERATOR" :
+    const bool movie = gpu.movie && page < summary, show_ta = gpu.ta && page < summary;
+    band(105, movie ? "PS1 MOTION DECODER" : gpu.pce_mixed ? "GENESIS + TURBOGRAFX-16" :
+         show_ta ? "PVR2 TILE ACCELERATOR" :
          gpu.present ? (gpu.saturn ? "PS1  PVR2  VDP1  32X" : gpu.sega32x ? "GPU / PS1 + PVR2 + 32X" : gpu.dreamcast ? "GPU   /   PS1 + PVR2" : "GPU   /   PS1") : "GPU   /   UNAVAILABLE",
          f.last_interval_ns ? "FRAME   " + fixed(f.last_interval_ns / 1e6, 2) + " ms" : "FRAME   -", gold);
-    if (gpu.pce_mixed) {
+    if (movie) {
+        key(12, 104, 140, "SQUARES");
+        num(104, 232, 140, count_label(gpu.squares), gold);
+        key(250, 340, 140, "CODES IN");
+        num(340, 468, 140, size_label(gpu.codes), gold);
+        key(12, 104, 165, "PIXELS OUT");
+        num(104, 232, 165, size_label(gpu.decoded));
+        key(250, 340, 165, "TO GPU");
+        num(340, 468, 165, size_label(gpu.uploaded));
+    } else if (gpu.pce_mixed) {
         key(12, 156, 140, "HuC6270 SCROLL X");
         num(156, 230, 140, std::to_string(gpu.scroll_x), cyan);
         key(250, 394, 140, "HuC6270 SCROLL Y");
@@ -154,8 +164,8 @@ inline void BoardDashboard::draw_wide() {
         key(351, 404, 165, "RECT");
         num(404, 468, 165, count_label(gpu.rectangles));
     }
-    int y = gpu.pce_mixed ? 218 : 198;
-    if (gpu.dreamcast && !gpu.pce_mixed) {
+    int y = gpu.pce_mixed && !movie ? 218 : 198;
+    if (gpu.dreamcast && (movie || !gpu.pce_mixed)) {
         key(12, 154, 190, gpu.sega32x ? "32X SWAPS" : "PVR2 REG WRITES");
         num(147, 232, 190, count_label(gpu.sega32x ? gpu.overlay_swaps : gpu.pvr_commands), gold);
         key(243, 385, 190, gpu.saturn ? "VDP1 SPRITES" : "SCAN PIXELS");

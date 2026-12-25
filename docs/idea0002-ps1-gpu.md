@@ -58,7 +58,9 @@ display disable bit (`03`), DMA off (`04`), display origin (`05`, X in bits
 GPUSTAT to `14802000` and cancels pending packets and uploads. Previously
 written pixels and counters survive. Abort cancels only the stream in
 progress. Acknowledge has no effect because interrupt generation is absent.
-Other commands, DMA directions and display modes report a
+From v22 on, mode `11` shows 320×240 in 24-bit color and `04` takes DMA
+direction 2. The R3000A then also has the console's own port at `0x1F801810`.
+See [the motion decoder](mdec.md). Other commands, DMA directions and display modes report a
 `ps1_gpu_command` bus fault with the offending word. This includes
 semi-transparent triangles, semi-transparent untextured quads,
 fixed-size rectangles, lines, Gouraud shading, VRAM blits and readback.

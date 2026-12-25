@@ -11,6 +11,11 @@ namespace boothush::board {
 // Where the v21 board shows a stick and two triggers, behind the ARM60's
 // buttons, its clock and the publish port of board.play_controls.
 constexpr uint32_t play_axes_base = 0x0500000c, play_axes_offset = 12;
+// The v22 board takes two motors of a gamepad behind them, and has four more
+// buttons in the word with the first ten. The motors rest by themselves when
+// the guest has not written for a while.
+constexpr uint32_t play_motors_base = 0x05000010, play_motors_offset = 16, play_more_buttons = 0x3c00;
+constexpr uint64_t play_motors_ns = 250000000;
 
 struct ResolveReport {
     bool ok = false;

@@ -18,7 +18,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y clang lld python3-tk
-          make -f Makefile.linux -j2 BOOTHUSH_GUEST_ONLY=ON all board-api out/linux/tests/pce_video_test out/linux/tests/board_raster_test out/linux/tests/panel_gdi_test out/linux/tests/aica_test out/linux/tests/arm_local_run_test
+          make -f Makefile.linux -j2 BOOTHUSH_GUEST_ONLY=ON all board-api out/linux/tests/pce_video_test out/linux/tests/board_raster_test out/linux/tests/panel_gdi_test out/linux/tests/aica_test out/linux/tests/mdec_test out/linux/tests/arm_local_run_test
       - name: Check native library and headless boards
         env:
           BOOTHUSH_EXE: ${{ github.workspace }}/out/linux/boothush
@@ -28,6 +28,7 @@ jobs:
           out/linux/tests/board_raster_test
           out/linux/tests/panel_gdi_test
           out/linux/tests/aica_test
+          out/linux/tests/mdec_test
           out/linux/tests/arm_local_run_test
           python3 -B tests/test_board_activity.py
           python3 -B scripts/generate_idea0002_v18.py --boothush "$BOOTHUSH_EXE" --check
@@ -35,11 +36,14 @@ jobs:
           python3 -B scripts/generate_idea0002_v19.py --boothush "$BOOTHUSH_EXE" --check
           python3 -B scripts/generate_idea0002_v20.py --boothush "$BOOTHUSH_EXE" --check
           python3 -B scripts/generate_idea0002_v21.py --boothush "$BOOTHUSH_EXE" --check
+          python3 -B scripts/generate_idea0002_v22.py --boothush "$BOOTHUSH_EXE" --check
           python3 -B tests/test_raster_board.py
           python3 -B tests/test_aux_board.py
           python3 -B tests/test_media_drive.py
           python3 -B tests/test_aica.py
+          python3 -B tests/test_mdec.py
           python3 -B tests/test_play_axes.py
+          python3 -B tests/test_play_pad.py
           python3 -B tests/test_single_steps.py
           python3 -B tests/board_api_fixture.py out/linux/tests/board_api_test
           python3 -B tests/test_board_present.py "$BOOTHUSH_EXE"
@@ -108,6 +112,7 @@ jobs:
           python -B scripts/generate_idea0002_v19.py --boothush "$BOOTHUSH_EXE" --check
           python -B scripts/generate_idea0002_v20.py --boothush "$BOOTHUSH_EXE" --check
           python -B scripts/generate_idea0002_v21.py --boothush "$BOOTHUSH_EXE" --check
+          python -B scripts/generate_idea0002_v22.py --boothush "$BOOTHUSH_EXE" --check
           python -B -m unittest discover -v -s tests -p 'test_machine_audio.py'
           python -B tests/test_idea0002_board.py
           cmake --install out/bhc-win64 --prefix out/package
