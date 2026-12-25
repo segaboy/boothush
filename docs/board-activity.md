@@ -205,7 +205,10 @@ the XInput loader at compile time.
 | Start and Back | E and R |
 
 The thresholds convert the left stick and triggers to digital buttons.
-This path never changes the guest play port or replay format.
+Boards up to v20 give their guest nothing else, and their play port and
+replay format stay as they were. From v21 on the guest can also read how far
+the left stick and the triggers go. See
+[analog controls](aica.md#analog-controls).
 
 ## Reading the meters
 

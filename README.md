@@ -172,7 +172,7 @@ removes the loose build files before checking that Right moves the ship.
 | Application | Interface |
 | --- | --- |
 | Build scripts, developer tools and CI | [Python SDK](sdk/boothush.py) or `--machine custom` with bounded runs, replay, inspection and evidence files |
-| Console shell or native application | [C API](docs/board-api.md) with independent sessions, guest-time stepping, digital buttons, RGB24 frames, signed mono PCM and physical memory access |
+| Console shell or native application | [C API](docs/board-api.md) with independent sessions, guest-time stepping, digital buttons, an analog stick and triggers, RGB24 frames, signed mono or stereo PCM and physical memory access |
 | Playtesting on Windows | Opt in to `--play-window`, [gamepad input and the activity panel](docs/board-activity.md) |
 | Fixed-machine port development | [Macintosh 128K and PC/AT 286](docs/classick-integration.md), [NES](docs/nes.md), [NES C library](docs/nes-api.md), [frame capture](docs/headless-capture.md) and [x64 development probes](docs/classick-x64.md) |
 
@@ -185,6 +185,12 @@ running custom board. Use [dual playthrough](docs/machine-sdk.md#dual-playthroug
 to stream live reference frames directly into a second guest run, compare
 selected scenes and locate the worst matching frames. See the [command reference](docs/cli-reference.md#headless-custom-board-checks)
 for the input formats and timing limits.
+
+Processors whose code and data nothing else can reach run in long stretches.
+On one Linux host this cut the time for eight seconds of a race on the full
+board from 10.4 to 5.9 seconds, with the same results to the byte. Add
+`--single-steps` to [rule it out](docs/idea0002-operator-guide.md#checking-scheduling-and-video-optimizations)
+when a result looks wrong.
 
 ### See input reach a guest
 
@@ -236,11 +242,12 @@ build, optional shared library and host limitations.
 
 ## What the numbers mean
 
-Every inventory from v17 on has **254 entries from 26 donor systems and
-board helpers**. BootHush recognizes **229** implementations in v17 and
-**231** in v18, which adds the two TurboGrafx-16 video models. All 254 have
-a registered model in v19 and in the [v18 raster board](docs/raster.md) it
-builds on. Those [raster devices](docs/raster.md) implement specific
+The inventories v17 to v19 have **254 entries from 26 donor systems and
+board helpers**. V20 and v21 have **255** with the [media drive](docs/media-drive.md).
+BootHush recognizes **229** implementations in v17 and **231** in v18,
+which adds the two TurboGrafx-16 video models. Every entry has a registered
+model in v19 to v21 and in the [v18 raster board](docs/raster.md) they
+build on. Those [raster devices](docs/raster.md) implement specific
 operations, including tile fetches, blits, color math, scanout samples and
 a DMA transfer. The counts include memory, bridges and subfunctions. They
 measure available models and say nothing about how much work a particular
