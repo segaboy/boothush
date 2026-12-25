@@ -15,6 +15,13 @@ design hardware combinations, test a port on a fixed machine, or embed
 an emulated board in a player. The same board and guest images work in
 an unattended test and in a host that supplies input and presents frames.
 
+![A drag race from the countdown to third gear, with a panel on the right that lists processors and memory banks](docs/images/full-board.gif)
+
+A race in the made-up test city of [NSFU-BH](https://github.com/segaboy/NSFU-BH),
+a game that puts all 40 processors of the [full board](boards/all-chips-v21.bhm)
+to work. The [panel](docs/board-activity.md#wide-view) beside it lists what
+they do and how much memory they use.
+
 [Windows and Linux builds](https://github.com/segaboy/boothush/actions/workflows/build.yml) · [Build and test](#build-and-test) · [Machine format](docs/machines.md) ·
 [Python SDK](docs/machine-sdk.md) · [C API](docs/board-api.md) ·
 [Command reference](docs/cli-reference.md) · [Logo and startup assets](docs/brand/README.md)
@@ -49,6 +56,10 @@ To assemble a [prepared port](docs/ports.md), choose a local project,
 a public GitHub release or a `.bhp`, then supply your own original media.
 BootHush checks the file and writes a private `.bhc` outside Git. Try
 **Build cartridge** then **Try sample** with the included `Starfield.bin`.
+
+| Choose a port and your own media | Test the finished cartridge |
+| --- | --- |
+| ![The Build cartridge tab with the Starship sample and the file Starfield.bin](docs/images/desktop-build.png) | ![The Test game tab with the finished cartridge and the buttons Quick test and Play](docs/images/desktop-test.png) |
 
 ## Try a board
 
@@ -176,6 +187,12 @@ removes the loose build files before checking that Right moves the ship.
 | Playtesting on Windows | Opt in to `--play-window`, [gamepad input and the activity panel](docs/board-activity.md) |
 | Fixed-machine port development | [Macintosh 128K and PC/AT 286](docs/classick-integration.md), [NES](docs/nes.md), [NES C library](docs/nes-api.md), [frame capture](docs/headless-capture.md) and [x64 development probes](docs/classick-x64.md) |
 
+[![Four cars race beside the activity panel in full size](docs/images/panel.png)](docs/images/panel.png)
+
+The wide panel takes the right quarter of a 16:9 picture, in play and in
+headless captures. Open the picture to read it, and see
+[what the meters mean](docs/board-activity.md#reading-the-meters).
+
 For longer headless tests, [mark guest polling loops](docs/idle-profile.md)
 and use `--warp-idle --skip-media` to check guest state. Use
 `--verify-suite` to run independent cases in parallel. For visual and
@@ -203,6 +220,11 @@ The 6502 program reads scheduled controls, moves a ship, changes its color
 and publishes seven frames. Inspect `out/player/run/frame.ppm` or follow
 the guide to play with WASD and Space. The C host can supply the same
 buttons and retrieve identical pixels without opening a window.
+
+![A small ship flies a loop over a field of stars, and the keys that move it light up below](docs/images/ship.gif)
+
+This is the same guest with a longer schedule. The row of keys was added
+to the picture. It shows which buttons the replay holds at that moment.
 
 ## Build and test
 

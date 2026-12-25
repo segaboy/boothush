@@ -20,4 +20,5 @@ __pycache__/
 *.bhc
 *.bhp
 *.gif
+!/docs/images/*.gif
 *.wad
