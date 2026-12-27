@@ -4653,7 +4653,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
     uint64_t snes_stride = 0;
-    std::string idle_labels, rgb_path, dump_dir, snes_report;
+    std::string idle_labels, rgb_path, dump_dir, snes_report, snes_diff_dir;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
     bool coalesce_polls = false;
@@ -4697,9 +4697,9 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--idle-range" && i + 1 < argc) idle_ranges.emplace_back(argv[++i]);
         else if (arg == "--snes-range" && i + 1 < argc) snes_ranges.emplace_back(argv[++i]);
         else if ((arg == "--idle-labels" || arg == "--video-rgb" || arg == "--compare-snes" ||
-                  arg == "--snes-report") && i + 1 < argc) {
+                  arg == "--snes-report" || arg == "--snes-diff-dir") && i + 1 < argc) {
             auto &value = arg == "--idle-labels" ? idle_labels : arg == "--video-rgb" ? rgb_path :
-                          arg == "--compare-snes" ? dump_dir : snes_report;
+                          arg == "--compare-snes" ? dump_dir : arg == "--snes-report" ? snes_report : snes_diff_dir;
             if (!value.empty() || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--")) {
                 print_error_json("invalid_arguments", "supply " + arg + " once with a nonempty path");
                 return 2;
@@ -4780,7 +4780,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
     if (!video_fps && capture_stream) video_fps = 60;
     if ((rgb_256 && rgb_path.empty()) ||
-        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_ranges.empty())) ||
+        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_diff_dir.empty() || !snes_ranges.empty())) ||
         (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
         snes_ranges.size() > 128 || idle_ranges.size() > 512) {
         print_error_json("invalid_arguments", "--video-rgb-256 requires --video-rgb, SNES options require "
@@ -4969,6 +4969,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         machine.snes_comparator = std::make_unique<SnesComparator>();
         auto &comp = *machine.snes_comparator;
         comp.default_dump_dir = board_path_utf8(dump_dir);
+        if (!snes_diff_dir.empty()) comp.diff_dir = board_path_utf8(snes_diff_dir);
         comp.compare_audio = snes_audio;
         comp.live = live_snes;
         comp.stride = snes_stride ? static_cast<uint32_t>(snes_stride) : 1;
@@ -5797,6 +5798,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
     if (machine.snes_comparator) {
         auto &comp = *machine.snes_comparator;
+        if (!comp.write_worst_diffs(err)) {
+            print_error_json("output_error", err);
+            return 2;
+        }
         std::string audio_error;
         // Its reference is mono, and the S-DSP is on both sides of the mix.
         if (const auto channels = machine.audio_channels(); channels > 1) {

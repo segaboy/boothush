@@ -192,6 +192,63 @@ inline std::vector<double> wav_mono_envelopes(const std::filesystem::path &wav_p
     return env;
 }
 
+inline std::string sanitize_stem(const std::string &name) {
+    std::string out;
+    out.reserve(name.size());
+    for (char c : name) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_') out.push_back(c);
+        else out.push_back('_');
+    }
+    return out.empty() ? "segment" : out;
+}
+
+// Write a 768x224 uncompressed 24-bit BMP: [SNES | PORT | 4x amplified abs diff].
+inline bool write_snes_diff_bmp(const std::filesystem::path &path,
+                                const uint8_t *snes_rgb, const uint8_t *port_rgb, std::string &err) {
+    constexpr uint32_t W = SnesDumpLayout::kWidth;
+    constexpr uint32_t H = SnesDumpLayout::kHeight;
+    constexpr uint32_t out_w = W * 3;
+    constexpr uint32_t row_bytes = out_w * 3; // 2304, already multiple of 4
+    constexpr uint32_t img_bytes = row_bytes * H;
+    constexpr uint32_t file_bytes = 54 + img_bytes;
+    uint8_t hdr[54]{};
+    hdr[0] = 'B'; hdr[1] = 'M';
+    auto put32 = [&](int off, uint32_t v) {
+        hdr[off + 0] = uint8_t(v & 255); hdr[off + 1] = uint8_t((v >> 8) & 255);
+        hdr[off + 2] = uint8_t((v >> 16) & 255); hdr[off + 3] = uint8_t((v >> 24) & 255);
+    };
+    put32(2, file_bytes); put32(10, 54); put32(14, 40);
+    put32(18, out_w); put32(22, H);
+    hdr[26] = 1; hdr[28] = 24;
+    put32(34, img_bytes);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) { err = "cannot write diff BMP: " + board_path_text(path); return false; }
+    out.write(reinterpret_cast<const char *>(hdr), 54);
+    std::vector<uint8_t> row(row_bytes);
+    for (uint32_t y = 0; y < H; ++y) {
+        const uint32_t sy = H - 1 - y; // bottom-up BMP
+        const uint8_t *sr = snes_rgb + size_t(sy) * W * 3;
+        const uint8_t *pr = port_rgb + size_t(sy) * W * 3;
+        for (uint32_t x = 0; x < W; ++x) {
+            const uint8_t *sp = sr + x * 3;
+            const uint8_t *pp = pr + x * 3;
+            const size_t o0 = size_t(x) * 3;
+            const size_t o1 = size_t(x + W) * 3;
+            const size_t o2 = size_t(x + W * 2) * 3;
+            row[o0 + 0] = sp[2]; row[o0 + 1] = sp[1]; row[o0 + 2] = sp[0];
+            row[o1 + 0] = pp[2]; row[o1 + 1] = pp[1]; row[o1 + 2] = pp[0];
+            const int dr = std::min(255, std::abs(int(pp[0]) - int(sp[0])) * 4);
+            const int dg = std::min(255, std::abs(int(pp[1]) - int(sp[1])) * 4);
+            const int db = std::min(255, std::abs(int(pp[2]) - int(sp[2])) * 4);
+            row[o2 + 0] = uint8_t(db); row[o2 + 1] = uint8_t(dg); row[o2 + 2] = uint8_t(dr);
+        }
+        out.write(reinterpret_cast<const char *>(row.data()), static_cast<std::streamsize>(row.size()));
+    }
+    if (!out) { err = "failed writing diff BMP: " + board_path_text(path); return false; }
+    return true;
+}
+
 } // namespace detail
 
 inline bool inspect_snes_dump(const std::filesystem::path &dir, bool hash_streams,
@@ -432,11 +489,14 @@ struct SnesCompareRange {
     uint64_t port_prev_sum = 0, snes_prev_sum = 0;
     bool have_prev_luma = false;
     double port_max_luma_step = 0.0, snes_max_luma_step = 0.0;
+    std::vector<uint8_t> worst_port_rgb, worst_snes_rgb;
+    std::string worst_diff_bmp;
 };
 
 class SnesComparator {
 public:
     std::filesystem::path default_dump_dir;
+    std::filesystem::path diff_dir;
     std::vector<SnesCompareRange> ranges;
     bool compare_audio = false;
     bool live = false;
@@ -602,6 +662,8 @@ public:
         } stats;
         const SnesCompareRange *cached = nullptr;
         uint32_t cached_idx = 0;
+        const uint8_t *cached_ref = nullptr;
+        const bool native_256 = (w == SnesDumpLayout::kWidth && h == SnesDumpLayout::kHeight);
         for (auto &r : ranges) {
             if (port_frame_idx < r.port_first || port_frame_idx >= r.port_first + r.count) continue;
             const uint32_t snes_idx = r.snes_first + (port_frame_idx - r.port_first);
@@ -623,32 +685,58 @@ public:
                     r.next_file_frame = uint64_t(snes_idx) + 1;
                     ref = r.snes_buf.data();
                 }
-                prepare_luts(w, h);
+                cached_ref = ref;
                 stats = {};
                 auto &[abs_sum, sq_sum, exact, q3, max_diff, p_peak, s_peak, p_sum, s_sum] = stats;
-                for (uint32_t y = 0; y < SnesDumpLayout::kHeight; ++y) {
-                    const uint8_t *port_row = port_rgb + size_t(row_lut[y]) * w * 3;
-                    const uint8_t *snes_row = ref + size_t(y) * SnesDumpLayout::kWidth * 3;
-                    for (uint32_t x = 0; x < SnesDumpLayout::kWidth; ++x) {
-                        const uint8_t *pp = port_row + size_t(col_lut[x]) * 3;
-                        const uint8_t *sp = snes_row + size_t(x) * 3;
-                        const int dr = std::abs(int(pp[0]) - int(sp[0]));
-                        const int dg = std::abs(int(pp[1]) - int(sp[1]));
-                        const int db = std::abs(int(pp[2]) - int(sp[2]));
+                if (native_256) {
+                    constexpr size_t kPixels = size_t(SnesDumpLayout::kWidth) * SnesDumpLayout::kHeight;
+                    const uint8_t *pp = port_rgb;
+                    const uint8_t *sp = ref;
+                    for (size_t i = 0; i < kPixels; ++i, pp += 3, sp += 3) {
+                        const int r0 = pp[0], g0 = pp[1], b0 = pp[2];
+                        const int r1 = sp[0], g1 = sp[1], b1 = sp[2];
+                        const int dr = r0 >= r1 ? r0 - r1 : r1 - r0;
+                        const int dg = g0 >= g1 ? g0 - g1 : g1 - g0;
+                        const int db = b0 >= b1 ? b0 - b1 : b1 - b0;
                         abs_sum += uint64_t(dr + dg + db);
                         sq_sum += uint64_t(dr * dr + dg * dg + db * db);
-                        const uint32_t mx = static_cast<uint32_t>(std::max({dr, dg, db}));
+                        const uint32_t mx = static_cast<uint32_t>(dr >= dg ? (dr >= db ? dr : db) : (dg >= db ? dg : db));
                         if (mx > max_diff) max_diff = mx;
                         if ((dr | dg | db) == 0) ++exact;
-                        if (q3_lut[pp[0]] == q3_lut[sp[0]] &&
-                            q3_lut[pp[1]] == q3_lut[sp[1]] &&
-                            q3_lut[pp[2]] == q3_lut[sp[2]]) {
-                            ++q3;
+                        if (q3_lut[r0] == q3_lut[r1] && q3_lut[g0] == q3_lut[g1] && q3_lut[b0] == q3_lut[b1]) ++q3;
+                        const uint8_t pm = static_cast<uint8_t>(r0 >= g0 ? (r0 >= b0 ? r0 : b0) : (g0 >= b0 ? g0 : b0));
+                        const uint8_t sm = static_cast<uint8_t>(r1 >= g1 ? (r1 >= b1 ? r1 : b1) : (g1 >= b1 ? g1 : b1));
+                        if (pm > p_peak) p_peak = pm;
+                        if (sm > s_peak) s_peak = sm;
+                        p_sum += uint64_t(r0 + g0 + b0);
+                        s_sum += uint64_t(r1 + g1 + b1);
+                    }
+                } else {
+                    prepare_luts(w, h);
+                    for (uint32_t y = 0; y < SnesDumpLayout::kHeight; ++y) {
+                        const uint8_t *port_row = port_rgb + size_t(row_lut[y]) * w * 3;
+                        const uint8_t *snes_row = ref + size_t(y) * SnesDumpLayout::kWidth * 3;
+                        for (uint32_t x = 0; x < SnesDumpLayout::kWidth; ++x) {
+                            const uint8_t *pp = port_row + size_t(col_lut[x]) * 3;
+                            const uint8_t *sp = snes_row + size_t(x) * 3;
+                            const int dr = std::abs(int(pp[0]) - int(sp[0]));
+                            const int dg = std::abs(int(pp[1]) - int(sp[1]));
+                            const int db = std::abs(int(pp[2]) - int(sp[2]));
+                            abs_sum += uint64_t(dr + dg + db);
+                            sq_sum += uint64_t(dr * dr + dg * dg + db * db);
+                            const uint32_t mx = static_cast<uint32_t>(std::max({dr, dg, db}));
+                            if (mx > max_diff) max_diff = mx;
+                            if ((dr | dg | db) == 0) ++exact;
+                            if (q3_lut[pp[0]] == q3_lut[sp[0]] &&
+                                q3_lut[pp[1]] == q3_lut[sp[1]] &&
+                                q3_lut[pp[2]] == q3_lut[sp[2]]) {
+                                ++q3;
+                            }
+                            p_peak = std::max({p_peak, pp[0], pp[1], pp[2]});
+                            s_peak = std::max({s_peak, sp[0], sp[1], sp[2]});
+                            p_sum += uint64_t(pp[0]) + pp[1] + pp[2];
+                            s_sum += uint64_t(sp[0]) + sp[1] + sp[2];
                         }
-                        p_peak = std::max({p_peak, pp[0], pp[1], pp[2]});
-                        s_peak = std::max({s_peak, sp[0], sp[1], sp[2]});
-                        p_sum += uint64_t(pp[0]) + pp[1] + pp[2];
-                        s_sum += uint64_t(sp[0]) + sp[1] + sp[2];
                     }
                 }
             }
@@ -661,6 +749,23 @@ public:
             if (!r.frames_compared || stats.abs_err_sum > r.worst_abs) {
                 r.worst_abs = stats.abs_err_sum;
                 r.worst_frame = port_frame_idx;
+                if (!diff_dir.empty() && cached_ref) {
+                    r.worst_snes_rgb.assign(cached_ref, cached_ref + SnesDumpLayout::kFrameBytes);
+                    r.worst_port_rgb.resize(SnesDumpLayout::kFrameBytes);
+                    if (native_256) {
+                        std::memcpy(r.worst_port_rgb.data(), port_rgb, SnesDumpLayout::kFrameBytes);
+                    } else {
+                        prepare_luts(w, h);
+                        for (uint32_t y = 0; y < SnesDumpLayout::kHeight; ++y) {
+                            const uint8_t *pr = port_rgb + size_t(row_lut[y]) * w * 3;
+                            uint8_t *dst = r.worst_port_rgb.data() + size_t(y) * SnesDumpLayout::kWidth * 3;
+                            for (uint32_t x = 0; x < SnesDumpLayout::kWidth; ++x) {
+                                const uint8_t *pp = pr + size_t(col_lut[x]) * 3;
+                                dst[x * 3 + 0] = pp[0]; dst[x * 3 + 1] = pp[1]; dst[x * 3 + 2] = pp[2];
+                            }
+                        }
+                    }
+                }
             }
             const auto p_peak = stats.p_peak, s_peak = stats.s_peak;
             const auto p_sum = stats.p_sum, s_sum = stats.s_sum;
@@ -676,6 +781,23 @@ public:
             r.snes_prev_sum = s_sum;
             r.have_prev_luma = true;
             ++r.frames_compared;
+        }
+        return true;
+    }
+
+    bool write_worst_diffs(std::string &err) {
+        if (diff_dir.empty()) return true;
+        std::error_code ec;
+        std::filesystem::create_directories(diff_dir, ec);
+        if (ec) { err = "cannot create diff directory: " + board_path_text(diff_dir); return false; }
+        for (auto &r : ranges) {
+            if (!r.frames_compared || r.worst_port_rgb.size() != SnesDumpLayout::kFrameBytes ||
+                r.worst_snes_rgb.size() != SnesDumpLayout::kFrameBytes) continue;
+            const auto filename = detail::sanitize_stem(r.name) + "_f" + std::to_string(r.worst_frame) + ".bmp";
+            const auto out_path = diff_dir / filename;
+            if (!detail::write_snes_diff_bmp(out_path, r.worst_snes_rgb.data(), r.worst_port_rgb.data(), err))
+                return false;
+            r.worst_diff_bmp = board_path_text(out_path);
         }
         return true;
     }
@@ -704,6 +826,7 @@ public:
                 seg["worst_port_frame"] = uint64_t(r.worst_frame);
                 seg["worst_snes_frame"] = uint64_t(r.worst_frame - r.port_first + r.snes_first);
                 seg["worst_frame_mae"] = double(r.worst_abs) / SnesDumpLayout::kFrameBytes;
+                if (!r.worst_diff_bmp.empty()) seg["worst_diff_bmp"] = r.worst_diff_bmp;
             }
             const uint64_t pixels = r.frames_compared * uint64_t(SnesDumpLayout::kWidth) * SnesDumpLayout::kHeight;
             const double mean_abs = pixels ? double(r.abs_err_sum) / double(pixels * 3) : 0.0;
@@ -827,7 +950,7 @@ inline int run_inspect_snes_cli(int argc, const char *const *argv) {
 }
 
 inline int run_compare_snes_cli(int argc, const char *const *argv) {
-    std::string dump_dir, port_frames, port_wav, report_path;
+    std::string dump_dir, port_frames, port_wav, report_path, diff_dir;
     std::vector<std::string> range_specs;
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
     uint32_t audio_first = 0, audio_count = 0;
@@ -862,6 +985,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--snes-range" && i + 1 < argc) range_specs.push_back(argv[++i]);
         else if (arg == "--snes-audio-first" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_first)) return bad_number(arg); }
         else if (arg == "--snes-audio-count" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_count)) return bad_number(arg); }
+        else if (arg == "--snes-diff-dir" && i + 1 < argc) diff_dir = argv[++i];
         else if (arg == "--report" && i + 1 < argc) report_path = argv[++i];
         else {
             JsonValue out;
@@ -881,6 +1005,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
 
     SnesComparator comp;
     comp.default_dump_dir = board_path_utf8(dump_dir);
+    if (!diff_dir.empty()) comp.diff_dir = board_path_utf8(diff_dir);
     comp.compare_audio = check_audio;
     comp.audio_first = audio_first;
     comp.audio_count = audio_count;
@@ -930,6 +1055,10 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
             JsonValue out; out["status"] = "error"; out["error"] = err;
             std::cout << json_canonical(out) << "\n"; return 2;
         }
+    }
+    if (!comp.write_worst_diffs(err)) {
+        JsonValue out; out["status"] = "output_error"; out["error"] = err;
+        std::cout << json_canonical(out) << "\n"; return 2;
     }
     std::string aerr;
     const fs::path pwpath = board_path_utf8(port_wav);

@@ -1,12 +1,14 @@
 #pragma once
 
 #include "board_model.h"
+#include "board_path.h"
 #include "custom_board.h"
 
 #include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -55,7 +57,7 @@ inline void validate(const JsonValue &suite) {
     const std::set<std::string> forbidden{
         "--play-window", "--board-present", "--gamepad", "--battery", "--battery-file", "--save-file",
         "--evidence", "--dashboard-bmp", "--dashboard-frames", "--activity-json",
-        "--video-rgb", "--snes-report"
+        "--video-rgb", "--snes-report", "--snes-diff-dir"
     };
     std::set<std::string> names;
     for (const auto &item : cases) {
@@ -63,7 +65,12 @@ inline void validate(const JsonValue &suite) {
         const auto &name = item.at("name").as_string();
         if (name.empty() || !names.insert(name).second)
             throw std::invalid_argument("missing or duplicate case name: " + name);
-        if (item.at("expect").at("status").as_string().empty())
+        const auto &exp_status = item.at("expect").at("status");
+        const bool ok_status = !exp_status.as_string().empty() ||
+            (exp_status.is_object() && !exp_status.as_object().empty() &&
+             std::all_of(exp_status.as_object().begin(), exp_status.as_object().end(),
+                         [](const auto &kv) { return !kv.first.empty() && kv.first[0] == '$'; }));
+        if (!ok_status)
             throw std::invalid_argument(name + ": expect.status is required");
         if (item.has("exit_code") && (!item.at("exit_code").is_int() ||
                                       item.at("exit_code").as_u64(3) > 2))
@@ -80,9 +87,54 @@ inline void validate(const JsonValue &suite) {
     }
 }
 
-// Only listed object fields are assertions. Arrays describe the exact set
-// of observations, in order. A missing field never matches even JSON null.
+inline bool is_matcher_object(const JsonValue &expected) {
+    if (!expected.is_object() || expected.as_object().empty()) return false;
+    for (const auto &[key, _] : expected.as_object()) {
+        if (key.empty() || key[0] != '$') return false;
+    }
+    return true;
+}
+
+inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &expected, const std::string &path) {
+    for (const auto &[op, rhs] : expected.as_object()) {
+        if (op == "$gte" || op == "$lte" || op == "$gt" || op == "$lt") {
+            if (!actual.is_number() || !rhs.is_number())
+                return path + ": " + op + " requires numeric actual and expected values";
+            const double a = actual.as_double(), b = rhs.as_double();
+            const bool ok = (op == "$gte") ? (a >= b) : (op == "$lte") ? (a <= b)
+                          : (op == "$gt")  ? (a > b)  : (a < b);
+            if (!ok) return path + ": expected " + op + " " + json_canonical(rhs) + ", got " + json_canonical(actual);
+        } else if (op == "$ne") {
+            if (json_canonical(actual) == json_canonical(rhs))
+                return path + ": expected value != " + json_canonical(rhs);
+        } else if (op == "$contains") {
+            if (!actual.is_string() || !rhs.is_string())
+                return path + ": $contains requires string actual and expected values";
+            if (actual.as_string().find(rhs.as_string()) == std::string::npos)
+                return path + ": expected string containing " + json_canonical(rhs) + ", got " + json_canonical(actual);
+        } else if (op == "$in") {
+            if (!rhs.is_array()) return path + ": $in requires an array of allowed values";
+            const auto needle = json_canonical(actual);
+            bool found = false;
+            for (const auto &cand : rhs.as_array()) {
+                if (json_canonical(cand) == needle) { found = true; break; }
+            }
+            if (!found) return path + ": expected value in " + json_canonical(rhs) + ", got " + needle;
+        } else {
+            return path + ": unknown matcher operator " + op;
+        }
+    }
+    return {};
+}
+
+// Only listed object fields are assertions. Objects whose keys all start
+// with '$' act as tolerance/predicate matchers ($gte, $lte, $gt, $lt, $ne,
+// $contains, $in). Arrays describe the exact set of observations, in order.
+// A missing field never matches even JSON null.
 inline std::string mismatch(const JsonValue &actual, const JsonValue &expected, const std::string &path) {
+    if (is_matcher_object(expected)) {
+        return mismatch_matcher(actual, expected, path);
+    }
     if (expected.is_object() && actual.is_object()) {
         for (const auto &[key, value] : expected.as_object()) {
             const auto field = path + "." + key;
@@ -141,50 +193,109 @@ inline JsonValue run_case(const JsonValue &item) {
 }
 
 inline int run(int argc, const char *const *argv) {
-    if ((argc != 3 && argc != 5) || std::string_view(argv[1]) != "--verify-suite" ||
-        (argc == 5 && std::string_view(argv[3]) != "--jobs"))
-        throw std::invalid_argument("usage: --verify-suite FILE [--jobs N]");
+    if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
+        throw std::invalid_argument("usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--fail-fast] [--report FILE]");
+    const std::string suite_file = argv[2];
+    bool jobs_override = false;
+    uint64_t jobs_val = 0;
+    std::string filter_substr;
+    bool fail_fast = false;
+    std::string report_path;
+    for (int i = 3; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--jobs" && i + 1 < argc && !jobs_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), jobs_val);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || jobs_val < 1 || jobs_val > 32)
+                throw std::invalid_argument("--jobs must be an integer in 1..32");
+            jobs_override = true;
+        } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
+            filter_substr = argv[++i];
+            if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
+        } else if (arg == "--fail-fast" && !fail_fast) {
+            fail_fast = true;
+        } else if (arg == "--report" && i + 1 < argc && report_path.empty()) {
+            report_path = argv[++i];
+            if (report_path.empty() || std::string_view(report_path).starts_with("--"))
+                throw std::invalid_argument("--report requires a nonempty path");
+        } else {
+            throw std::invalid_argument("usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--fail-fast] [--report FILE]");
+        }
+    }
+    if (!report_path.empty()) {
+        std::error_code ec;
+        if (std::filesystem::exists(board_path_utf8(report_path), ec))
+            throw std::invalid_argument("refusing to overwrite existing report: " + report_path);
+    }
     const auto start = Clock::now();
     std::string text, error;
     JsonValue suite;
-    if (!read_text_file(argv[2], text, error) || !parse_json(text, suite, error))
+    if (!read_text_file(suite_file, text, error) || !parse_json(text, suite, error))
         throw std::invalid_argument(error);
     validate(suite);
-    const auto &cases = suite.at("cases").as_array();
-    auto jobs = suite.at("jobs").as_u64(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
-    if (argc == 5) {
-        const std::string_view s(argv[4]);
-        auto parsed = std::from_chars(s.data(), s.data() + s.size(), jobs);
-        if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || jobs < 1 || jobs > 32)
-            throw std::invalid_argument("--jobs must be an integer in 1..32");
+    const auto &all_cases = suite.at("cases").as_array();
+    std::vector<const JsonValue *> selected;
+    selected.reserve(all_cases.size());
+    for (const auto &c : all_cases) {
+        if (filter_substr.empty() || c.at("name").as_string().find(filter_substr) != std::string::npos)
+            selected.push_back(&c);
     }
-    jobs = std::min<uint64_t>(jobs, cases.size());
-    JsonValue::Array results(cases.size());
+    if (selected.empty())
+        throw std::invalid_argument("no suite cases matched --filter: " + filter_substr);
+    auto jobs = jobs_override
+        ? jobs_val
+        : suite.at("jobs").as_u64(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
+    jobs = std::min<uint64_t>(jobs, selected.size());
+    JsonValue::Array results(selected.size());
     std::atomic<size_t> next{0};
+    std::atomic<bool> stop{false};
     {
         std::vector<std::jthread> workers;
         for (size_t j = 0; j < jobs; ++j) {
             workers.emplace_back([&] {
                 for (;;) {
+                    if (fail_fast && stop.load(std::memory_order_acquire)) break;
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
-                    if (index >= cases.size()) break;
-                    results[index] = run_case(cases[index]);
+                    if (index >= selected.size()) break;
+                    if (fail_fast && stop.load(std::memory_order_acquire)) break;
+                    auto res = run_case(*selected[index]);
+                    if (fail_fast && !res.at("passed").as_bool()) stop.store(true, std::memory_order_release);
+                    results[index] = std::move(res);
                 }
             });
         }
     } // All workers have joined. Emit only the ordered suite report.
-    uint64_t passed = 0;
-    for (const auto &result : results) passed += result.at("passed").as_bool();
-    const uint64_t failed = results.size() - passed;
+    uint64_t passed = 0, skipped = 0;
+    for (size_t i = 0; i < results.size(); ++i) {
+        if (results[i].is_null()) {
+            JsonValue sk;
+            sk["name"] = selected[i]->at("name");
+            sk["status"] = "skipped";
+            sk["passed"] = false;
+            sk["skipped"] = true;
+            sk["elapsed_ms"] = 0.0;
+            sk["errors"] = JsonValue::Array{};
+            results[i] = std::move(sk);
+            ++skipped;
+        } else {
+            passed += results[i].at("passed").as_bool();
+        }
+    }
+    const uint64_t failed = results.size() - passed - skipped;
     JsonValue report;
     report["schema_version"] = "boothush.verify_report.v1";
     report["status"] = failed ? "failed" : "passed";
     report["jobs"] = jobs;
     report["passed"] = passed;
     report["failed"] = failed;
+    if (skipped) report["skipped"] = skipped;
+    if (!filter_substr.empty()) report["filter"] = filter_substr;
     report["elapsed_ms"] = elapsed_ms(start);
     report["cases"] = std::move(results);
-    output() << json_canonical(report) << '\n';
+    const std::string body = json_canonical(report) + "\n";
+    if (!report_path.empty() && !write_text_file(report_path, body, false, error))
+        throw std::runtime_error(error);
+    output() << body;
     return failed ? 1 : 0;
 }
 

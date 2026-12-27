@@ -63,6 +63,7 @@ explains the stop reasons and capture timing.
 | `--snes-range SPEC` | Compare one named frame range. Repeat for multiple segments. |
 | `--snes-audio` | Compare the mixed audio against `DIR/audio.pcm`. Leave audio enabled. |
 | `--snes-report FILE` | Save a separate copy of the run's `snes_comparison` object. |
+| `--snes-diff-dir DIR` | Write a `768 × 224` side-by-side BMP (`[SNES \| PORT \| 4× diff]`) for each segment's worst frame and record `worst_diff_bmp`. |
 
 Supply an active [idle profile](idle-profile.md#accelerating-polling-loops)
 to enable warp. Use these controls for headless tests. A timed capture
@@ -174,7 +175,7 @@ for a constant envelope or fewer than two values.
 
 ### Parallel verification
 
-Run `boothush --verify-suite suite.json [--jobs N]` with a trusted JSON
+Run `boothush --verify-suite suite.json [--jobs N] [--filter SUBSTR] [--fail-fast] [--report FILE]` with a trusted JSON
 file. The following case uses the files from the
 [ship example](machine-player.md#try-the-example) and the repository root
 as its working directory.
@@ -200,11 +201,17 @@ Give each case a unique name, bounded custom-board `argv` and at least
 `expect.status`. Omit the executable. `--machine custom` is implicit.
 Use paths relative to the invoking process or absolute paths. Keep cases
 independent. Window, controller, battery and file output options are
-excluded. Objects match the listed fields recursively. Arrays must match
-in length and order, and scalars exactly. `exit_code` defaults to zero.
+excluded. Objects match the listed fields recursively. An expected object
+whose keys all start with `$` acts as a predicate matcher supporting
+numeric bounds (`$gte`, `$lte`, `$gt`, `$lt`), inequality (`$ne`),
+substring containment (`$contains`), and set membership (`$in`). Arrays
+must match in length and order, and scalars exactly. `exit_code` defaults to zero.
 
 Use 1–1,024 cases and 1–512 argument strings per case. `--jobs` overrides
-the file's `jobs` (1–32). By default at most four workers run concurrently,
+the file's `jobs` (1–32). `--filter SUBSTR` runs only cases whose `name`
+contains `SUBSTR`. `--fail-fast` stops launching queued cases after the
+first failure (reporting unstarted cases as `skipped`). `--report FILE`
+writes the canonical report JSON to a new file in addition to stdout. By default at most four workers run concurrently,
 limited by available host threads and case count. Each worker needs memory
 for its own board. `boothush.verify_report.v1` includes `passed` and
 `failed` counts, elapsed milliseconds and per-case status, exit code,

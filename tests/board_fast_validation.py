@@ -81,17 +81,29 @@ class FastValidation(unittest.TestCase):
         for key, name in [("video", "frames.rgb"), ("audio", "audio.pcm")]:
             self.assertEqual(inspected[key][name.replace(".", "_") + "_sha256"],
                              sha256((self.root / name).read_bytes()).hexdigest())
-        # Verify a nonzero error small enough to disappear after quantization.
+        # Verify a nonzero error small enough to disappear after quantization,
+        # and verify worst-frame 768x224 side-by-side diff BMP export.
         (self.root / "port.rgb").write_bytes(RED + bytes((254, 0, 0)) * (256 * 224))
         compare = ["--compare-snes", ".", "--port-frames", "port.rgb"]
+        diff_dir = self.root / "diffs"
         report = self.invoke(*compare, "--snes-range", "exact:0:1:1", "--snes-range", "dim:1:2:1",
-                             "--port-wav", "port.wav")
+                             "--port-wav", "port.wav", "--snes-diff-dir", diff_dir)
         self.assertEqual(report["schema_version"], "boothush.snes_comparison.v1")
         self.assertEqual(report["segments"]["exact"]["pixel_fraction_exact"], 1)
         dim = report["segments"]["dim"]
         self.assertEqual(dim["pixel_fraction_exact"], 0)
         self.assertEqual(dim["pixel_fraction_after_3bit_quantization"], 1)
         self.assertAlmostEqual(dim["mean_abs_channel_error_0_to_255"], 1 / 3, places=5)
+        bmp_path = Path(dim["worst_diff_bmp"])
+        self.assertTrue(bmp_path.is_file())
+        bmp_raw = bmp_path.read_bytes()
+        self.assertEqual(bmp_raw[:2], b"BM")
+        bw, bh = struct.unpack_from("<II", bmp_raw, 18)
+        self.assertEqual((bw, bh), (768, 224))
+        # Pixel (0, 0) in bottom row (sy=223): SNES=red (0,0,255 BGR), PORT=(0,0,254), 4x diff=(0,0,4)
+        self.assertEqual(bmp_raw[54:57], bytes((0, 0, 255)))
+        self.assertEqual(bmp_raw[54 + 256 * 3:54 + 256 * 3 + 3], bytes((0, 0, 254)))
+        self.assertEqual(bmp_raw[54 + 512 * 3:54 + 512 * 3 + 3], bytes((0, 0, 4)))
         self.assertAlmostEqual(report["audio"]["envelope_correlation"], 1)
         self.assertEqual(report["audio"]["frames"], 3)
         for invalid in ["bad:0:2:2", "bad:1:0:2", "bad:0:0:0"]:
@@ -271,6 +283,42 @@ for _ in range(3):
         cases[0]["argv"].extend(["--video-rgb", "unsafe.rgb"])
         verify(2)
         self.assertFalse((self.root / "unsafe.rgb").exists())
+
+        # Verify tolerance matchers ($gte, $lte, $gt, $lt, $ne, $contains, $in),
+        # --filter, --report, and --fail-fast.
+        matcher_cases = [
+            dict(name="match-ok", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status={"$in": ["guest_time_limit", "completed"]},
+                             ticks_completed={"$gt": 0, "$lt": 500000},
+                             warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
+                             inspections=[dict(bytes={"$contains": "08"}), dict(bytes={"$ne": "ff"})])),
+            dict(name="match-fail-range", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
+            dict(name="match-after-fail", argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+        ]
+        mpath = self.root / "matcher_suite.json"
+        mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
+                         encoding="ascii")
+        rep_out = self.root / "filtered_report.json"
+        filt = self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--report", rep_out)
+        self.assertEqual((filt["status"], filt["passed"], filt["failed"], filt["filter"]),
+                         ("passed", 1, 0, "match-ok"))
+        self.assertEqual(filt, json.loads(rep_out.read_bytes()))
+        # Refusing to overwrite existing --report
+        self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--report", rep_out, code=2)
+        # Filter matching zero cases fails with exit 2
+        self.invoke("--verify-suite", mpath, "--filter", "no-such-case", code=2)
+        # Fail-fast with 1 job runs match-ok, fails match-fail-range, and skips match-after-fail
+        ff = self.invoke("--verify-suite", mpath, "--jobs", "1", "--fail-fast", code=1)
+        self.assertEqual((ff["status"], ff["passed"], ff["failed"], ff["skipped"]), ("failed", 1, 1, 1))
+        self.assertEqual(ff["cases"][2]["status"], "skipped")
+        self.assertTrue(ff["cases"][2]["skipped"])
+        # Forbid --snes-diff-dir inside headless suite workers
+        matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
+        mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
+                         encoding="ascii")
+        self.invoke("--verify-suite", mpath, code=2)
 
 
 if __name__ == "__main__":
