@@ -268,9 +268,18 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(len(worst_fail["thresholds"]["failures"]), 2)
         worst_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                                "--snes-range", "dim:1:2:1", "--min-worst-psnr", "40",
-                               "--max-worst-mae", "1.0", "--min-q3-frac", "0.99")
+                               "--max-worst-mae", "1.0", "--max-p95-mae", "1.0",
+                               "--max-diff-frames", "1", "--min-q3-frac", "0.99")
         self.assertTrue(worst_ok["thresholds"]["passed"])
         self.assertEqual(worst_ok["segments"]["dim"]["channel_mae_rgb"], [1.0, 0.0, 0.0])
+        self.assertEqual(worst_ok["segments"]["dim"]["diff_frames"], 1)
+        self.assertEqual(worst_ok["segments"]["dim"]["worst_diff_bbox"], [0, 0, 255, 223])
+        self.assertEqual(worst_ok["segments"]["dim"]["top_worst_frames"][0]["diff_bbox"], [0, 0, 255, 223])
+        # --max-diff-frames 0 and tight --max-p95-mae fail cleanly when frame differs
+        df_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                              "--snes-range", "dim:1:2:1", "--max-diff-frames", "0", "--max-p95-mae", "0.1", code=1)
+        self.assertFalse(df_fail["thresholds"]["passed"])
+        self.assertEqual(len(df_fail["thresholds"]["failures"]), 2)
         q3_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                               "--snes-range", "both:0:0:2", "--min-q3-frac", "0.99", code=1)
         self.assertFalse(q3_fail["thresholds"]["passed"])
@@ -439,7 +448,7 @@ for _ in range(3):
                              error={"$exists": False},
                              ticks_completed={"$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
-                             inspections=[dict(bytes={"$contains": "08", "$len": 4, "$min_len": 2, "$max_len": 6}), dict(bytes={"$ne": "ff"})])),
+                             inspections={"$len": 2, "$every": {"bytes": {"$min_len": 2}}, "$some": {"bytes": {"$contains": "08"}}})),
             dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
             dict(name="match-after-fail", tags=["smoke"], argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],

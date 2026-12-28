@@ -106,6 +106,8 @@ inline bool is_matcher_object(const JsonValue &expected) {
     return true;
 }
 
+inline std::string mismatch(const JsonValue &actual, const JsonValue &expected, const std::string &path);
+
 inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &expected, const std::string &path) {
     for (const auto &[op, rhs] : expected.as_object()) {
         if (op == "$gte" || op == "$lte" || op == "$gt" || op == "$lt") {
@@ -160,6 +162,24 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
         } else if (op == "$exists") {
             if (!rhs.is_bool()) return path + ": $exists requires a boolean";
             if (!rhs.as_bool()) return path + ": expected field to be absent";
+        } else if (op == "$every") {
+            if (!actual.is_array()) return path + ": $every requires an array actual value";
+            const auto &arr = actual.as_array();
+            for (size_t i = 0; i < arr.size(); ++i) {
+                auto err = mismatch(arr[i], rhs, path + "[" + std::to_string(i) + "]");
+                if (!err.empty()) return err;
+            }
+        } else if (op == "$some") {
+            if (!actual.is_array()) return path + ": $some requires an array actual value";
+            const auto &arr = actual.as_array();
+            bool matched = false;
+            for (size_t i = 0; i < arr.size(); ++i) {
+                if (mismatch(arr[i], rhs, path + "[" + std::to_string(i) + "]").empty()) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) return path + ": no element matched $some " + json_canonical(rhs);
         } else if (op == "$in" || op == "$not_in") {
             if (!rhs.is_array()) return path + ": " + op + " requires an array of values";
             const auto needle = json_canonical(actual);
