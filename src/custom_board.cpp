@@ -4658,7 +4658,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_max_p50_mae = -1.0, snes_max_p95_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_exact_frac = -1.0, snes_min_q3_frac = -1.0, snes_max_channel_bias = -1.0, snes_min_luma_corr = -2.0, snes_min_audio_corr = -2.0, snes_min_rms_ratio = -1.0, snes_max_rms_ratio = -1.0, snes_max_psnr_drop = -1.0, snes_max_mae_increase = -1.0, snes_max_audio_corr_drop = -1.0;
     int snes_max_video_lag = -1, snes_max_audio_lag = -1;
     int64_t snes_max_audio_clip = -1, snes_max_diff_frames = -1, snes_max_channel_err = -1;
-    std::string idle_labels, rgb_path, dump_dir, snes_report, snes_summary_md, snes_diff_dir, snes_csv, snes_scenes, snes_baseline, snes_roi;
+    std::string idle_labels, rgb_path, dump_dir, snes_report, snes_summary_md, snes_diff_dir, snes_csv, snes_audio_csv, snes_scenes, snes_baseline, snes_roi;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
     bool coalesce_polls = false;
@@ -4709,12 +4709,13 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--snes-range" && i + 1 < argc) snes_ranges.emplace_back(argv[++i]);
         else if ((arg == "--idle-labels" || arg == "--video-rgb" || arg == "--compare-snes" ||
                   arg == "--snes-report" || arg == "--snes-summary-md" || arg == "--snes-diff-dir" ||
-                  arg == "--snes-csv" || arg == "--snes-scenes" || arg == "--snes-baseline" ||
+                  arg == "--snes-csv" || arg == "--snes-audio-csv" || arg == "--snes-scenes" || arg == "--snes-baseline" ||
                   arg == "--snes-roi") && i + 1 < argc) {
             auto &value = arg == "--idle-labels" ? idle_labels : arg == "--video-rgb" ? rgb_path :
                           arg == "--compare-snes" ? dump_dir : arg == "--snes-report" ? snes_report :
                           arg == "--snes-summary-md" ? snes_summary_md :
                           arg == "--snes-diff-dir" ? snes_diff_dir : arg == "--snes-csv" ? snes_csv :
+                          arg == "--snes-audio-csv" ? snes_audio_csv :
                           arg == "--snes-scenes" ? snes_scenes :
                           arg == "--snes-baseline" ? snes_baseline : snes_roi;
             if (!value.empty() || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--")) {
@@ -5134,6 +5135,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.default_dump_dir = board_path_utf8(dump_dir);
         if (!snes_diff_dir.empty()) comp.diff_dir = board_path_utf8(snes_diff_dir);
         if (!snes_csv.empty()) comp.csv_path = board_path_utf8(snes_csv);
+        if (!snes_audio_csv.empty()) comp.audio_csv_path = board_path_utf8(snes_audio_csv);
         comp.compare_audio = snes_audio;
         comp.min_psnr = snes_min_psnr;
         comp.max_mae = snes_max_mae;

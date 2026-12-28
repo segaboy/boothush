@@ -60,7 +60,7 @@ inline void validate(const JsonValue &suite) {
     const std::set<std::string> forbidden{
         "--play-window", "--board-present", "--gamepad", "--battery", "--battery-file", "--save-file",
         "--evidence", "--dashboard-bmp", "--dashboard-frames", "--activity-json",
-        "--video-rgb", "--snes-report", "--snes-summary-md", "--snes-diff-dir", "--snes-csv"
+        "--video-rgb", "--snes-report", "--snes-summary-md", "--snes-diff-dir", "--snes-csv", "--snes-audio-csv"
     };
     std::set<std::string> names;
     for (const auto &item : cases) {
@@ -218,6 +218,57 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             const uint64_t b1 = static_cast<uint64_t>((n2 << 4) | n3);
             const uint64_t word = (op == "$hex_u16_be") ? ((b0 << 8) | b1) : ((b1 << 8) | b0);
             auto err = mismatch(JsonValue(word), rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
+            if (!err.empty()) return err;
+        } else if (op == "$hex_u32_be" || op == "$hex_u32_le") {
+            if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
+                return path + ": " + op + " requires hex string actual and [byte_offset, expected_or_matcher] array";
+            const int64_t off = rhs.as_array()[0].as_int();
+            const auto &hex = actual.as_string();
+            if (off < 0 || (hex.size() & 1u) != 0 || static_cast<size_t>(off) * 2 + 8 > hex.size())
+                return path + ": " + op + " offset out of range for hex string";
+            auto hex_nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const size_t base = static_cast<size_t>(off) * 2;
+            uint64_t bytes[4]{};
+            for (size_t k = 0; k < 4; ++k) {
+                const int hi = hex_nib(hex[base + k * 2]), lo = hex_nib(hex[base + k * 2 + 1]);
+                if (hi < 0 || lo < 0) return path + ": " + op + " encountered non-hex character";
+                bytes[k] = static_cast<uint64_t>((hi << 4) | lo);
+            }
+            const uint64_t word = (op == "$hex_u32_be")
+                ? ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3])
+                : ((bytes[3] << 24) | (bytes[2] << 16) | (bytes[1] << 8) | bytes[0]);
+            auto err = mismatch(JsonValue(word), rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
+            if (!err.empty()) return err;
+        } else if (op == "$hex_ascii") {
+            if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 3 ||
+                !rhs.as_array()[0].is_int() || !rhs.as_array()[1].is_int())
+                return path + ": $hex_ascii requires hex string actual and [byte_offset, byte_len, expected_or_matcher] array";
+            const int64_t off = rhs.as_array()[0].as_int();
+            const int64_t len = rhs.as_array()[1].as_int();
+            const auto &hex = actual.as_string();
+            if (off < 0 || len < 0 || len > 4096 || (hex.size() & 1u) != 0 ||
+                static_cast<size_t>(off + len) * 2 > hex.size())
+                return path + ": $hex_ascii offset/length out of range for hex string";
+            auto hex_nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            std::string decoded;
+            decoded.reserve(static_cast<size_t>(len));
+            const size_t base = static_cast<size_t>(off) * 2;
+            for (size_t k = 0; k < static_cast<size_t>(len); ++k) {
+                const int hi = hex_nib(hex[base + k * 2]), lo = hex_nib(hex[base + k * 2 + 1]);
+                if (hi < 0 || lo < 0) return path + ": $hex_ascii encountered non-hex character";
+                decoded.push_back(static_cast<char>((hi << 4) | lo));
+            }
+            auto err = mismatch(JsonValue(decoded), rhs.as_array()[2], path + ".$hex_ascii[" + std::to_string(off) + "]");
             if (!err.empty()) return err;
         } else if (op == "$len" || op == "$min_len" || op == "$max_len") {
             if (!rhs.is_int() || rhs.as_int() < 0)

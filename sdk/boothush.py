@@ -399,7 +399,7 @@ class BootHush(CartridgeSDK):
             compare_snes=None, snes_ranges=(), snes_roi=None, snes_scenes=None, snes_baseline=None,
             max_psnr_drop=None, max_mae_increase=None, max_audio_corr_drop=None,
             snes_stride=None, snes_audio=False, snes_report=None, snes_summary_md=None,
-            snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, min_psnr=None, max_mae=None,
+            snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, max_mae=None,
             max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None,
             max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
@@ -422,7 +422,7 @@ class BootHush(CartridgeSDK):
                             ("--snes-stride", snes_stride),
                             ("--snes-report", snes_report), ("--snes-summary-md", snes_summary_md),
                             ("--snes-diff-dir", snes_diff_dir), ("--snes-top-diffs", snes_top_diffs),
-                            ("--snes-csv", snes_csv),
+                            ("--snes-csv", snes_csv), ("--snes-audio-csv", snes_audio_csv),
                             ("--min-psnr", min_psnr), ("--max-mae", max_mae),
                             ("--max-p50-mae", max_p50_mae), ("--max-p95-mae", max_p95_mae),
                             ("--max-diff-frames", max_diff_frames), ("--max-channel-err", max_channel_err),
