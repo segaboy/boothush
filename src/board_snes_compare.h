@@ -483,7 +483,7 @@ struct SnesCompareRange {
     uint64_t q3_pixels = 0;
     uint32_t max_channel_err = 0;
     uint32_t first_different = UINT32_MAX, worst_frame = 0;
-    uint64_t worst_abs = 0;
+    uint64_t worst_abs = 0, worst_sq = 0;
     std::array<bool, 256> port_peaks{};
     std::array<bool, 256> snes_peaks{};
     uint64_t port_prev_sum = 0, snes_prev_sum = 0;
@@ -748,6 +748,7 @@ public:
             if (stats.abs_err_sum && r.first_different == UINT32_MAX) r.first_different = port_frame_idx;
             if (!r.frames_compared || stats.abs_err_sum > r.worst_abs) {
                 r.worst_abs = stats.abs_err_sum;
+                r.worst_sq = stats.sq_err_sum;
                 r.worst_frame = port_frame_idx;
                 if (!diff_dir.empty() && cached_ref) {
                     r.worst_snes_rgb.assign(cached_ref, cached_ref + SnesDumpLayout::kFrameBytes);
@@ -826,6 +827,8 @@ public:
                 seg["worst_port_frame"] = uint64_t(r.worst_frame);
                 seg["worst_snes_frame"] = uint64_t(r.worst_frame - r.port_first + r.snes_first);
                 seg["worst_frame_mae"] = double(r.worst_abs) / SnesDumpLayout::kFrameBytes;
+                const double wmse = double(r.worst_sq) / SnesDumpLayout::kFrameBytes;
+                seg["worst_frame_psnr_db"] = wmse > 0.0 ? 10.0 * std::log10((255.0 * 255.0) / wmse) : 99.0;
                 if (!r.worst_diff_bmp.empty()) seg["worst_diff_bmp"] = r.worst_diff_bmp;
             }
             const uint64_t pixels = r.frames_compared * uint64_t(SnesDumpLayout::kWidth) * SnesDumpLayout::kHeight;

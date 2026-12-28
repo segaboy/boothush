@@ -216,6 +216,10 @@ class MachineSDKTests(unittest.TestCase):
         diff_dir = self.root / "sdk-diffs"
         diffed = self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1", snes_diff_dir=diff_dir)
         self.assertTrue(Path(diffed["segments"]["white"]["worst_diff_bmp"]).is_file())
+        self.assertEqual(diffed["segments"]["white"]["worst_frame_psnr_db"], 99)
+        ov_res = self.bh.run(self.board, self.images, ticks=100, coalesce_polls=True,
+                             overlays=[(RAM, 0, b"\xab\xcd")], inspect=[(RAM, 0, 2)])
+        self.assertEqual(ov_res["inspections"][0]["bytes"], "abcd")
 
     def test_reject_bad_form_data_without_outputs(self):
         for options in ({"unknown": 1}, {"base_sha256": "0" * 64}, {"boot_cpu": "missing"}):

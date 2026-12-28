@@ -291,7 +291,8 @@ class BootHush(CartridgeSDK):
         return manifest
 
     def run(self, machine, images, *, ticks, timeout_ms=10000, until_us=None,
-            replay=None, evidence=None, video_fps=None, inspect=(), strict_full=False,
+            replay=None, evidence=None, video_fps=None, inspect=(), overlays=(),
+            capture_seconds=None, strict_full=False, coalesce_polls=False,
             warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
             compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None,
@@ -305,12 +306,14 @@ class BootHush(CartridgeSDK):
                 "--ticks", ticks, "--timeout-ms", timeout_ms]
         for flag, value in (("--until-us", until_us), ("--input", replay),
                             ("--evidence", evidence), ("--video-fps", video_fps),
+                            ("--capture-seconds", capture_seconds),
                             ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
                             ("--compare-snes", compare_snes), ("--snes-report", snes_report),
                             ("--snes-diff-dir", snes_diff_dir), ("--save-file", save_file)):
             if value is not None:
                 args.extend((flag, value))
-        for flag, enabled in (("--strict-full", strict_full), ("--warp-idle", warp_idle),
+        for flag, enabled in (("--strict-full", strict_full), ("--coalesce-polls", coalesce_polls),
+                              ("--warp-idle", warp_idle),
                               ("--skip-audio", skip_audio), ("--skip-video", skip_video),
                               ("--skip-media", skip_media), ("--video-rgb-256", video_rgb_256),
                               ("--snes-audio", snes_audio), ("--single-steps", single_steps)):
@@ -319,6 +322,15 @@ class BootHush(CartridgeSDK):
         for cpu, begin, end in idle_ranges:
             args.extend(("--idle-range", f"{cpu}:{begin}:{end}"))
         args.extend(_snes_range_args(snes_ranges))
+        for index, spec in enumerate(overlays):
+            if index >= 128:
+                raise ValueError("at most 128 memory overlays")
+            if isinstance(spec, str):
+                args.extend(("--overlay", spec))
+            else:
+                bank, offset, data = spec
+                hex_data = data.hex() if isinstance(data, (bytes, bytearray)) else str(data)
+                args.extend(("--overlay", f"{bank}:{offset}:{hex_data}"))
         for index, (bank, offset, length) in enumerate(inspect):
             if index >= 128:
                 raise ValueError("at most 128 bank inspections")

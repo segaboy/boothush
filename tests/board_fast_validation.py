@@ -94,6 +94,8 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(dim["pixel_fraction_exact"], 0)
         self.assertEqual(dim["pixel_fraction_after_3bit_quantization"], 1)
         self.assertAlmostEqual(dim["mean_abs_channel_error_0_to_255"], 1 / 3, places=5)
+        self.assertGreater(dim["worst_frame_psnr_db"], 50.0)
+        self.assertEqual(report["segments"]["exact"]["worst_frame_psnr_db"], 99)
         bmp_path = Path(dim["worst_diff_bmp"])
         self.assertTrue(bmp_path.is_file())
         bmp_raw = bmp_path.read_bytes()

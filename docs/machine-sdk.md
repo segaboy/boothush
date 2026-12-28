@@ -120,9 +120,11 @@ Both `run` and `run_cartridge` accept these additional keyword arguments.
   request the corresponding headless options. `single_steps=True` runs
   every instruction by itself, for the same result in more time.
 - Set `video_rgb=path` for a raw RGB24 recording and
-  `video_rgb_256=True` for 256 × 224 output. For a live comparison,
-  pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
-  `snes_audio=True`, `snes_report=path` and `snes_diff_dir=dir`. Inspect `result["snes_comparison"]`.
+  `video_rgb_256=True` for 256 × 224 output. Pass `overlays=[(bank, offset, bytes_or_hex)]`,
+  `capture_seconds=N`, and `coalesce_polls=True` to customize guest runs directly from Python.
+  For a live comparison, pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
+  `snes_audio=True`, `snes_report=path` and `snes_diff_dir=dir`. Inspect `result["snes_comparison"]`
+  (including `worst_frame_psnr_db` and `worst_diff_bmp`).
 
 For [offline comparisons and parallel cases](cli-reference.md#headless-custom-board-checks),
 call the methods below on a `BootHush` instance. Each returns a JSON
