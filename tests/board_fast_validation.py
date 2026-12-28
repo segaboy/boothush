@@ -318,6 +318,28 @@ class FastValidation(unittest.TestCase):
         # --max-psnr-drop without --snes-baseline rejected
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--max-psnr-drop", "1.0", code=2)
+        # Verify --snes-summary-md Markdown parity export & overwrite refusal, plus --min-rms-ratio/--max-rms-ratio
+        snes_md = self.root / "snes_summary.md"
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--snes-summary-md", snes_md)
+        snes_md_txt = snes_md.read_text(encoding="utf-8")
+        self.assertIn("# BootHush SNES Parity Report", snes_md_txt)
+        self.assertIn("| `scene-dim` |", snes_md_txt)
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--snes-summary-md", snes_md, code=2)
+        rms_guest_md = self.root / "snes_guest_summary.md"
+        rms_ok = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                             "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
+                             "--snes-audio", "--capture-seconds", "1",
+                             "--min-rms-ratio", "0.0", "--max-rms-ratio", "10.0",
+                             "--snes-summary-md", rms_guest_md)
+        self.assertTrue(rms_ok["snes_comparison"]["thresholds"]["passed"])
+        self.assertIn("- **Audio**:", rms_guest_md.read_text(encoding="utf-8"))
+        # Invalid min > max RMS ratio rejected
+        self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                    "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
+                    "--snes-audio", "--capture-seconds", "1",
+                    "--min-rms-ratio", "2.0", "--max-rms-ratio", "1.0", code=2)
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -435,6 +457,9 @@ for _ in range(3):
                          (2, ["smoke"], ["match-ok", "match-after-fail"]))
         multi_tag = self.invoke("--verify-suite", mpath, "--tag", "smoke", "--tag", "fast")
         self.assertEqual((multi_tag["status"], multi_tag["passed"], multi_tag["tags"]), ("passed", 1, ["smoke", "fast"]))
+        excl_tag = self.invoke("--verify-suite", mpath, "--list", "--tag", "smoke", "--exclude-tag", "fast")
+        self.assertEqual((excl_tag["count"], excl_tag["exclude_tags"], excl_tag["cases"]),
+                         (1, ["fast"], ["match-after-fail"]))
         excl = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-", "--exclude", "fail")
         self.assertEqual((excl["count"], excl["exclude"], excl["cases"]), (1, "fail", ["match-ok"]))
         rep_out = self.root / "filtered_report.json"
@@ -546,19 +571,23 @@ for _ in range(3):
         sh_run = self.invoke("--verify-suite", mfpath, "--shard", "2/2")
         self.assertEqual((sh_run["status"], sh_run["passed"], sh_run["shard"]), ("passed", 2, [2, 2]))
         self.invoke("--verify-suite", mfpath, "--list", "--shard", "3/2", code=2)
-        # Verify --max-elapsed-ms wall-clock budget and --summary-md Markdown export
+        # Verify --max-elapsed-ms wall-clock budget, --slowest N ranking, and --summary-md Markdown export
         md_out = self.root / "suite_summary.md"
         bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000",
-                             "--summary-md", md_out)
+                             "--slowest", "2", "--summary-md", md_out)
         self.assertEqual(bud_ok["status"], "passed")
         self.assertTrue(bud_ok["budget"]["passed"])
         self.assertEqual(bud_ok["budget"]["max_elapsed_ms"], 60000)
+        sc = bud_ok["summary"]["slowest_cases"]
+        self.assertEqual(len(sc), 2)
+        self.assertGreaterEqual(sc[0]["elapsed_ms"], sc[1]["elapsed_ms"])
         md_text = md_out.read_text(encoding="utf-8")
         self.assertIn("# BootHush Verification Summary", md_text)
         self.assertIn("| `mf-ok` | PASS |", md_text)
         # Refusing to overwrite existing --summary-md and rejecting with --list
         self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--summary-md", md_out, code=2)
         self.invoke("--verify-suite", mfpath, "--list", "--summary-md", self.root / "bad.md", code=2)
+        self.invoke("--verify-suite", mfpath, "--list", "--slowest", "2", code=2)
         bud_fail = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "1", code=1)
         self.assertEqual(bud_fail["status"], "failed")
         self.assertFalse(bud_fail["budget"]["passed"])

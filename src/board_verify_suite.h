@@ -60,7 +60,7 @@ inline void validate(const JsonValue &suite) {
     const std::set<std::string> forbidden{
         "--play-window", "--board-present", "--gamepad", "--battery", "--battery-file", "--save-file",
         "--evidence", "--dashboard-bmp", "--dashboard-frames", "--activity-json",
-        "--video-rgb", "--snes-report", "--snes-diff-dir", "--snes-csv"
+        "--video-rgb", "--snes-report", "--snes-summary-md", "--snes-diff-dir", "--snes-csv"
     };
     std::set<std::string> names;
     for (const auto &item : cases) {
@@ -379,15 +379,15 @@ inline std::string format_summary_md(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0;
+    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false, slowest_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr;
-    std::vector<std::string> required_tags;
+    std::vector<std::string> required_tags, excluded_tags;
     bool fail_fast = false, list_only = false;
     std::string baseline_path, report_path, junit_path, summary_md_path;
     for (int i = 3; i < argc; ++i) {
@@ -427,6 +427,17 @@ inline int run(int argc, const char *const *argv) {
             if (t.empty() || std::string_view(t).starts_with("--") || required_tags.size() >= 16)
                 throw std::invalid_argument("--tag requires a nonempty tag name (at most 16)");
             required_tags.push_back(std::move(t));
+        } else if (arg == "--exclude-tag" && i + 1 < argc) {
+            std::string t = argv[++i];
+            if (t.empty() || std::string_view(t).starts_with("--") || excluded_tags.size() >= 16)
+                throw std::invalid_argument("--exclude-tag requires a nonempty tag name (at most 16)");
+            excluded_tags.push_back(std::move(t));
+        } else if (arg == "--slowest" && i + 1 < argc && !slowest_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), slowest_n);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || slowest_n < 1 || slowest_n > 64)
+                throw std::invalid_argument("--slowest must be an integer in 1..64");
+            slowest_override = true;
         } else if (arg == "--shard" && i + 1 < argc && !shard_override) {
             const std::string_view s(argv[++i]);
             const auto slash = s.find('/');
@@ -478,8 +489,8 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || budget_override || !junit_path.empty() || !summary_md_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --repeat, --baseline, --junit or --summary-md");
+    if (list_only && (max_failures > 0 || repeat_override || budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --slowest, --repeat, --baseline, --junit or --summary-md");
     for (const auto &out_file : {report_path, junit_path, summary_md_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -522,6 +533,18 @@ inline int run(int argc, const char *const *argv) {
             }
             if (!has_all) continue;
         }
+        if (!excluded_tags.empty() && c.has("tags")) {
+            const auto &ctags = c.at("tags").as_array();
+            bool has_excl = false;
+            for (const auto &et : excluded_tags) {
+                if (std::any_of(ctags.begin(), ctags.end(),
+                                [&](const JsonValue &v) { return v.as_string() == et; })) {
+                    has_excl = true;
+                    break;
+                }
+            }
+            if (has_excl) continue;
+        }
         selected.push_back(&c);
     }
     if (shard_override) {
@@ -547,6 +570,11 @@ inline int run(int argc, const char *const *argv) {
             JsonValue::Array ta;
             for (const auto &rt : required_tags) ta.emplace_back(rt);
             listing["tags"] = std::move(ta);
+        }
+        if (!excluded_tags.empty()) {
+            JsonValue::Array eta;
+            for (const auto &et : excluded_tags) eta.emplace_back(et);
+            listing["exclude_tags"] = std::move(eta);
         }
         if (shard_override) {
             JsonValue::Array sh;
@@ -625,6 +653,25 @@ inline int run(int argc, const char *const *argv) {
         summary["median_ms"] = run_times[run_times.size() / 2];
         summary["max_ms"] = run_times.back();
         summary["slowest_case"] = slowest_case;
+        if (slowest_override) {
+            std::vector<std::pair<double, std::string>> ranked;
+            for (const auto &r : results) {
+                if (r.at("skipped").as_bool(false)) continue;
+                ranked.emplace_back(r.at("elapsed_ms").as_double(0.0), r.at("name").as_string());
+            }
+            std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) {
+                return a.first != b.first ? a.first > b.first : a.second < b.second;
+            });
+            JsonValue::Array top;
+            const size_t lim = std::min<size_t>(ranked.size(), static_cast<size_t>(slowest_n));
+            for (size_t i = 0; i < lim; ++i) {
+                JsonValue entry;
+                entry["name"] = ranked[i].second;
+                entry["elapsed_ms"] = ranked[i].first;
+                top.push_back(std::move(entry));
+            }
+            summary["slowest_cases"] = std::move(top);
+        }
     }
     JsonValue report;
     report["schema_version"] = "boothush.verify_report.v1";
@@ -640,6 +687,11 @@ inline int run(int argc, const char *const *argv) {
         JsonValue::Array ta;
         for (const auto &rt : required_tags) ta.emplace_back(rt);
         report["tags"] = std::move(ta);
+    }
+    if (!excluded_tags.empty()) {
+        JsonValue::Array eta;
+        for (const auto &et : excluded_tags) eta.emplace_back(et);
+        report["exclude_tags"] = std::move(eta);
     }
     if (shard_override) {
         JsonValue::Array sh;
