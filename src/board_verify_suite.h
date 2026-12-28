@@ -157,6 +157,9 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             const int64_t g = static_cast<int64_t>(got), w = rhs.as_int();
             const bool ok = (op == "$len") ? (g == w) : (op == "$min_len") ? (g >= w) : (g <= w);
             if (!ok) return path + ": expected " + op + " " + std::to_string(w) + ", got " + std::to_string(got);
+        } else if (op == "$exists") {
+            if (!rhs.is_bool()) return path + ": $exists requires a boolean";
+            if (!rhs.as_bool()) return path + ": expected field to be absent";
         } else if (op == "$in" || op == "$not_in") {
             if (!rhs.is_array()) return path + ": " + op + " requires an array of values";
             const auto needle = json_canonical(actual);
@@ -186,7 +189,19 @@ inline std::string mismatch(const JsonValue &actual, const JsonValue &expected, 
     if (expected.is_object() && actual.is_object()) {
         for (const auto &[key, value] : expected.as_object()) {
             const auto field = path + "." + key;
-            if (!actual.has(key)) return field + " is missing";
+            if (!actual.has(key)) {
+                if (is_matcher_object(value) && value.has("$exists")) {
+                    const auto &ex = value.at("$exists");
+                    if (!ex.is_bool()) return field + ": $exists requires a boolean";
+                    if (!ex.as_bool()) {
+                        if (value.as_object().size() > 1)
+                            return field + ": $exists:false cannot be combined with value matchers";
+                        continue;
+                    }
+                    return field + ": expected field to exist";
+                }
+                return field + " is missing";
+            }
             auto error = mismatch(actual.at(key), value, field);
             if (!error.empty()) return error;
         }
@@ -318,9 +333,53 @@ inline std::string format_junit_xml(const JsonValue &report) {
     return xml.str();
 }
 
+inline std::string format_summary_md(const JsonValue &report) {
+    std::ostringstream md;
+    md << std::fixed << std::setprecision(2);
+    md << "# BootHush Verification Summary\n\n";
+    md << "- **Status**: `" << report.at("status").as_string() << "`\n";
+    md << "- **Passed**: " << report.at("passed").as_u64(0)
+       << " | **Failed**: " << report.at("failed").as_u64(0)
+       << " | **Skipped**: " << report.at("skipped").as_u64(0) << "\n";
+    md << "- **Elapsed**: " << report.at("elapsed_ms").as_double(0.0) << " ms";
+    if (report.has("summary") && report.at("summary").is_object()) {
+        md << " (speedup `" << report.at("summary").at("speedup").as_double(1.0) << "x`)";
+    }
+    md << "\n";
+    if (report.has("budget") && report.at("budget").is_object()) {
+        const auto &b = report.at("budget");
+        md << "- **Wall Budget**: " << b.at("actual_elapsed_ms").as_double(0.0)
+           << " / " << b.at("max_elapsed_ms").as_u64(0) << " ms (`"
+           << (b.at("passed").as_bool(false) ? "ok" : "exceeded") << "`)\n";
+    }
+    if (report.has("baseline") && report.at("baseline").is_object()) {
+        const auto &bl = report.at("baseline");
+        md << "- **Baseline Diff**: regressions=" << bl.at("regressions").as_array().size()
+           << ", fixed=" << bl.at("fixed").as_array().size()
+           << ", slowdowns=" << bl.at("slowdowns").as_array().size() << "\n";
+    }
+    md << "\n| Case | Status | Elapsed (ms) | Notes |\n";
+    md << "| --- | --- | ---: | --- |\n";
+    for (const auto &c : report.at("cases").as_array()) {
+        const std::string st = c.at("skipped").as_bool(false) ? "SKIP"
+                             : (c.at("passed").as_bool(false) ? "PASS" : "FAIL");
+        std::string notes;
+        if (c.has("errors") && c.at("errors").is_array()) {
+            for (const auto &e : c.at("errors").as_array()) {
+                if (!notes.empty()) notes += "; ";
+                notes += e.is_string() ? e.as_string() : json_canonical(e);
+            }
+        }
+        for (char &ch : notes) if (ch == '|' || ch == '\n' || ch == '\r') ch = ' ';
+        md << "| `" << c.at("name").as_string() << "` | " << st << " | "
+           << c.at("elapsed_ms").as_double(0.0) << " | " << notes << " |\n";
+    }
+    return md.str();
+}
+
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
@@ -330,7 +389,7 @@ inline int run(int argc, const char *const *argv) {
     std::string filter_substr, exclude_substr;
     std::vector<std::string> required_tags;
     bool fail_fast = false, list_only = false;
-    std::string baseline_path, report_path, junit_path;
+    std::string baseline_path, report_path, junit_path, summary_md_path;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--jobs" && i + 1 < argc && !jobs_override) {
@@ -406,6 +465,10 @@ inline int run(int argc, const char *const *argv) {
             junit_path = argv[++i];
             if (junit_path.empty() || std::string_view(junit_path).starts_with("--"))
                 throw std::invalid_argument("--junit requires a nonempty path");
+        } else if (arg == "--summary-md" && i + 1 < argc && summary_md_path.empty()) {
+            summary_md_path = argv[++i];
+            if (summary_md_path.empty() || std::string_view(summary_md_path).starts_with("--"))
+                throw std::invalid_argument("--summary-md requires a nonempty path");
         } else {
             throw std::invalid_argument(kUsage);
         }
@@ -415,9 +478,9 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || budget_override || !junit_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --repeat, --baseline or --junit");
-    for (const auto &out_file : {report_path, junit_path}) {
+    if (list_only && (max_failures > 0 || repeat_override || budget_override || !junit_path.empty() || !summary_md_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --repeat, --baseline, --junit or --summary-md");
+    for (const auto &out_file : {report_path, junit_path, summary_md_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(board_path_utf8(out_file), ec))
@@ -659,6 +722,8 @@ inline int run(int argc, const char *const *argv) {
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
         throw std::runtime_error(error);
     if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report), false, error))
+        throw std::runtime_error(error);
+    if (!summary_md_path.empty() && !write_text_file(summary_md_path, format_summary_md(report), false, error))
         throw std::runtime_error(error);
     output() << body;
     return (failed || perf_failed || budget_failed) ? 1 : 0;

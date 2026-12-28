@@ -298,6 +298,26 @@ class FastValidation(unittest.TestCase):
         bad_scenes = self.root / "bad_scenes.json"
         bad_scenes.write_text(json.dumps(dict(schema_version="wrong", scenes=[])), encoding="ascii")
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", bad_scenes, code=2)
+        # Verify --snes-baseline and --max-psnr-drop regression gating
+        snes_base = self.root / "snes_baseline.json"
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--report", snes_base)
+        bl_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                            "--snes-baseline", snes_base, "--max-psnr-drop", "0.1")
+        self.assertTrue(bl_ok["baseline"]["passed"])
+        self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["psnr_delta_db"], 0.0, places=5)
+        # Synthetic higher-PSNR baseline forces a PSNR regression drop failure (exit 1)
+        high_base = self.root / "snes_high_base.json"
+        high_doc = json.loads(snes_base.read_bytes())
+        high_doc["segments"]["scene-dim"]["psnr_db"] = 99.0
+        high_base.write_text(json.dumps(high_doc), encoding="ascii")
+        bl_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                              "--snes-baseline", high_base, "--max-psnr-drop", "1.0", code=1)
+        self.assertFalse(bl_fail["baseline"]["passed"])
+        self.assertEqual(len(bl_fail["baseline"]["failures"]), 1)
+        # --max-psnr-drop without --snes-baseline rejected
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--max-psnr-drop", "1.0", code=2)
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -394,7 +414,8 @@ for _ in range(3):
         matcher_cases = [
             dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status={"$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
-                             ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
+                             error={"$exists": False},
+                             ticks_completed={"$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
                              inspections=[dict(bytes={"$contains": "08", "$len": 4, "$min_len": 2, "$max_len": 6}), dict(bytes={"$ne": "ff"})])),
             dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
@@ -525,11 +546,19 @@ for _ in range(3):
         sh_run = self.invoke("--verify-suite", mfpath, "--shard", "2/2")
         self.assertEqual((sh_run["status"], sh_run["passed"], sh_run["shard"]), ("passed", 2, [2, 2]))
         self.invoke("--verify-suite", mfpath, "--list", "--shard", "3/2", code=2)
-        # Verify --max-elapsed-ms wall-clock budget (passing generous budget, failing 1ms budget, rejecting with --list)
-        bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000")
+        # Verify --max-elapsed-ms wall-clock budget and --summary-md Markdown export
+        md_out = self.root / "suite_summary.md"
+        bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000",
+                             "--summary-md", md_out)
         self.assertEqual(bud_ok["status"], "passed")
         self.assertTrue(bud_ok["budget"]["passed"])
         self.assertEqual(bud_ok["budget"]["max_elapsed_ms"], 60000)
+        md_text = md_out.read_text(encoding="utf-8")
+        self.assertIn("# BootHush Verification Summary", md_text)
+        self.assertIn("| `mf-ok` | PASS |", md_text)
+        # Refusing to overwrite existing --summary-md and rejecting with --list
+        self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--summary-md", md_out, code=2)
+        self.invoke("--verify-suite", mfpath, "--list", "--summary-md", self.root / "bad.md", code=2)
         bud_fail = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "1", code=1)
         self.assertEqual(bud_fail["status"], "failed")
         self.assertFalse(bud_fail["budget"]["passed"])

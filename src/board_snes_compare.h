@@ -547,6 +547,8 @@ public:
     std::filesystem::path default_dump_dir;
     std::filesystem::path diff_dir;
     std::filesystem::path csv_path;
+    std::filesystem::path baseline_path;
+    JsonValue baseline_doc;
     std::ofstream csv_out;
     std::vector<SnesCompareRange> ranges;
     bool compare_audio = false;
@@ -564,6 +566,7 @@ public:
     double max_worst_mae = -1.0;
     double min_q3_frac = -1.0;
     double min_audio_corr = -2.0;
+    double max_psnr_drop = -1.0;
     int max_audio_lag = -1;
     int64_t max_audio_clip = -1;
 
@@ -688,6 +691,20 @@ public:
                 r.dump_dir = fallback_dir;
             }
             out.push_back(std::move(r));
+        }
+        return true;
+    }
+
+    static bool load_baseline_file(const std::filesystem::path &path, JsonValue &out, std::string &err) {
+        std::string text;
+        if (!read_text_file(board_path_text(path), text, err) || !parse_json(text, out, err)) {
+            err = "invalid --snes-baseline JSON: " + err;
+            return false;
+        }
+        if (!out.is_object() || out.at("schema_version").as_string() != "boothush.snes_comparison.v1" ||
+            !out.at("segments").is_object()) {
+            err = "--snes-baseline requires a boothush.snes_comparison.v1 JSON report";
+            return false;
         }
         return true;
     }
@@ -1286,6 +1303,53 @@ public:
             if (!failures.empty()) doc["status"] = "failed";
             doc["thresholds"] = std::move(th);
         }
+
+        if (!baseline_path.empty() && baseline_doc.is_object()) {
+            JsonValue bl;
+            bl["path"] = board_path_text(baseline_path);
+            if (max_psnr_drop >= 0.0) bl["max_psnr_drop_db"] = max_psnr_drop;
+            JsonValue seg_diffs;
+            JsonValue::Array bfail;
+            const auto &bsegs = baseline_doc.at("segments").as_object();
+            for (const auto &[name, cur] : doc.at("segments").as_object()) {
+                auto it = bsegs.find(name);
+                if (it == bsegs.end() || !it->second.is_object()) continue;
+                const auto &bseg = it->second;
+                const double cpsnr = cur.at("psnr_db").as_double(0.0);
+                const double bpsnr = bseg.at("psnr_db").as_double(0.0);
+                const double d_psnr = cpsnr - bpsnr;
+                JsonValue sd;
+                sd["baseline_psnr_db"] = bpsnr;
+                sd["psnr_delta_db"] = d_psnr;
+                sd["mae_delta"] = cur.at("mean_abs_channel_error_0_to_255").as_double(0.0) -
+                                  bseg.at("mean_abs_channel_error_0_to_255").as_double(0.0);
+                if (cur.has("worst_frame_psnr_db") && bseg.has("worst_frame_psnr_db")) {
+                    sd["worst_psnr_delta_db"] = cur.at("worst_frame_psnr_db").as_double(0.0) -
+                                                bseg.at("worst_frame_psnr_db").as_double(0.0);
+                }
+                sd["q3_frac_delta"] = cur.at("pixel_fraction_after_3bit_quantization").as_double(0.0) -
+                                      bseg.at("pixel_fraction_after_3bit_quantization").as_double(0.0);
+                if (max_psnr_drop >= 0.0 && d_psnr < -max_psnr_drop - 1e-9) {
+                    std::ostringstream ss;
+                    ss << name << ": psnr dropped by " << (-d_psnr) << " dB > max_psnr_drop " << max_psnr_drop;
+                    bfail.emplace_back(ss.str());
+                }
+                seg_diffs[name] = std::move(sd);
+            }
+            bl["segments"] = std::move(seg_diffs);
+            if (doc.has("audio") && baseline_doc.has("audio") && baseline_doc.at("audio").is_object()) {
+                JsonValue ad;
+                ad["corr_delta"] = doc.at("audio").at("envelope_correlation").as_double(0.0) -
+                                   baseline_doc.at("audio").at("envelope_correlation").as_double(0.0);
+                ad["lag_delta"] = doc.at("audio").at("best_lag_frames").as_int(0) -
+                                  baseline_doc.at("audio").at("best_lag_frames").as_int(0);
+                bl["audio"] = std::move(ad);
+            }
+            bl["passed"] = bfail.empty();
+            bl["failures"] = bfail;
+            if (!bfail.empty()) doc["status"] = "failed";
+            doc["baseline"] = std::move(bl);
+        }
         return doc;
     }
 };
@@ -1335,12 +1399,12 @@ inline int run_inspect_snes_cli(int argc, const char *const *argv) {
 }
 
 inline int run_compare_snes_cli(int argc, const char *const *argv) {
-    std::string dump_dir, port_frames, port_wav, report_path, diff_dir, csv_path, scenes_path;
+    std::string dump_dir, port_frames, port_wav, report_path, diff_dir, csv_path, scenes_path, baseline_path;
     std::vector<std::string> range_specs;
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
     uint32_t audio_first = 0, audio_count = 0, stride = 1, top_diffs = 1;
     bool check_audio = false;
-    double min_psnr = -1.0, max_mae = -1.0, min_worst_psnr = -1.0, max_worst_mae = -1.0, min_q3_frac = -1.0, min_audio_corr = -2.0;
+    double min_psnr = -1.0, max_mae = -1.0, min_worst_psnr = -1.0, max_worst_mae = -1.0, min_q3_frac = -1.0, min_audio_corr = -2.0, max_psnr_drop = -1.0;
     int max_audio_lag = -1;
     int64_t max_audio_clip = -1;
     auto bad_number = [](const std::string &arg) {
@@ -1372,6 +1436,8 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--port-wav" && i + 1 < argc) { port_wav = argv[++i]; check_audio = true; }
         else if (arg == "--snes-range" && i + 1 < argc) range_specs.push_back(argv[++i]);
         else if (arg == "--snes-scenes" && i + 1 < argc && scenes_path.empty()) scenes_path = argv[++i];
+        else if (arg == "--snes-baseline" && i + 1 < argc && baseline_path.empty()) baseline_path = argv[++i];
+        else if (arg == "--max-psnr-drop" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_psnr_drop, 0.0, 99.0)) return bad_number(arg); }
         else if (arg == "--snes-audio-first" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_first)) return bad_number(arg); }
         else if (arg == "--snes-audio-count" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_count)) return bad_number(arg); }
         else if (arg == "--snes-stride" && i + 1 < argc) { if (!parse_u32(argv[++i], stride) || !stride || stride > 216000) return bad_number(arg); }
@@ -1395,10 +1461,11 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
             return 2;
         }
     }
-    if (dump_dir.empty() || port_frames.empty() || port_w > 8192 || port_h > 8192 || range_specs.size() > 128) {
+    if (dump_dir.empty() || port_frames.empty() || port_w > 8192 || port_h > 8192 || range_specs.size() > 128 ||
+        (max_psnr_drop >= 0.0 && baseline_path.empty())) {
         JsonValue out;
         out["status"] = "error";
-        out["error"] = "usage: --compare-snes DUMP_DIR --port-frames PORT.rgb [--port-width W --port-height H] [--snes-range ...] [--port-wav MIX.wav] [--report REPORT.json]";
+        out["error"] = "usage: --compare-snes DUMP_DIR --port-frames PORT.rgb [--port-width W --port-height H] [--snes-range ...] [--snes-baseline FILE [--max-psnr-drop DB]] [--port-wav MIX.wav] [--report REPORT.json]";
         std::cout << json_canonical(out) << "\n";
         return 2;
     }
@@ -1418,9 +1485,17 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.max_worst_mae = max_worst_mae;
     comp.min_q3_frac = min_q3_frac;
     comp.min_audio_corr = min_audio_corr;
+    comp.max_psnr_drop = max_psnr_drop;
     comp.max_audio_lag = max_audio_lag;
     comp.max_audio_clip = max_audio_clip;
     std::string err;
+    if (!baseline_path.empty()) {
+        comp.baseline_path = board_path_utf8(baseline_path);
+        if (!SnesComparator::load_baseline_file(comp.baseline_path, comp.baseline_doc, err)) {
+            JsonValue out; out["status"] = "error"; out["error"] = err;
+            std::cout << json_canonical(out) << "\n"; return 2;
+        }
+    }
     if (!scenes_path.empty()) {
         if (!SnesComparator::load_scenes_file(board_path_utf8(scenes_path), comp.default_dump_dir, comp.ranges, err)) {
             JsonValue out; out["status"] = "error"; out["error"] = err;
