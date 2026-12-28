@@ -58,7 +58,7 @@ inline void validate(const JsonValue &suite) {
     const std::set<std::string> forbidden{
         "--play-window", "--board-present", "--gamepad", "--battery", "--battery-file", "--save-file",
         "--evidence", "--dashboard-bmp", "--dashboard-frames", "--activity-json",
-        "--video-rgb", "--snes-report", "--snes-diff-dir"
+        "--video-rgb", "--snes-report", "--snes-diff-dir", "--snes-csv"
     };
     std::set<std::string> names;
     for (const auto &item : cases) {
@@ -182,32 +182,60 @@ inline std::string mismatch(const JsonValue &actual, const JsonValue &expected, 
     return path + ": expected " + json_canonical(expected) + ", got " + json_canonical(actual);
 }
 
-inline JsonValue run_case(const JsonValue &item) {
+inline JsonValue run_case(const JsonValue &item, uint64_t repeat = 1) {
     const auto start = Clock::now();
     JsonValue result;
     result["name"] = item.at("name");
     JsonValue::Array errors;
+    bool deterministic = true;
     try {
         std::vector<const char *> argv{"boothush", "--machine", "custom"};
         for (const auto &arg : item.at("argv").as_array()) argv.push_back(arg.as_string().c_str());
-        Capture capture;
-        const int code = boothush_custom_board_cli(static_cast<int>(argv.size()), argv.data());
-        result["exit_code"] = code;
+        int first_code = 0;
+        std::string first_canonical;
         const auto wanted = item.at("exit_code").as_int(0);
-        if (code != wanted)
-            errors.emplace_back("expected exit code " + std::to_string(wanted) + ", got " + std::to_string(code));
-        std::string error;
-        JsonValue manifest;
-        if (!parse_json(capture.stream.str(), manifest, error)) {
-            errors.emplace_back("invalid board JSON: " + error);
-        } else {
-            result["status"] = manifest.at("status");
-            error = mismatch(manifest, item.at("expect"), "manifest");
-            if (!error.empty()) errors.emplace_back(std::move(error));
-            if (!errors.empty() && manifest.has("error")) errors.push_back(manifest.at("error"));
+        for (uint64_t r = 0; r < repeat; ++r) {
+            Capture capture;
+            const int code = boothush_custom_board_cli(static_cast<int>(argv.size()), argv.data());
+            std::string error;
+            JsonValue manifest;
+            const bool parsed = parse_json(capture.stream.str(), manifest, error);
+            if (r == 0) {
+                first_code = code;
+                result["exit_code"] = code;
+                if (code != wanted)
+                    errors.emplace_back("expected exit code " + std::to_string(wanted) + ", got " + std::to_string(code));
+                if (!parsed) {
+                    errors.emplace_back("invalid board JSON: " + error);
+                    break;
+                }
+                result["status"] = manifest.at("status");
+                first_canonical = json_canonical(manifest);
+                error = mismatch(manifest, item.at("expect"), "manifest");
+                if (!error.empty()) errors.emplace_back(std::move(error));
+                if (!errors.empty() && manifest.has("error")) errors.push_back(manifest.at("error"));
+            } else {
+                if (code != first_code) {
+                    deterministic = false;
+                    errors.emplace_back("non-deterministic exit code on repeat " + std::to_string(r + 1) +
+                                        "/" + std::to_string(repeat) + ": got " + std::to_string(code) +
+                                        ", first was " + std::to_string(first_code));
+                    break;
+                }
+                if (!parsed || json_canonical(manifest) != first_canonical) {
+                    deterministic = false;
+                    errors.emplace_back("non-deterministic manifest on repeat " + std::to_string(r + 1) +
+                                        "/" + std::to_string(repeat));
+                    break;
+                }
+            }
         }
     } catch (const std::exception &e) {
         errors.emplace_back(e.what());
+    }
+    if (repeat > 1) {
+        result["repeats"] = repeat;
+        result["deterministic"] = deterministic;
     }
     result["elapsed_ms"] = elapsed_ms(start);
     result["passed"] = errors.empty();
@@ -267,12 +295,12 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--fail-fast] [--list] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--repeat N] [--fail-fast] [--list] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false;
-    uint64_t jobs_val = 0;
+    bool jobs_override = false, repeat_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1;
     std::string filter_substr;
     bool fail_fast = false, list_only = false;
     std::string report_path, junit_path;
@@ -284,6 +312,12 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || jobs_val < 1 || jobs_val > 32)
                 throw std::invalid_argument("--jobs must be an integer in 1..32");
             jobs_override = true;
+        } else if (arg == "--repeat" && i + 1 < argc && !repeat_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), repeat_val);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || repeat_val < 1 || repeat_val > 16)
+                throw std::invalid_argument("--repeat must be an integer in 1..16");
+            repeat_override = true;
         } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
             filter_substr = argv[++i];
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
@@ -303,8 +337,8 @@ inline int run(int argc, const char *const *argv) {
             throw std::invalid_argument(kUsage);
         }
     }
-    if (list_only && (fail_fast || !junit_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast or --junit");
+    if (list_only && (fail_fast || repeat_override || !junit_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --repeat or --junit");
     for (const auto &out_file : {report_path, junit_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -359,7 +393,7 @@ inline int run(int argc, const char *const *argv) {
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= selected.size()) break;
                     if (fail_fast && stop.load(std::memory_order_acquire)) break;
-                    auto res = run_case(*selected[index]);
+                    auto res = run_case(*selected[index], repeat_val);
                     if (fail_fast && !res.at("passed").as_bool()) stop.store(true, std::memory_order_release);
                     results[index] = std::move(res);
                 }
@@ -390,6 +424,7 @@ inline int run(int argc, const char *const *argv) {
     report["passed"] = passed;
     report["failed"] = failed;
     if (skipped) report["skipped"] = skipped;
+    if (repeat_val > 1) report["repeat"] = repeat_val;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
     report["elapsed_ms"] = elapsed_ms(start);
     report["cases"] = std::move(results);

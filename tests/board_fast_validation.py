@@ -188,10 +188,11 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(fast["masters"], normal["masters"])
 
     def test_live_comparison(self):
+        csv_path = self.root / "live.csv"
         manifest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                                "--video-fps", "60", "--video-rgb", "live.rgb", "--video-rgb-256",
                                "--compare-snes", ".", "--snes-range", "red:0:1:2", "--snes-audio",
-                               "--snes-report", "live.json")
+                               "--snes-csv", csv_path, "--snes-report", "live.json")
         self.assertEqual((self.root / "live.rgb").read_bytes(), RED * 2)
         report = manifest["snes_comparison"]
         self.assertEqual(report, json.loads((self.root / "live.json").read_bytes()))
@@ -199,6 +200,14 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(report["segments"]["red"]["pixel_fraction_exact"], 1)
         self.assertEqual(report["audio"]["frames"], 2)
         self.assertGreater(manifest["warp"]["jumps"], 0)
+        csv_lines = csv_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(csv_lines), 3)
+        self.assertTrue(csv_lines[0].startswith("segment,port_frame,snes_frame,mae,psnr_db,"))
+        self.assertTrue(csv_lines[1].startswith("red,0,1,0.000000,99.000000,"))
+        # Refuse to overwrite existing --snes-csv
+        self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                    "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
+                    "--snes-csv", csv_path, code=2)
 
     def test_binary_reference_stream(self):
         video = (self.root / "frames.rgb").read_bytes()
@@ -308,11 +317,14 @@ for _ in range(3):
                          ("boothush.verify_list.v1", 3, ["match-ok", "match-fail-range", "match-after-fail"]))
         rep_out = self.root / "filtered_report.json"
         junit_out = self.root / "filtered.xml"
-        filt = self.invoke("--verify-suite", mpath, "--filter", "match-ok",
+        filt = self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--repeat", "2",
                            "--report", rep_out, "--junit", junit_out)
-        self.assertEqual((filt["status"], filt["passed"], filt["failed"], filt["filter"]),
-                         ("passed", 1, 0, "match-ok"))
+        self.assertEqual((filt["status"], filt["passed"], filt["failed"], filt["filter"], filt["repeat"]),
+                         ("passed", 1, 0, "match-ok", 2))
+        self.assertEqual((filt["cases"][0]["repeats"], filt["cases"][0]["deterministic"]), (2, True))
         self.assertEqual(filt, json.loads(rep_out.read_bytes()))
+        # --list cannot be combined with --repeat
+        self.invoke("--verify-suite", mpath, "--list", "--repeat", "2", code=2)
         import xml.etree.ElementTree as ET
         tree = ET.fromstring(junit_out.read_text(encoding="utf-8"))
         self.assertEqual((tree.tag, tree.attrib["tests"], tree.attrib["failures"], tree.attrib["skipped"]),
@@ -334,8 +346,12 @@ for _ in range(3):
                          ("3", "1", "1"))
         self.assertIsNotNone(ff_tree.findall("testcase")[1].find("failure"))
         self.assertIsNotNone(ff_tree.findall("testcase")[2].find("skipped"))
-        # Forbid --snes-diff-dir inside headless suite workers
+        # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
+        mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
+                         encoding="ascii")
+        self.invoke("--verify-suite", mpath, code=2)
+        matcher_cases[0]["argv"][-2:] = ["--snes-csv", "bad.csv"]
         mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
                          encoding="ascii")
         self.invoke("--verify-suite", mpath, code=2)

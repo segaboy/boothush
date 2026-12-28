@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -497,6 +498,8 @@ class SnesComparator {
 public:
     std::filesystem::path default_dump_dir;
     std::filesystem::path diff_dir;
+    std::filesystem::path csv_path;
+    std::ofstream csv_out;
     std::vector<SnesCompareRange> ranges;
     bool compare_audio = false;
     bool live = false;
@@ -640,6 +643,19 @@ public:
             }
             r.next_file_frame = r.snes_first;
         }
+        if (!csv_path.empty()) {
+            if (fs::exists(csv_path, ec)) {
+                err = "refusing to overwrite existing CSV: " + board_path_text(csv_path);
+                return false;
+            }
+            csv_out.open(csv_path, std::ios::binary | std::ios::trunc);
+            if (!csv_out) {
+                err = "cannot open SNES CSV output: " + board_path_text(csv_path);
+                return false;
+            }
+            csv_out << "segment,port_frame,snes_frame,mae,psnr_db,exact_frac,q3_frac,max_channel_err,port_peak,snes_peak\n";
+            csv_out << std::fixed << std::setprecision(6);
+        }
         return true;
     }
 
@@ -782,11 +798,30 @@ public:
             r.snes_prev_sum = s_sum;
             r.have_prev_luma = true;
             ++r.frames_compared;
+            if (csv_out.is_open()) {
+                constexpr double kPx = double(SnesDumpLayout::kWidth) * double(SnesDumpLayout::kHeight);
+                const double fmae = double(stats.abs_err_sum) / double(SnesDumpLayout::kFrameBytes);
+                const double fmse = double(stats.sq_err_sum) / double(SnesDumpLayout::kFrameBytes);
+                const double fpsnr = fmse > 0.0 ? 10.0 * std::log10((255.0 * 255.0) / fmse) : 99.0;
+                csv_out << detail::sanitize_stem(r.name) << ','
+                        << port_frame_idx << ',' << snes_idx << ','
+                        << fmae << ',' << fpsnr << ','
+                        << (double(stats.exact_pixels) / kPx) << ','
+                        << (double(stats.q3_pixels) / kPx) << ','
+                        << stats.max_channel_err << ','
+                        << uint32_t(p_peak) << ',' << uint32_t(s_peak) << '\n';
+            }
         }
         return true;
     }
 
     bool write_worst_diffs(std::string &err) {
+        if (csv_out.is_open()) {
+            csv_out.flush();
+            const bool ok = !csv_out.fail();
+            csv_out.close();
+            if (!ok) { err = "failed writing SNES CSV output: " + board_path_text(csv_path); return false; }
+        }
         if (diff_dir.empty()) return true;
         std::error_code ec;
         std::filesystem::create_directories(diff_dir, ec);
@@ -810,6 +845,7 @@ public:
         doc["schema_version"] = "boothush.snes_comparison.v1";
         doc["status"] = "ok";
         doc["default_dump_dir"] = board_path_text(default_dump_dir);
+        if (!csv_path.empty()) doc["csv_path"] = board_path_text(csv_path);
         if (live) {
             doc["source"] = "stdin-rgb24-s16le";
             doc["timeline_frames"] = uint64_t(live_frames);
@@ -953,7 +989,7 @@ inline int run_inspect_snes_cli(int argc, const char *const *argv) {
 }
 
 inline int run_compare_snes_cli(int argc, const char *const *argv) {
-    std::string dump_dir, port_frames, port_wav, report_path, diff_dir;
+    std::string dump_dir, port_frames, port_wav, report_path, diff_dir, csv_path;
     std::vector<std::string> range_specs;
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
     uint32_t audio_first = 0, audio_count = 0;
@@ -989,6 +1025,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--snes-audio-first" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_first)) return bad_number(arg); }
         else if (arg == "--snes-audio-count" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_count)) return bad_number(arg); }
         else if (arg == "--snes-diff-dir" && i + 1 < argc) diff_dir = argv[++i];
+        else if (arg == "--snes-csv" && i + 1 < argc) csv_path = argv[++i];
         else if (arg == "--report" && i + 1 < argc) report_path = argv[++i];
         else {
             JsonValue out;
@@ -1009,6 +1046,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     SnesComparator comp;
     comp.default_dump_dir = board_path_utf8(dump_dir);
     if (!diff_dir.empty()) comp.diff_dir = board_path_utf8(diff_dir);
+    if (!csv_path.empty()) comp.csv_path = board_path_utf8(csv_path);
     comp.compare_audio = check_audio;
     comp.audio_first = audio_first;
     comp.audio_count = audio_count;

@@ -210,13 +210,16 @@ class MachineSDKTests(unittest.TestCase):
         listed = self.bh.verify_cases([case], list_only=True)
         self.assertEqual(listed["cases"], ["white"])
         junit = self.root / "sdk-suite.xml"
-        inline = self.bh.verify_cases([case], jobs=1, filter="white", junit=junit)
-        self.assertEqual(inline["passed"], 1)
+        inline = self.bh.verify_cases([case], jobs=1, filter="white", repeat=2, junit=junit)
+        self.assertEqual((inline["passed"], inline["repeat"], inline["cases"][0]["deterministic"]), (1, 2, True))
         self.assertIn('name="white"', junit.read_text(encoding="utf-8"))
         diff_dir = self.root / "sdk-diffs"
-        diffed = self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1", snes_diff_dir=diff_dir)
+        csv_file = self.root / "sdk-metrics.csv"
+        diffed = self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1",
+                                      snes_diff_dir=diff_dir, snes_csv=csv_file)
         self.assertTrue(Path(diffed["segments"]["white"]["worst_diff_bmp"]).is_file())
         self.assertEqual(diffed["segments"]["white"]["worst_frame_psnr_db"], 99)
+        self.assertEqual(len(csv_file.read_text(encoding="utf-8").strip().splitlines()), 2)
         ov_res = self.bh.run(self.board, self.images, ticks=100, coalesce_polls=True,
                              overlays=[(RAM, 0, b"\xab\xcd")], inspect=[(RAM, 0, 2)])
         self.assertEqual(ov_res["inspections"][0]["bytes"], "abcd")
