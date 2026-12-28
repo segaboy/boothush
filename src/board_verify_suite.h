@@ -149,6 +149,29 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                                                     : s.ends_with(sub);
             if (!ok) return path + ": expected string matching " + op + " " + json_canonical(rhs) +
                             ", got " + json_canonical(actual);
+        } else if (op == "$contains_all") {
+            if (!rhs.is_array() || rhs.as_array().empty())
+                return path + ": $contains_all requires a non-empty array";
+            if (actual.is_string()) {
+                const auto &s = actual.as_string();
+                for (const auto &sub : rhs.as_array()) {
+                    if (!sub.is_string()) return path + ": $contains_all on string requires string elements";
+                    if (s.find(sub.as_string()) == std::string::npos)
+                        return path + ": expected string containing " + json_canonical(sub) + ", got " + json_canonical(actual);
+                }
+            } else if (actual.is_array()) {
+                const auto &arr = actual.as_array();
+                for (const auto &want : rhs.as_array()) {
+                    const auto needle = json_canonical(want);
+                    bool found = false;
+                    for (const auto &el : arr) {
+                        if (json_canonical(el) == needle) { found = true; break; }
+                    }
+                    if (!found) return path + ": expected array containing " + needle;
+                }
+            } else {
+                return path + ": $contains_all requires a string or array actual value";
+            }
         } else if (op == "$len" || op == "$min_len" || op == "$max_len") {
             if (!rhs.is_int() || rhs.as_int() < 0)
                 return path + ": " + op + " requires a non-negative integer";
@@ -273,7 +296,7 @@ inline std::string mismatch(const JsonValue &actual, const JsonValue &expected, 
     return path + ": expected " + json_canonical(expected) + ", got " + json_canonical(actual);
 }
 
-inline JsonValue run_case(const JsonValue &item, uint64_t repeat = 1) {
+inline JsonValue run_case(const JsonValue &item, uint64_t repeat = 1, uint64_t case_max_ms = 0) {
     const auto start = Clock::now();
     JsonValue result;
     result["name"] = item.at("name");
@@ -324,11 +347,17 @@ inline JsonValue run_case(const JsonValue &item, uint64_t repeat = 1) {
     } catch (const std::exception &e) {
         errors.emplace_back(e.what());
     }
+    const double case_ms = elapsed_ms(start);
+    if (case_max_ms && case_ms > static_cast<double>(case_max_ms)) {
+        std::ostringstream ss;
+        ss << std::fixed << std::setprecision(2) << "elapsed_ms " << case_ms << " > case_max_ms " << case_max_ms;
+        errors.emplace_back(ss.str());
+    }
     if (repeat > 1) {
         result["repeats"] = repeat;
         result["deterministic"] = deterministic;
     }
-    result["elapsed_ms"] = elapsed_ms(start);
+    result["elapsed_ms"] = case_ms;
     result["passed"] = errors.empty();
     result["errors"] = std::move(errors);
     return result;
@@ -444,12 +473,12 @@ inline std::string format_summary_md(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false, slowest_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0, slowest_n = 0;
+    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false, case_budget_override = false, slowest_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0, case_max_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, excluded_tags;
@@ -481,6 +510,12 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || max_elapsed_ms < 1 || max_elapsed_ms > 3600000)
                 throw std::invalid_argument("--max-elapsed-ms must be an integer in 1..3600000");
             budget_override = true;
+        } else if (arg == "--case-max-ms" && i + 1 < argc && !case_budget_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), case_max_ms);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || case_max_ms < 1 || case_max_ms > 3600000)
+                throw std::invalid_argument("--case-max-ms must be an integer in 1..3600000");
+            case_budget_override = true;
         } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
             filter_substr = argv[++i];
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
@@ -558,8 +593,8 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --slowest, --repeat, --baseline, --junit or --summary-md");
+    if (list_only && (max_failures > 0 || repeat_override || budget_override || case_budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --case-max-ms, --slowest, --repeat, --baseline, --junit or --summary-md");
     for (const auto &out_file : {report_path, junit_path, summary_md_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -692,7 +727,7 @@ inline int run(int argc, const char *const *argv) {
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= selected.size()) break;
                     if (max_failures && fail_count.load(std::memory_order_acquire) >= max_failures) break;
-                    auto res = run_case(*selected[index], repeat_val);
+                    auto res = run_case(*selected[index], repeat_val, case_max_ms);
                     if (max_failures && !res.at("passed").as_bool()) fail_count.fetch_add(1, std::memory_order_release);
                     results[index] = std::move(res);
                 }
@@ -795,6 +830,7 @@ inline int run(int argc, const char *const *argv) {
     report["failed"] = failed;
     if (skipped) report["skipped"] = skipped;
     if (repeat_val > 1) report["repeat"] = repeat_val;
+    if (case_budget_override) report["case_max_ms"] = case_max_ms;
     if (!only_failed_path.empty()) report["only_failed"] = only_failed_path;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
     if (!exclude_substr.empty()) report["exclude"] = exclude_substr;

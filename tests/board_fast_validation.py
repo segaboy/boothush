@@ -353,21 +353,32 @@ class FastValidation(unittest.TestCase):
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--report", snes_base)
         bl_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
-                            "--snes-baseline", snes_base, "--max-psnr-drop", "0.1")
+                            "--snes-baseline", snes_base, "--max-psnr-drop", "0.1", "--max-mae-increase", "0.1",
+                            "--max-channel-bias", "1.5")
         self.assertTrue(bl_ok["baseline"]["passed"])
+        self.assertTrue(bl_ok["thresholds"]["passed"])
         self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["psnr_delta_db"], 0.0, places=5)
-        # Synthetic higher-PSNR baseline forces a PSNR regression drop failure (exit 1)
+        # Tight --max-channel-bias fails cleanly when Red channel differs by 1.0
+        cb_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                              "--snes-range", "dim:1:2:1", "--max-channel-bias", "0.5", code=1)
+        self.assertFalse(cb_fail["thresholds"]["passed"])
+        # Synthetic higher-PSNR / lower-MAE baseline forces both PSNR drop and MAE increase failures (exit 1)
         high_base = self.root / "snes_high_base.json"
         high_doc = json.loads(snes_base.read_bytes())
         high_doc["segments"]["scene-dim"]["psnr_db"] = 99.0
+        high_doc["segments"]["scene-dim"]["mean_abs_channel_error_0_to_255"] = 0.0
         high_base.write_text(json.dumps(high_doc), encoding="ascii")
         bl_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
-                              "--snes-baseline", high_base, "--max-psnr-drop", "1.0", code=1)
+                              "--snes-baseline", high_base, "--max-psnr-drop", "1.0", "--max-mae-increase", "0.1", code=1)
         self.assertFalse(bl_fail["baseline"]["passed"])
-        self.assertEqual(len(bl_fail["baseline"]["failures"]), 1)
-        # --max-psnr-drop without --snes-baseline rejected
+        self.assertEqual(len(bl_fail["baseline"]["failures"]), 2)
+        # --max-psnr-drop / --max-mae-increase / --max-audio-corr-drop without --snes-baseline rejected
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--max-psnr-drop", "1.0", code=2)
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--max-mae-increase", "0.5", code=2)
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--max-audio-corr-drop", "0.01", code=2)
         # Verify --snes-summary-md Markdown parity export & overwrite refusal, plus --min-rms-ratio/--max-rms-ratio
         snes_md = self.root / "snes_summary.md"
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
@@ -485,7 +496,7 @@ for _ in range(3):
         # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
             dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
-                 expect=dict(status={"$type": "string", "$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$not": "error", "$any": ["completed", {"$prefix": "guest_"}], "$all": [{"$prefix": "guest_"}, {"$suffix": "_limit"}], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
+                 expect=dict(status={"$type": "string", "$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$not": "error", "$any": ["completed", {"$prefix": "guest_"}], "$all": [{"$prefix": "guest_"}, {"$suffix": "_limit"}], "$contains_all": ["guest", "time", "limit"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
                              error={"$exists": False},
                              devices={"$type": "object"},
                              ticks_completed={"$type": "int", "$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
@@ -628,10 +639,16 @@ for _ in range(3):
         # Verify --max-elapsed-ms wall-clock budget, --slowest N ranking, and --summary-md Markdown export
         md_out = self.root / "suite_summary.md"
         bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000",
-                             "--slowest", "2", "--summary-md", md_out)
+                             "--case-max-ms", "30000", "--slowest", "2", "--summary-md", md_out)
         self.assertEqual(bud_ok["status"], "passed")
+        self.assertEqual(bud_ok["case_max_ms"], 30000)
         self.assertTrue(bud_ok["budget"]["passed"])
         self.assertEqual(bud_ok["budget"]["max_elapsed_ms"], 60000)
+        # Per-case SLA gate (--case-max-ms 1) fails individual slow cases cleanly
+        cmax_fail = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--case-max-ms", "1", code=1)
+        self.assertEqual(cmax_fail["status"], "failed")
+        self.assertIn("case_max_ms", cmax_fail["cases"][0]["errors"][0])
+        self.invoke("--verify-suite", mfpath, "--list", "--case-max-ms", "5000", code=2)
         sc = bud_ok["summary"]["slowest_cases"]
         self.assertEqual(len(sc), 2)
         self.assertGreaterEqual(sc[0]["elapsed_ms"], sc[1]["elapsed_ms"])
