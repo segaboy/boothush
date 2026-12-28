@@ -157,14 +157,17 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             const int64_t g = static_cast<int64_t>(got), w = rhs.as_int();
             const bool ok = (op == "$len") ? (g == w) : (op == "$min_len") ? (g >= w) : (g <= w);
             if (!ok) return path + ": expected " + op + " " + std::to_string(w) + ", got " + std::to_string(got);
-        } else if (op == "$in") {
-            if (!rhs.is_array()) return path + ": $in requires an array of allowed values";
+        } else if (op == "$in" || op == "$not_in") {
+            if (!rhs.is_array()) return path + ": " + op + " requires an array of values";
             const auto needle = json_canonical(actual);
             bool found = false;
             for (const auto &cand : rhs.as_array()) {
                 if (json_canonical(cand) == needle) { found = true; break; }
             }
-            if (!found) return path + ": expected value in " + json_canonical(rhs) + ", got " + needle;
+            if (op == "$in" && !found)
+                return path + ": expected value in " + json_canonical(rhs) + ", got " + needle;
+            if (op == "$not_in" && found)
+                return path + ": expected value not in " + json_canonical(rhs) + ", got " + needle;
         } else {
             return path + ": unknown matcher operator " + op;
         }
@@ -317,12 +320,12 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0;
+    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0;
     double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr;
     std::vector<std::string> required_tags;
@@ -348,6 +351,12 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || max_failures < 1 || max_failures > 1024)
                 throw std::invalid_argument("--max-failures must be an integer in 1..1024");
             max_fail_override = true;
+        } else if (arg == "--max-elapsed-ms" && i + 1 < argc && !budget_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), max_elapsed_ms);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || max_elapsed_ms < 1 || max_elapsed_ms > 3600000)
+                throw std::invalid_argument("--max-elapsed-ms must be an integer in 1..3600000");
+            budget_override = true;
         } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
             filter_substr = argv[++i];
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
@@ -406,8 +415,8 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || !junit_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --repeat, --baseline or --junit");
+    if (list_only && (max_failures > 0 || repeat_override || budget_override || !junit_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --repeat, --baseline or --junit");
     for (const auto &out_file : {report_path, junit_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -635,7 +644,16 @@ inline int run(int argc, const char *const *argv) {
         diff["slowdowns"] = std::move(slowdowns);
         report["baseline"] = std::move(diff);
     }
-    if (perf_failed) report["status"] = "failed";
+    bool budget_failed = false;
+    if (budget_override) {
+        budget_failed = total_elapsed_ms > static_cast<double>(max_elapsed_ms);
+        JsonValue b;
+        b["max_elapsed_ms"] = max_elapsed_ms;
+        b["actual_elapsed_ms"] = total_elapsed_ms;
+        b["passed"] = !budget_failed;
+        report["budget"] = std::move(b);
+    }
+    if (perf_failed || budget_failed) report["status"] = "failed";
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
@@ -643,7 +661,7 @@ inline int run(int argc, const char *const *argv) {
     if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report), false, error))
         throw std::runtime_error(error);
     output() << body;
-    return (failed || perf_failed) ? 1 : 0;
+    return (failed || perf_failed || budget_failed) ? 1 : 0;
 }
 
 } // namespace boothush::board::verify

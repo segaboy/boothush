@@ -110,8 +110,11 @@ inline double pearson_corr(const std::vector<double> &a, const std::vector<doubl
 }
 
 inline std::vector<double> snes_audio_envelopes(const std::filesystem::path &audio_path, uint32_t first_frame,
-                                                uint32_t count, std::string &err) {
+                                                uint32_t count, std::string &err,
+                                                int32_t *peak_out = nullptr, uint64_t *clipped_out = nullptr) {
     std::vector<double> env;
+    if (peak_out) *peak_out = 0;
+    if (clipped_out) *clipped_out = 0;
     std::error_code ec;
     const auto sz = std::filesystem::file_size(audio_path, ec);
     if (ec) {
@@ -131,6 +134,8 @@ inline std::vector<double> snes_audio_envelopes(const std::filesystem::path &aud
     in.seekg(static_cast<std::streamoff>(uint64_t(first_frame) * SnesDumpLayout::kAudioFrameBytes), std::ios::beg);
     std::vector<uint8_t> buf(SnesDumpLayout::kAudioFrameBytes);
     env.reserve(count);
+    int32_t peak = 0;
+    uint64_t clipped = 0;
     for (uint32_t f = 0; f < count; ++f) {
         if (!in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()))) {
             err = "truncated audio.pcm read";
@@ -139,19 +144,27 @@ inline std::vector<double> snes_audio_envelopes(const std::filesystem::path &aud
         }
         double sum_sq = 0.0;
         for (size_t i = 0; i < SnesDumpLayout::kAudioSamplesPerFrame; ++i) {
-            const double l = static_cast<double>(read_s16le(&buf[i * 4 + 0]));
-            const double r = static_cast<double>(read_s16le(&buf[i * 4 + 2]));
-            const double mono = 0.5 * (l + r);
+            const int32_t li = static_cast<int32_t>(read_s16le(&buf[i * 4 + 0]));
+            const int32_t ri = static_cast<int32_t>(read_s16le(&buf[i * 4 + 2]));
+            const int32_t mag = std::max(std::abs(li), std::abs(ri));
+            if (mag > peak) peak = mag;
+            if (mag >= 32767) ++clipped;
+            const double mono = 0.5 * (static_cast<double>(li) + static_cast<double>(ri));
             sum_sq += mono * mono;
         }
         env.push_back(std::sqrt(sum_sq / static_cast<double>(SnesDumpLayout::kAudioSamplesPerFrame)));
     }
+    if (peak_out) *peak_out = peak;
+    if (clipped_out) *clipped_out = clipped;
     return env;
 }
 
 inline std::vector<double> wav_mono_envelopes(const std::filesystem::path &wav_path, uint32_t first_frame,
-                                              uint32_t count, std::string &err) {
+                                              uint32_t count, std::string &err,
+                                              int32_t *peak_out = nullptr, uint64_t *clipped_out = nullptr) {
     std::vector<double> env;
+    if (peak_out) *peak_out = 0;
+    if (clipped_out) *clipped_out = 0;
     std::ifstream in(wav_path, std::ios::binary);
     if (!in) {
         err = "cannot open WAV: " + board_path_text(wav_path);
@@ -186,18 +199,32 @@ inline std::vector<double> wav_mono_envelopes(const std::filesystem::path &wav_p
     in.seekg(static_cast<std::streamoff>(44ULL + uint64_t(first_frame) * frame_bytes), std::ios::beg);
     std::vector<uint8_t> buf(frame_bytes);
     env.reserve(take);
+    int32_t peak = 0;
+    uint64_t clipped = 0;
     for (uint32_t f = 0; f < take; ++f) {
         if (!in.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(buf.size()))) break;
         double sum_sq = 0.0;
         for (size_t i = 0; i < SnesDumpLayout::kAudioSamplesPerFrame; ++i) {
-            const double sample = ch == 1
-                ? static_cast<double>(read_s16le(&buf[i * 2]))
-                : 0.5 * (static_cast<double>(read_s16le(&buf[i * 4])) +
-                         static_cast<double>(read_s16le(&buf[i * 4 + 2])));
+            double sample = 0.0;
+            int32_t mag = 0;
+            if (ch == 1) {
+                const int32_t s = static_cast<int32_t>(read_s16le(&buf[i * 2]));
+                mag = std::abs(s);
+                sample = static_cast<double>(s);
+            } else {
+                const int32_t li = static_cast<int32_t>(read_s16le(&buf[i * 4]));
+                const int32_t ri = static_cast<int32_t>(read_s16le(&buf[i * 4 + 2]));
+                mag = std::max(std::abs(li), std::abs(ri));
+                sample = 0.5 * (static_cast<double>(li) + static_cast<double>(ri));
+            }
+            if (mag > peak) peak = mag;
+            if (mag >= 32767) ++clipped;
             sum_sq += sample * sample;
         }
         env.push_back(std::sqrt(sum_sq / static_cast<double>(SnesDumpLayout::kAudioSamplesPerFrame)));
     }
+    if (peak_out) *peak_out = peak;
+    if (clipped_out) *clipped_out = clipped;
     return env;
 }
 
@@ -527,6 +554,8 @@ public:
     uint32_t stride = 1, live_frames = 0;
     uint32_t top_diffs = 1;
     std::vector<double> source_envelopes;
+    int32_t source_audio_peak = 0;
+    uint64_t source_audio_clipped = 0;
     uint32_t audio_first = 0;
     uint32_t audio_count = 0;
     double min_psnr = -1.0;
@@ -536,6 +565,7 @@ public:
     double min_q3_frac = -1.0;
     double min_audio_corr = -2.0;
     int max_audio_lag = -1;
+    int64_t max_audio_clip = -1;
 
     static bool parse_double_opt(const std::string &s, double &out, double lo, double hi) {
         if (s.empty()) return false;
@@ -592,6 +622,72 @@ public:
             out.count > UINT32_MAX - std::max(out.port_first, out.snes_first)) {
             err = "invalid integer bounds in --snes-range: " + spec;
             return false;
+        }
+        return true;
+    }
+
+    static bool load_scenes_file(const std::filesystem::path &scenes_path,
+                                 const std::filesystem::path &fallback_dir,
+                                 std::vector<SnesCompareRange> &out, std::string &err) {
+        std::string text;
+        JsonValue doc;
+        if (!read_text_file(board_path_text(scenes_path), text, err) || !parse_json(text, doc, err)) {
+            err = "invalid --snes-scenes JSON: " + err;
+            return false;
+        }
+        if (!doc.is_object() || doc.at("schema_version").as_string() != "boothush.snes_scenes.v1" ||
+            !doc.at("scenes").is_array()) {
+            err = "--snes-scenes requires schema_version boothush.snes_scenes.v1 and a scenes array";
+            return false;
+        }
+        const auto &scenes = doc.at("scenes").as_array();
+        if (scenes.empty() || scenes.size() > 128) {
+            err = "--snes-scenes requires 1..128 scenes";
+            return false;
+        }
+        const auto base_dir = scenes_path.parent_path();
+        for (const auto &sc : scenes) {
+            if (!sc.is_object()) {
+                err = "each entry in --snes-scenes must be an object";
+                return false;
+            }
+            for (const auto &[k, _] : sc.as_object()) {
+                if (k != "name" && k != "port_first" && k != "snes_first" && k != "count" && k != "dump_dir") {
+                    err = "unknown scene field in --snes-scenes: " + k;
+                    return false;
+                }
+            }
+            const auto &name = sc.at("name").as_string();
+            if (name.empty() || !sc.at("port_first").is_int() || !sc.at("count").is_int()) {
+                err = "each scene requires non-empty name, integer port_first, and integer count";
+                return false;
+            }
+            const int64_t pf = sc.at("port_first").as_int(-1);
+            const int64_t sf = sc.has("snes_first") ? sc.at("snes_first").as_int(-1) : pf;
+            const int64_t cnt = sc.at("count").as_int(-1);
+            if (pf < 0 || pf > int64_t(UINT32_MAX) || sf < 0 || sf > int64_t(UINT32_MAX) ||
+                cnt <= 0 || cnt > int64_t(UINT32_MAX) ||
+                uint64_t(cnt) > uint64_t(UINT32_MAX) - uint64_t(std::max(pf, sf))) {
+                err = "invalid bounds in --snes-scenes entry '" + name + "'";
+                return false;
+            }
+            SnesCompareRange r;
+            r.name = name;
+            r.port_first = static_cast<uint32_t>(pf);
+            r.snes_first = static_cast<uint32_t>(sf);
+            r.count = static_cast<uint32_t>(cnt);
+            if (sc.has("dump_dir")) {
+                const auto &dd = sc.at("dump_dir").as_string();
+                if (dd.empty()) {
+                    err = "empty dump_dir in --snes-scenes entry '" + name + "'";
+                    return false;
+                }
+                const auto p = board_path_utf8(dd);
+                r.dump_dir = p.is_absolute() || base_dir.empty() ? p : (base_dir / p);
+            } else {
+                r.dump_dir = fallback_dir;
+            }
+            out.push_back(std::move(r));
         }
         return true;
     }
@@ -1015,6 +1111,8 @@ public:
                 const uint64_t snes_audio_frames = live ? source_envelopes.size()
                     : fs::file_size(ap, ec) / SnesDumpLayout::kAudioFrameBytes;
                 std::vector<double> port_env;
+                int32_t port_peak = 0, snes_peak = 0;
+                uint64_t port_clipped = 0, snes_clipped = 0;
                 if (port_mono_pcm && !port_mono_pcm->empty()) {
                     const uint64_t port_frames = port_mono_pcm->size() / SnesDumpLayout::kAudioSamplesPerFrame;
                     const uint32_t count = audio_count ? audio_count
@@ -1027,7 +1125,11 @@ public:
                             double sum_sq = 0.0;
                             const size_t base = size_t(audio_first + f) * SnesDumpLayout::kAudioSamplesPerFrame;
                             for (size_t i = 0; i < SnesDumpLayout::kAudioSamplesPerFrame; ++i) {
-                                const double s = static_cast<double>((*port_mono_pcm)[base + i]);
+                                const int32_t si = static_cast<int32_t>((*port_mono_pcm)[base + i]);
+                                const int32_t mag = std::abs(si);
+                                if (mag > port_peak) port_peak = mag;
+                                if (mag >= 32767) ++port_clipped;
+                                const double s = static_cast<double>(si);
                                 sum_sq += s * s;
                             }
                             port_env.push_back(std::sqrt(sum_sq / double(SnesDumpLayout::kAudioSamplesPerFrame)));
@@ -1036,11 +1138,20 @@ public:
                 } else if (port_wav_path && !port_wav_path->empty()) {
                     const uint32_t count = audio_count ? audio_count
                         : static_cast<uint32_t>(snes_audio_frames > audio_first ? snes_audio_frames - audio_first : 0);
-                    port_env = detail::wav_mono_envelopes(*port_wav_path, audio_first, count, aerr);
+                    port_env = detail::wav_mono_envelopes(*port_wav_path, audio_first, count, aerr,
+                                                          &port_peak, &port_clipped);
                 }
                 if (!port_env.empty()) {
-                    const auto snes_env = live ? source_envelopes : detail::snes_audio_envelopes(
-                        ap, audio_first, static_cast<uint32_t>(port_env.size()), aerr);
+                    std::vector<double> snes_env;
+                    if (live) {
+                        snes_env = source_envelopes;
+                        snes_peak = source_audio_peak;
+                        snes_clipped = source_audio_clipped;
+                    } else {
+                        snes_env = detail::snes_audio_envelopes(
+                            ap, audio_first, static_cast<uint32_t>(port_env.size()), aerr,
+                            &snes_peak, &snes_clipped);
+                    }
                     if (!snes_env.empty()) {
                         const size_t n = std::min(port_env.size(), snes_env.size());
                         double psum = 0.0, ssum = 0.0;
@@ -1072,6 +1183,10 @@ public:
                         au["rms_ratio"] = smean > 0.0 ? (pmean / smean) : 0.0;
                         au["best_lag_frames"] = int64_t(best_lag);
                         au["best_lag_correlation"] = best_corr;
+                        au["port_peak_sample"] = int64_t(port_peak);
+                        au["snes_peak_sample"] = int64_t(snes_peak);
+                        au["port_clipped_samples"] = port_clipped;
+                        au["snes_clipped_samples"] = snes_clipped;
                         doc["audio"] = std::move(au);
                     }
                 }
@@ -1086,7 +1201,7 @@ public:
         }
 
         if (min_psnr >= 0.0 || max_mae >= 0.0 || min_worst_psnr >= 0.0 || max_worst_mae >= 0.0 ||
-            min_q3_frac >= 0.0 || min_audio_corr >= -1.0 || max_audio_lag >= 0) {
+            min_q3_frac >= 0.0 || min_audio_corr >= -1.0 || max_audio_lag >= 0 || max_audio_clip >= 0) {
             JsonValue::Array failures;
             for (const auto &[name, seg] : doc.at("segments").as_object()) {
                 if (min_psnr >= 0.0 && seg.at("psnr_db").as_double() < min_psnr) {
@@ -1145,6 +1260,18 @@ public:
                     }
                 }
             }
+            if (max_audio_clip >= 0) {
+                if (!doc.has("audio")) {
+                    failures.emplace_back("audio comparison required for --max-audio-clip");
+                } else {
+                    const uint64_t clipped = doc.at("audio").at("port_clipped_samples").as_u64();
+                    if (clipped > static_cast<uint64_t>(max_audio_clip)) {
+                        std::ostringstream ss;
+                        ss << "audio port_clipped_samples " << clipped << " > max_audio_clip " << max_audio_clip;
+                        failures.emplace_back(ss.str());
+                    }
+                }
+            }
             JsonValue th;
             th["passed"] = failures.empty();
             if (min_psnr >= 0.0) th["min_psnr"] = min_psnr;
@@ -1154,6 +1281,7 @@ public:
             if (min_q3_frac >= 0.0) th["min_q3_frac"] = min_q3_frac;
             if (min_audio_corr >= -1.0) th["min_audio_corr"] = min_audio_corr;
             if (max_audio_lag >= 0) th["max_audio_lag"] = int64_t(max_audio_lag);
+            if (max_audio_clip >= 0) th["max_audio_clip"] = uint64_t(max_audio_clip);
             th["failures"] = failures;
             if (!failures.empty()) doc["status"] = "failed";
             doc["thresholds"] = std::move(th);
@@ -1207,13 +1335,14 @@ inline int run_inspect_snes_cli(int argc, const char *const *argv) {
 }
 
 inline int run_compare_snes_cli(int argc, const char *const *argv) {
-    std::string dump_dir, port_frames, port_wav, report_path, diff_dir, csv_path;
+    std::string dump_dir, port_frames, port_wav, report_path, diff_dir, csv_path, scenes_path;
     std::vector<std::string> range_specs;
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
     uint32_t audio_first = 0, audio_count = 0, stride = 1, top_diffs = 1;
     bool check_audio = false;
     double min_psnr = -1.0, max_mae = -1.0, min_worst_psnr = -1.0, max_worst_mae = -1.0, min_q3_frac = -1.0, min_audio_corr = -2.0;
     int max_audio_lag = -1;
+    int64_t max_audio_clip = -1;
     auto bad_number = [](const std::string &arg) {
         JsonValue out;
         out["status"] = "error";
@@ -1242,6 +1371,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--port-height" && i + 1 < argc) { if (!parse_u32(argv[++i], port_h) || !port_h) return bad_number(arg); }
         else if (arg == "--port-wav" && i + 1 < argc) { port_wav = argv[++i]; check_audio = true; }
         else if (arg == "--snes-range" && i + 1 < argc) range_specs.push_back(argv[++i]);
+        else if (arg == "--snes-scenes" && i + 1 < argc && scenes_path.empty()) scenes_path = argv[++i];
         else if (arg == "--snes-audio-first" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_first)) return bad_number(arg); }
         else if (arg == "--snes-audio-count" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_count)) return bad_number(arg); }
         else if (arg == "--snes-stride" && i + 1 < argc) { if (!parse_u32(argv[++i], stride) || !stride || stride > 216000) return bad_number(arg); }
@@ -1255,6 +1385,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--min-q3-frac" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_q3_frac, 0.0, 1.0)) return bad_number(arg); }
         else if (arg == "--min-audio-corr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_audio_corr, -1.0, 1.0)) return bad_number(arg); }
         else if (arg == "--max-audio-lag" && i + 1 < argc) { uint32_t lv = 0; if (!parse_u32(argv[++i], lv) || lv > 5) return bad_number(arg); max_audio_lag = static_cast<int>(lv); }
+        else if (arg == "--max-audio-clip" && i + 1 < argc) { uint32_t cv = 0; if (!parse_u32(argv[++i], cv) || cv > 100000000u) return bad_number(arg); max_audio_clip = static_cast<int64_t>(cv); }
         else if (arg == "--report" && i + 1 < argc) report_path = argv[++i];
         else {
             JsonValue out;
@@ -1288,7 +1419,14 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.min_q3_frac = min_q3_frac;
     comp.min_audio_corr = min_audio_corr;
     comp.max_audio_lag = max_audio_lag;
+    comp.max_audio_clip = max_audio_clip;
     std::string err;
+    if (!scenes_path.empty()) {
+        if (!SnesComparator::load_scenes_file(board_path_utf8(scenes_path), comp.default_dump_dir, comp.ranges, err)) {
+            JsonValue out; out["status"] = "error"; out["error"] = err;
+            std::cout << json_canonical(out) << "\n"; return 2;
+        }
+    }
     for (const auto &rs : range_specs) {
         SnesCompareRange r;
         if (!SnesComparator::parse_range_spec(rs, comp.default_dump_dir, r, err)) {
@@ -1296,6 +1434,10 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
             std::cout << json_canonical(out) << "\n"; return 2;
         }
         comp.ranges.push_back(std::move(r));
+    }
+    if (comp.ranges.size() > 128) {
+        JsonValue out; out["status"] = "error"; out["error"] = "maximum 128 SNES ranges";
+        std::cout << json_canonical(out) << "\n"; return 2;
     }
 
     namespace fs = std::filesystem;

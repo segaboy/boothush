@@ -128,7 +128,12 @@ class SnesLiveStream {
                 const auto *pcm = packet.data() + SnesDumpLayout::kFrameBytes;
                 double sum = 0;
                 for (size_t i = 0; i < SnesDumpLayout::kAudioFrameBytes; i += 4) {
-                    const double mono = 0.5 * (detail::read_s16le(pcm+i) + detail::read_s16le(pcm+i+2));
+                    const int32_t li = static_cast<int32_t>(detail::read_s16le(pcm + i));
+                    const int32_t ri = static_cast<int32_t>(detail::read_s16le(pcm + i + 2));
+                    const int32_t mag = std::max(std::abs(li), std::abs(ri));
+                    if (mag > comp.source_audio_peak) comp.source_audio_peak = mag;
+                    if (mag >= 32767) ++comp.source_audio_clipped;
+                    const double mono = 0.5 * (static_cast<double>(li) + static_cast<double>(ri));
                     sum += mono * mono;
                 }
                 comp.source_envelopes.push_back(std::sqrt(sum / SnesDumpLayout::kAudioSamplesPerFrame));

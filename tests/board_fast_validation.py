@@ -274,6 +274,30 @@ class FastValidation(unittest.TestCase):
         q3_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                               "--snes-range", "both:0:0:2", "--min-q3-frac", "0.99", code=1)
         self.assertFalse(q3_fail["thresholds"]["passed"])
+        # Verify --snes-scenes JSON scene matrix (both standalone and guest CLI)
+        scenes_file = self.root / "scenes.json"
+        scenes_file.write_text(json.dumps(dict(
+            schema_version="boothush.snes_scenes.v1",
+            scenes=[
+                dict(name="scene-red", port_first=0, snes_first=1, count=1),
+                dict(name="scene-dim", port_first=1, snes_first=2, count=1, dump_dir="."),
+            ],
+        )), encoding="ascii")
+        sc_cli = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file)
+        self.assertEqual(sorted(sc_cli["segments"].keys()), ["scene-dim", "scene-red"])
+        self.assertEqual(sc_cli["segments"]["scene-dim"]["channel_mae_rgb"], [1.0, 0.0, 0.0])
+        sc_guest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                               "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
+                               "--snes-audio", "--capture-seconds", "1", "--max-audio-clip", "0")
+        self.assertEqual(sorted(sc_guest["snes_comparison"]["segments"].keys()), ["scene-dim", "scene-red"])
+        self.assertEqual(sc_guest["snes_comparison"]["audio"]["port_clipped_samples"], 0)
+        self.assertIn("port_peak_sample", sc_guest["snes_comparison"]["audio"])
+        self.assertIn("snes_peak_sample", sc_guest["snes_comparison"]["audio"])
+        self.assertTrue(sc_guest["snes_comparison"]["thresholds"]["passed"])
+        # Invalid scenes schema rejected
+        bad_scenes = self.root / "bad_scenes.json"
+        bad_scenes.write_text(json.dumps(dict(schema_version="wrong", scenes=[])), encoding="ascii")
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", bad_scenes, code=2)
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -369,7 +393,7 @@ for _ in range(3):
         # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
             dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
-                 expect=dict(status={"$in": ["guest_time_limit", "completed"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
+                 expect=dict(status={"$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
                              ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
                              inspections=[dict(bytes={"$contains": "08", "$len": 4, "$min_len": 2, "$max_len": 6}), dict(bytes={"$ne": "ff"})])),
@@ -501,6 +525,15 @@ for _ in range(3):
         sh_run = self.invoke("--verify-suite", mfpath, "--shard", "2/2")
         self.assertEqual((sh_run["status"], sh_run["passed"], sh_run["shard"]), ("passed", 2, [2, 2]))
         self.invoke("--verify-suite", mfpath, "--list", "--shard", "3/2", code=2)
+        # Verify --max-elapsed-ms wall-clock budget (passing generous budget, failing 1ms budget, rejecting with --list)
+        bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000")
+        self.assertEqual(bud_ok["status"], "passed")
+        self.assertTrue(bud_ok["budget"]["passed"])
+        self.assertEqual(bud_ok["budget"]["max_elapsed_ms"], 60000)
+        bud_fail = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "1", code=1)
+        self.assertEqual(bud_fail["status"], "failed")
+        self.assertFalse(bud_fail["budget"]["passed"])
+        self.invoke("--verify-suite", mfpath, "--list", "--max-elapsed-ms", "5000", code=2)
 
         # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])

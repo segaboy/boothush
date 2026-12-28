@@ -4657,7 +4657,8 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint64_t snes_stride = 0, snes_top_diffs = 0;
     double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_q3_frac = -1.0, snes_min_audio_corr = -2.0;
     int snes_max_audio_lag = -1;
-    std::string idle_labels, rgb_path, dump_dir, snes_report, snes_diff_dir, snes_csv;
+    int64_t snes_max_audio_clip = -1;
+    std::string idle_labels, rgb_path, dump_dir, snes_report, snes_diff_dir, snes_csv, snes_scenes;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
     bool coalesce_polls = false;
@@ -4707,10 +4708,11 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--idle-range" && i + 1 < argc) idle_ranges.emplace_back(argv[++i]);
         else if (arg == "--snes-range" && i + 1 < argc) snes_ranges.emplace_back(argv[++i]);
         else if ((arg == "--idle-labels" || arg == "--video-rgb" || arg == "--compare-snes" ||
-                  arg == "--snes-report" || arg == "--snes-diff-dir" || arg == "--snes-csv") && i + 1 < argc) {
+                  arg == "--snes-report" || arg == "--snes-diff-dir" || arg == "--snes-csv" ||
+                  arg == "--snes-scenes") && i + 1 < argc) {
             auto &value = arg == "--idle-labels" ? idle_labels : arg == "--video-rgb" ? rgb_path :
                           arg == "--compare-snes" ? dump_dir : arg == "--snes-report" ? snes_report :
-                          arg == "--snes-diff-dir" ? snes_diff_dir : snes_csv;
+                          arg == "--snes-diff-dir" ? snes_diff_dir : arg == "--snes-csv" ? snes_csv : snes_scenes;
             if (!value.empty() || !*argv[i+1] || std::string_view(argv[i+1]).starts_with("--")) {
                 print_error_json("invalid_arguments", "supply " + arg + " once with a nonempty path");
                 return 2;
@@ -4760,6 +4762,14 @@ static int run_custom_board(int argc, const char *const *argv) {
                 return 2;
             }
             snes_max_audio_lag = static_cast<int>(lv);
+        }
+        else if (arg == "--max-audio-clip" && i + 1 < argc) {
+            uint64_t cv = 0;
+            if (snes_max_audio_clip >= 0 || !parse_board_number(argv[++i], cv, 100000000ULL)) {
+                print_error_json("invalid_arguments", "supply --max-audio-clip once in 0..100000000");
+                return 2;
+            }
+            snes_max_audio_clip = static_cast<int64_t>(cv);
         }
         else if (arg == "--until-us" && i + 1 < argc) {
             if (until_us || !parse_board_number(argv[++i], until_us, 3600000000ULL) || !until_us) {
@@ -4836,12 +4846,13 @@ static int run_custom_board(int argc, const char *const *argv) {
     if (!video_fps && capture_stream) video_fps = 60;
     if ((rgb_256 && rgb_path.empty()) ||
         (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_diff_dir.empty() || !snes_csv.empty() ||
-                              snes_top_diffs > 0 || !snes_ranges.empty() || snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 ||
+                              !snes_scenes.empty() || snes_top_diffs > 0 || !snes_ranges.empty() ||
+                              snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 ||
                               snes_min_worst_psnr >= 0.0 || snes_max_worst_mae >= 0.0 || snes_min_q3_frac >= 0.0 ||
-                              snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0)) ||
+                              snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0)) ||
         (snes_top_diffs > 0 && snes_diff_dir.empty()) ||
         (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
-        ((snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0) && !snes_audio) ||
+        ((snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0) && !snes_audio) ||
         snes_ranges.size() > 128 || idle_ranges.size() > 512) {
         print_error_json("invalid_arguments", "--video-rgb-256 requires --video-rgb, SNES options require "
                          "--compare-snes at 60 fps and --snes-audio requires audio enabled "
@@ -5039,9 +5050,16 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.min_q3_frac = snes_min_q3_frac;
         comp.min_audio_corr = snes_min_audio_corr;
         comp.max_audio_lag = snes_max_audio_lag;
+        comp.max_audio_clip = snes_max_audio_clip;
         comp.live = live_snes;
         comp.stride = snes_stride ? static_cast<uint32_t>(snes_stride) : 1;
         comp.top_diffs = snes_top_diffs ? static_cast<uint32_t>(snes_top_diffs) : 1;
+        if (!snes_scenes.empty()) {
+            if (!SnesComparator::load_scenes_file(board_path_utf8(snes_scenes), comp.default_dump_dir, comp.ranges, err)) {
+                print_error_json("invalid_snes_range", err);
+                return 2;
+            }
+        }
         for (const auto &spec : snes_ranges) {
             SnesCompareRange range;
             if (!SnesComparator::parse_range_spec(spec, comp.default_dump_dir, range, err)) {
@@ -5049,6 +5067,10 @@ static int run_custom_board(int argc, const char *const *argv) {
                 return 2;
             }
             comp.ranges.push_back(std::move(range));
+        }
+        if (comp.ranges.size() > 128) {
+            print_error_json("invalid_arguments", "maximum 128 SNES ranges");
+            return 2;
         }
         // Sampling starts at 1/60 s and excludes the stop boundary.
         const uint32_t frames = until_us ? uint32_t((until_us * 60 - 1) / 1000000) : 0;
