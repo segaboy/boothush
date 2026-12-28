@@ -108,6 +108,31 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(bmp_raw[54 + 512 * 3:54 + 512 * 3 + 3], bytes((0, 0, 4)))
         self.assertAlmostEqual(report["audio"]["envelope_correlation"], 1)
         self.assertEqual(report["audio"]["frames"], 3)
+        self.assertEqual(report["audio"]["best_lag_frames"], 0)
+        self.assertAlmostEqual(report["audio"]["best_lag_correlation"], 1)
+        self.assertGreater(report["audio"]["port_rms_mean"], 0)
+        self.assertGreater(report["audio"]["snes_rms_mean"], 0)
+        self.assertAlmostEqual(report["audio"]["rms_ratio"], 1.0, places=3)
+        # Verify 1-frame audio lag detection and --max-audio-lag regression gate
+        lag_dir = self.root / "lag_ref"
+        lag_dir.mkdir()
+        (lag_dir / "frames.rgb").write_bytes(RED * 6)
+        (lag_dir / "audio.pcm").write_bytes(b"".join(
+            struct.pack("<hh", v, v) * 735 for v in [0, 100, 1200, 200, 50, 0]))
+        with wave.open(str(lag_dir / "shifted.wav"), "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(b"".join(
+                struct.pack("<h", v) * 735 for v in [0, 0, 100, 1200, 200, 50]))
+        lag_fail = self.invoke("--compare-snes", lag_dir, "--port-frames", "port.rgb",
+                               "--snes-range", "r:0:0:1", "--port-wav", lag_dir / "shifted.wav",
+                               "--max-audio-lag", "0", code=1)
+        self.assertEqual(lag_fail["audio"]["best_lag_frames"], 1)
+        self.assertAlmostEqual(lag_fail["audio"]["best_lag_correlation"], 1.0, places=5)
+        self.assertFalse(lag_fail["thresholds"]["passed"])
+        lag_ok = self.invoke("--compare-snes", lag_dir, "--port-frames", "port.rgb",
+                             "--snes-range", "r:0:0:1", "--port-wav", lag_dir / "shifted.wav",
+                             "--max-audio-lag", "1")
+        self.assertTrue(lag_ok["thresholds"]["passed"])
         for invalid in ["bad:0:2:2", "bad:1:0:2", "bad:0:0:0"]:
             self.assertEqual(self.invoke(*compare, "--snes-range", invalid, code=2)["status"], "error")
         bad = self.root / "bad"
@@ -361,6 +386,46 @@ for _ in range(3):
                          ("3", "1", "1"))
         self.assertIsNotNone(ff_tree.findall("testcase")[1].find("failure"))
         self.assertIsNotNone(ff_tree.findall("testcase")[2].find("skipped"))
+        # Verify --baseline diffing (regressions, fixed, added, removed, timing delta)
+        base_rep = self.root / "baseline_rep.json"
+        base_cases = [
+            dict(name="keep-pass", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+            dict(name="will-regress", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+            dict(name="will-fix", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="completed")),
+            dict(name="will-remove", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+        ]
+        bpath = self.root / "base_suite.json"
+        bpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=base_cases)),
+                         encoding="ascii")
+        self.invoke("--verify-suite", bpath, "--report", base_rep, code=1)
+        cur_cases = [
+            dict(name="keep-pass", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+            dict(name="will-regress", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="completed")),
+            dict(name="will-fix", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+            dict(name="newly-added", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                 expect=dict(status="guest_time_limit")),
+        ]
+        cpath = self.root / "cur_suite.json"
+        cpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=cur_cases)),
+                         encoding="ascii")
+        diff_res = self.invoke("--verify-suite", cpath, "--baseline", base_rep, code=1)
+        self.assertEqual(diff_res["baseline"]["regressions"], ["will-regress"])
+        self.assertEqual(diff_res["baseline"]["fixed"], ["will-fix"])
+        self.assertEqual(diff_res["baseline"]["added"], ["newly-added"])
+        self.assertEqual(diff_res["baseline"]["removed"], ["will-remove"])
+        self.assertIsInstance(diff_res["baseline"]["elapsed_delta_ms"], (int, float))
+        self.assertGreater(diff_res["baseline"]["elapsed_ratio"], 0)
+        # --list cannot be combined with --baseline; invalid baseline fails with exit 2
+        self.invoke("--verify-suite", cpath, "--list", "--baseline", base_rep, code=2)
+        self.invoke("--verify-suite", cpath, "--baseline", mpath, code=2)
+
         # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
         mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),

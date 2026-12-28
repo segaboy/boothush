@@ -114,7 +114,7 @@ class BootHush(CartridgeSDK):
     def compare_snes(self, directory, port_frames, *, port_width=256, port_height=224,
                      snes_ranges=(), port_wav=None, snes_audio_first=0, snes_audio_count=0,
                      snes_diff_dir=None, snes_csv=None, min_psnr=None, max_mae=None,
-                     min_audio_corr=None, report=None, timeout=120):
+                     min_audio_corr=None, max_audio_lag=None, report=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
                 "--port-width", port_width, "--port-height", port_height]
@@ -134,6 +134,8 @@ class BootHush(CartridgeSDK):
             args.extend(("--max-mae", max_mae))
         if min_audio_corr is not None:
             args.extend(("--min-audio-corr", min_audio_corr))
+        if max_audio_lag is not None:
+            args.extend(("--max-audio-lag", max_audio_lag))
         if report is not None:
             args.extend(("--report", report))
         return self._call(*args, timeout=timeout)
@@ -212,7 +214,7 @@ class BootHush(CartridgeSDK):
         return report
 
     def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, repeat=None, fail_fast=False,
-                     list_only=False, report=None, junit=None, timeout=120):
+                     list_only=False, baseline=None, report=None, junit=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
         args = ["--verify-suite", path]
         if jobs is not None:
@@ -227,6 +229,8 @@ class BootHush(CartridgeSDK):
             args.append("--fail-fast")
         if list_only:
             args.append("--list")
+        if baseline is not None:
+            args.extend(("--baseline", baseline))
         if report is not None:
             args.extend(("--report", report))
         if junit is not None:
@@ -234,7 +238,7 @@ class BootHush(CartridgeSDK):
         return self._call(*args, timeout=timeout)
 
     def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, repeat=None, fail_fast=False,
-                     list_only=False, report=None, junit=None, timeout=120):
+                     list_only=False, baseline=None, report=None, junit=None, timeout=120):
         """Run an in-memory sequence of verify-suite case dictionaries."""
         doc = {"schema_version": "boothush.verify_suite.v1", "cases": list(cases)}
         if jobs is not None:
@@ -244,7 +248,7 @@ class BootHush(CartridgeSDK):
             suite_path.write_bytes(_encode(doc))
             return self.verify_suite(
                 suite_path, jobs=jobs, filter=filter, exclude=exclude, repeat=repeat, fail_fast=fail_fast,
-                list_only=list_only, report=report, junit=junit, timeout=timeout,
+                list_only=list_only, baseline=baseline, report=report, junit=junit, timeout=timeout,
             )
 
     def write_machine(self, destination, base, hardware, **options):
@@ -310,7 +314,7 @@ class BootHush(CartridgeSDK):
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
             compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None,
             snes_diff_dir=None, snes_csv=None, min_psnr=None, max_mae=None,
-            min_audio_corr=None, save_file=None, single_steps=False):
+            min_audio_corr=None, max_audio_lag=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -326,6 +330,7 @@ class BootHush(CartridgeSDK):
                             ("--snes-diff-dir", snes_diff_dir), ("--snes-csv", snes_csv),
                             ("--min-psnr", min_psnr), ("--max-mae", max_mae),
                             ("--min-audio-corr", min_audio_corr),
+                            ("--max-audio-lag", max_audio_lag),
                             ("--save-file", save_file)):
             if value is not None:
                 args.extend((flag, value))

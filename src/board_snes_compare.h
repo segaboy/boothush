@@ -79,26 +79,34 @@ inline int16_t read_s16le(const uint8_t *p) {
     return static_cast<int16_t>(uint16_t(p[0]) | (uint16_t(p[1]) << 8));
 }
 
-inline double pearson_corr(const std::vector<double> &a, const std::vector<double> &b) {
+inline double pearson_corr_lag(const std::vector<double> &a, const std::vector<double> &b, int lag) {
     const size_t n = std::min(a.size(), b.size());
-    if (n < 2) return 0.0;
+    const size_t shift = static_cast<size_t>(std::abs(lag));
+    if (n <= shift + 1) return 0.0;
+    const size_t m = n - shift;
+    const size_t a0 = lag > 0 ? shift : 0;
+    const size_t b0 = lag < 0 ? shift : 0;
     double sa = 0.0, sb = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        sa += a[i];
-        sb += b[i];
+    for (size_t i = 0; i < m; ++i) {
+        sa += a[a0 + i];
+        sb += b[b0 + i];
     }
-    const double ma = sa / static_cast<double>(n);
-    const double mb = sb / static_cast<double>(n);
+    const double ma = sa / static_cast<double>(m);
+    const double mb = sb / static_cast<double>(m);
     double num = 0.0, da = 0.0, db = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const double xa = a[i] - ma;
-        const double xb = b[i] - mb;
+    for (size_t i = 0; i < m; ++i) {
+        const double xa = a[a0 + i] - ma;
+        const double xb = b[b0 + i] - mb;
         num += xa * xb;
         da += xa * xa;
         db += xb * xb;
     }
     const double denom = std::sqrt(da * db);
     return denom > 0.0 ? num / denom : 0.0;
+}
+
+inline double pearson_corr(const std::vector<double> &a, const std::vector<double> &b) {
+    return pearson_corr_lag(a, b, 0);
 }
 
 inline std::vector<double> snes_audio_envelopes(const std::filesystem::path &audio_path, uint32_t first_frame,
@@ -512,6 +520,7 @@ public:
     double min_psnr = -1.0;
     double max_mae = -1.0;
     double min_audio_corr = -2.0;
+    int max_audio_lag = -1;
 
     static bool parse_double_opt(const std::string &s, double &out, double lo, double hi) {
         if (s.empty()) return false;
@@ -967,10 +976,36 @@ public:
                     const auto snes_env = live ? source_envelopes : detail::snes_audio_envelopes(
                         ap, audio_first, static_cast<uint32_t>(port_env.size()), aerr);
                     if (!snes_env.empty()) {
+                        const size_t n = std::min(port_env.size(), snes_env.size());
+                        double psum = 0.0, ssum = 0.0;
+                        for (size_t i = 0; i < n; ++i) {
+                            psum += port_env[i];
+                            ssum += snes_env[i];
+                        }
+                        const double pmean = n ? psum / double(n) : 0.0;
+                        const double smean = n ? ssum / double(n) : 0.0;
+                        const double corr0 = detail::pearson_corr_lag(port_env, snes_env, 0);
+                        int best_lag = 0;
+                        double best_corr = corr0;
+                        const int max_search = std::min<int>(5, n > 2 ? static_cast<int>(n - 2) : 0);
+                        for (int d = 1; d <= max_search; ++d) {
+                            for (int lag : {d, -d}) {
+                                const double c = detail::pearson_corr_lag(port_env, snes_env, lag);
+                                if (c > best_corr + 1e-6) {
+                                    best_corr = c;
+                                    best_lag = lag;
+                                }
+                            }
+                        }
                         JsonValue au;
                         au["first_frame"] = uint64_t(audio_first);
                         au["frames"] = uint64_t(snes_env.size());
-                        au["envelope_correlation"] = detail::pearson_corr(port_env, snes_env);
+                        au["envelope_correlation"] = corr0;
+                        au["port_rms_mean"] = pmean;
+                        au["snes_rms_mean"] = smean;
+                        au["rms_ratio"] = smean > 0.0 ? (pmean / smean) : 0.0;
+                        au["best_lag_frames"] = int64_t(best_lag);
+                        au["best_lag_correlation"] = best_corr;
                         doc["audio"] = std::move(au);
                     }
                 }
@@ -984,7 +1019,7 @@ public:
                 aerr = "requested audio range exceeds available audio";
         }
 
-        if (min_psnr >= 0.0 || max_mae >= 0.0 || min_audio_corr >= -1.0) {
+        if (min_psnr >= 0.0 || max_mae >= 0.0 || min_audio_corr >= -1.0 || max_audio_lag >= 0) {
             JsonValue::Array failures;
             for (const auto &[name, seg] : doc.at("segments").as_object()) {
                 if (min_psnr >= 0.0 && seg.at("psnr_db").as_double() < min_psnr) {
@@ -1011,11 +1046,24 @@ public:
                     }
                 }
             }
+            if (max_audio_lag >= 0) {
+                if (!doc.has("audio")) {
+                    failures.emplace_back("audio comparison required for --max-audio-lag");
+                } else {
+                    const int64_t lag = doc.at("audio").at("best_lag_frames").as_int();
+                    if (std::abs(lag) > max_audio_lag) {
+                        std::ostringstream ss;
+                        ss << "audio |best_lag_frames| " << std::abs(lag) << " > max_audio_lag " << max_audio_lag;
+                        failures.emplace_back(ss.str());
+                    }
+                }
+            }
             JsonValue th;
             th["passed"] = failures.empty();
             if (min_psnr >= 0.0) th["min_psnr"] = min_psnr;
             if (max_mae >= 0.0) th["max_mae"] = max_mae;
             if (min_audio_corr >= -1.0) th["min_audio_corr"] = min_audio_corr;
+            if (max_audio_lag >= 0) th["max_audio_lag"] = int64_t(max_audio_lag);
             th["failures"] = failures;
             if (!failures.empty()) doc["status"] = "failed";
             doc["thresholds"] = std::move(th);
@@ -1075,6 +1123,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     uint32_t audio_first = 0, audio_count = 0;
     bool check_audio = false;
     double min_psnr = -1.0, max_mae = -1.0, min_audio_corr = -2.0;
+    int max_audio_lag = -1;
     auto bad_number = [](const std::string &arg) {
         JsonValue out;
         out["status"] = "error";
@@ -1110,6 +1159,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--min-psnr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_psnr, 0.0, 99.0)) return bad_number(arg); }
         else if (arg == "--max-mae" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_mae, 0.0, 255.0)) return bad_number(arg); }
         else if (arg == "--min-audio-corr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_audio_corr, -1.0, 1.0)) return bad_number(arg); }
+        else if (arg == "--max-audio-lag" && i + 1 < argc) { uint32_t lv = 0; if (!parse_u32(argv[++i], lv) || lv > 5) return bad_number(arg); max_audio_lag = static_cast<int>(lv); }
         else if (arg == "--report" && i + 1 < argc) report_path = argv[++i];
         else {
             JsonValue out;
@@ -1137,6 +1187,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.min_psnr = min_psnr;
     comp.max_mae = max_mae;
     comp.min_audio_corr = min_audio_corr;
+    comp.max_audio_lag = max_audio_lag;
     std::string err;
     for (const auto &rs : range_specs) {
         SnesCompareRange r;

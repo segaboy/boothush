@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -305,7 +306,7 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--repeat N] [--fail-fast] [--list] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--repeat N] [--fail-fast] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
@@ -313,7 +314,7 @@ inline int run(int argc, const char *const *argv) {
     uint64_t jobs_val = 0, repeat_val = 1;
     std::string filter_substr, exclude_substr;
     bool fail_fast = false, list_only = false;
-    std::string report_path, junit_path;
+    std::string baseline_path, report_path, junit_path;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--jobs" && i + 1 < argc && !jobs_override) {
@@ -338,6 +339,10 @@ inline int run(int argc, const char *const *argv) {
             fail_fast = true;
         } else if (arg == "--list" && !list_only) {
             list_only = true;
+        } else if (arg == "--baseline" && i + 1 < argc && baseline_path.empty()) {
+            baseline_path = argv[++i];
+            if (baseline_path.empty() || std::string_view(baseline_path).starts_with("--"))
+                throw std::invalid_argument("--baseline requires a nonempty path");
         } else if (arg == "--report" && i + 1 < argc && report_path.empty()) {
             report_path = argv[++i];
             if (report_path.empty() || std::string_view(report_path).starts_with("--"))
@@ -350,8 +355,8 @@ inline int run(int argc, const char *const *argv) {
             throw std::invalid_argument(kUsage);
         }
     }
-    if (list_only && (fail_fast || repeat_override || !junit_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --repeat or --junit");
+    if (list_only && (fail_fast || repeat_override || !junit_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --repeat, --baseline or --junit");
     for (const auto &out_file : {report_path, junit_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -361,10 +366,19 @@ inline int run(int argc, const char *const *argv) {
     }
     const auto start = Clock::now();
     std::string text, error;
-    JsonValue suite;
+    JsonValue suite, baseline_doc;
     if (!read_text_file(suite_file, text, error) || !parse_json(text, suite, error))
         throw std::invalid_argument(error);
     validate(suite);
+    if (!baseline_path.empty()) {
+        std::string btext;
+        if (!read_text_file(baseline_path, btext, error) || !parse_json(btext, baseline_doc, error))
+            throw std::invalid_argument("invalid --baseline report: " + error);
+        if (!baseline_doc.is_object() ||
+            baseline_doc.at("schema_version").as_string() != "boothush.verify_report.v1" ||
+            !baseline_doc.at("cases").is_array())
+            throw std::invalid_argument("--baseline must be a boothush.verify_report.v1 JSON report");
+    }
     const auto &all_cases = suite.at("cases").as_array();
     std::vector<const JsonValue *> selected;
     selected.reserve(all_cases.size());
@@ -470,6 +484,57 @@ inline int run(int argc, const char *const *argv) {
     if (!exclude_substr.empty()) report["exclude"] = exclude_substr;
     report["elapsed_ms"] = total_elapsed_ms;
     report["summary"] = std::move(summary);
+    if (!baseline_path.empty()) {
+        struct BaseCase { bool passed = false, skipped = false; double ms = 0.0; };
+        std::map<std::string, BaseCase> base_map;
+        for (const auto &bc : baseline_doc.at("cases").as_array()) {
+            if (!bc.is_object() || bc.at("name").as_string().empty()) continue;
+            base_map[bc.at("name").as_string()] = {
+                bc.at("passed").as_bool(false),
+                bc.at("skipped").as_bool(false),
+                bc.at("elapsed_ms").as_double(0.0)
+            };
+        }
+        std::set<std::string> seen_now;
+        JsonValue::Array regressions, fixed, added, removed, slowdowns;
+        for (const auto &r : results) {
+            const auto &cname = r.at("name").as_string();
+            seen_now.insert(cname);
+            const bool cur_pass = r.at("passed").as_bool(false);
+            const bool cur_skip = r.at("skipped").as_bool(false);
+            const double cur_ms = r.at("elapsed_ms").as_double(0.0);
+            auto it = base_map.find(cname);
+            if (it == base_map.end()) {
+                added.emplace_back(cname);
+            } else {
+                const auto &bc = it->second;
+                if (bc.passed && !cur_pass && !cur_skip) regressions.emplace_back(cname);
+                else if (!bc.passed && !bc.skipped && cur_pass) fixed.emplace_back(cname);
+                if (!bc.skipped && !cur_skip && bc.ms >= 25.0 && cur_ms > bc.ms * 2.0) {
+                    JsonValue sd;
+                    sd["name"] = cname;
+                    sd["baseline_ms"] = bc.ms;
+                    sd["current_ms"] = cur_ms;
+                    sd["ratio"] = cur_ms / bc.ms;
+                    slowdowns.push_back(std::move(sd));
+                }
+            }
+        }
+        for (const auto &[bname, _] : base_map) {
+            if (!seen_now.contains(bname)) removed.emplace_back(bname);
+        }
+        const double base_elapsed = baseline_doc.at("elapsed_ms").as_double(0.0);
+        JsonValue diff;
+        diff["path"] = baseline_path;
+        diff["regressions"] = std::move(regressions);
+        diff["fixed"] = std::move(fixed);
+        diff["added"] = std::move(added);
+        diff["removed"] = std::move(removed);
+        diff["elapsed_delta_ms"] = total_elapsed_ms - base_elapsed;
+        diff["elapsed_ratio"] = base_elapsed > 0.0 ? (total_elapsed_ms / base_elapsed) : 1.0;
+        diff["slowdowns"] = std::move(slowdowns);
+        report["baseline"] = std::move(diff);
+    }
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
