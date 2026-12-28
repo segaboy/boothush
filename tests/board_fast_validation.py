@@ -269,17 +269,20 @@ class FastValidation(unittest.TestCase):
         worst_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                                "--snes-range", "dim:1:2:1", "--min-worst-psnr", "40",
                                "--max-worst-mae", "1.0", "--max-p95-mae", "1.0",
-                               "--max-diff-frames", "1", "--min-q3-frac", "0.99")
+                               "--max-diff-frames", "1", "--max-channel-err", "1", "--min-q3-frac", "0.99")
         self.assertTrue(worst_ok["thresholds"]["passed"])
         self.assertEqual(worst_ok["segments"]["dim"]["channel_mae_rgb"], [1.0, 0.0, 0.0])
         self.assertEqual(worst_ok["segments"]["dim"]["diff_frames"], 1)
+        self.assertEqual((worst_ok["segments"]["dim"]["port_black_frames"], worst_ok["segments"]["dim"]["snes_black_frames"]), (0, 0))
+        self.assertAlmostEqual(worst_ok["segments"]["dim"]["p50_frame_mae"], 1.0 / 3.0, places=5)
         self.assertEqual(worst_ok["segments"]["dim"]["worst_diff_bbox"], [0, 0, 255, 223])
         self.assertEqual(worst_ok["segments"]["dim"]["top_worst_frames"][0]["diff_bbox"], [0, 0, 255, 223])
-        # --max-diff-frames 0 and tight --max-p95-mae fail cleanly when frame differs
+        # --max-diff-frames 0, --max-channel-err 0 and tight --max-p95-mae fail cleanly when frame differs
         df_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
-                              "--snes-range", "dim:1:2:1", "--max-diff-frames", "0", "--max-p95-mae", "0.1", code=1)
+                              "--snes-range", "dim:1:2:1", "--max-diff-frames", "0", "--max-channel-err", "0",
+                              "--max-p95-mae", "0.1", code=1)
         self.assertFalse(df_fail["thresholds"]["passed"])
-        self.assertEqual(len(df_fail["thresholds"]["failures"]), 2)
+        self.assertEqual(len(df_fail["thresholds"]["failures"]), 3)
         # Verify --snes-roi X:Y:W:H region-of-interest crop and --min-exact-frac
         roi_frame = bytearray(RED)
         # Modify a single 4x4 patch at (16, 20)..(19, 23)
@@ -482,7 +485,7 @@ for _ in range(3):
         # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
             dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
-                 expect=dict(status={"$type": "string", "$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
+                 expect=dict(status={"$type": "string", "$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$not": "error", "$any": ["completed", {"$prefix": "guest_"}], "$all": [{"$prefix": "guest_"}, {"$suffix": "_limit"}], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
                              error={"$exists": False},
                              devices={"$type": "object"},
                              ticks_completed={"$type": "int", "$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
@@ -518,6 +521,8 @@ for _ in range(3):
                          ("passed", 1, 0, "match-", "fail", 2))
         self.assertEqual((filt["cases"][0]["repeats"], filt["cases"][0]["deterministic"]), (2, True))
         self.assertEqual((filt["summary"]["executed"], filt["summary"]["slowest_case"]), (1, "match-ok"))
+        self.assertEqual(filt["summary"]["by_tag"]["smoke"]["passed"], 1)
+        self.assertEqual(filt["summary"]["by_tag"]["fast"]["passed"], 1)
         self.assertGreaterEqual(filt["summary"]["max_ms"], filt["summary"]["min_ms"])
         self.assertEqual(filt, json.loads(rep_out.read_bytes()))
         # --list cannot be combined with --repeat
@@ -526,7 +531,8 @@ for _ in range(3):
         tree = ET.fromstring(junit_out.read_text(encoding="utf-8"))
         self.assertEqual((tree.tag, tree.attrib["tests"], tree.attrib["failures"], tree.attrib["skipped"]),
                          ("testsuite", "1", "0", "0"))
-        self.assertEqual(tree.find("testcase").attrib["name"], "match-ok")
+        self.assertEqual((tree.find("testcase").attrib["name"], tree.find("testcase").attrib["classname"]),
+                         ("match-ok", "smoke"))
         # Refusing to overwrite existing --report or --junit
         self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--report", rep_out, code=2)
         self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--junit", junit_out, code=2)
@@ -660,6 +666,13 @@ for _ in range(3):
                         expect=dict(status="guest_time_limit", ticks_completed={"$type": "string"}))])), encoding="ascii")
         tb_res = self.invoke("--verify-suite", type_bad, code=1)
         self.assertIn("expected JSON type string", tb_res["cases"][0]["errors"][0])
+        not_bad = self.root / "not_bad.json"
+        not_bad.write_text(json.dumps(dict(
+            schema_version="boothush.verify_suite.v1",
+            cases=[dict(name="bad-not", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                        expect=dict(status={"$not": "guest_time_limit"}))])), encoding="ascii")
+        nb_res = self.invoke("--verify-suite", not_bad, code=1)
+        self.assertIn("expected value not to match", nb_res["cases"][0]["errors"][0])
 
         # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])

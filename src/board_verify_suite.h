@@ -193,6 +193,24 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 }
             }
             if (!matched) return path + ": no element matched $some " + json_canonical(rhs);
+        } else if (op == "$not") {
+            if (mismatch(actual, rhs, path).empty())
+                return path + ": expected value not to match " + json_canonical(rhs);
+        } else if (op == "$any") {
+            if (!rhs.is_array() || rhs.as_array().empty())
+                return path + ": $any requires a non-empty array of matchers";
+            bool matched = false;
+            for (const auto &cand : rhs.as_array()) {
+                if (mismatch(actual, cand, path).empty()) { matched = true; break; }
+            }
+            if (!matched) return path + ": value matched none of $any " + json_canonical(rhs);
+        } else if (op == "$all") {
+            if (!rhs.is_array() || rhs.as_array().empty())
+                return path + ": $all requires a non-empty array of matchers";
+            for (const auto &cand : rhs.as_array()) {
+                auto err = mismatch(actual, cand, path);
+                if (!err.empty()) return err;
+            }
         } else if (op == "$in" || op == "$not_in") {
             if (!rhs.is_array()) return path + ": " + op + " requires an array of values";
             const auto needle = json_canonical(actual);
@@ -346,8 +364,11 @@ inline std::string format_junit_xml(const JsonValue &report) {
         << "\" time=\"" << total_sec << "\">\n";
     for (const auto &c : cases) {
         const double sec = c.at("elapsed_ms").as_double(0.0) / 1000.0;
-        xml << "  <testcase name=\"" << xml_escape(c.at("name").as_string())
-            << "\" time=\"" << sec << "\"";
+        xml << "  <testcase name=\"" << xml_escape(c.at("name").as_string()) << "\"";
+        if (c.has("tags") && c.at("tags").is_array() && !c.at("tags").as_array().empty()) {
+            xml << " classname=\"" << xml_escape(c.at("tags").as_array()[0].as_string()) << "\"";
+        }
+        xml << " time=\"" << sec << "\"";
         if (c.at("skipped").as_bool(false)) {
             xml << "><skipped/></testcase>\n";
         } else if (!c.at("passed").as_bool(false)) {
@@ -390,6 +411,17 @@ inline std::string format_summary_md(const JsonValue &report) {
         md << "- **Baseline Diff**: regressions=" << bl.at("regressions").as_array().size()
            << ", fixed=" << bl.at("fixed").as_array().size()
            << ", slowdowns=" << bl.at("slowdowns").as_array().size() << "\n";
+    }
+    if (report.has("summary") && report.at("summary").is_object() &&
+        report.at("summary").has("by_tag") && report.at("summary").at("by_tag").is_object()) {
+        md << "\n| Tag | Passed | Failed | Skipped | Total (ms) |\n";
+        md << "| --- | ---: | ---: | ---: | ---: |\n";
+        for (const auto &[tg, stats] : report.at("summary").at("by_tag").as_object()) {
+            md << "| `" << tg << "` | " << stats.at("passed").as_u64(0)
+               << " | " << stats.at("failed").as_u64(0)
+               << " | " << stats.at("skipped").as_u64(0)
+               << " | " << stats.at("total_ms").as_double(0.0) << " |\n";
+        }
     }
     md << "\n| Case | Status | Elapsed (ms) | Notes |\n";
     md << "| --- | --- | ---: | --- |\n";
@@ -668,6 +700,8 @@ inline int run(int argc, const char *const *argv) {
         }
     } // All workers have joined. Emit only the ordered suite report.
     uint64_t passed = 0, skipped = 0;
+    struct TagStats { uint64_t passed = 0, failed = 0, skipped = 0; double total_ms = 0.0; };
+    std::map<std::string, TagStats> by_tag;
     for (size_t i = 0; i < results.size(); ++i) {
         if (results[i].is_null()) {
             JsonValue sk;
@@ -681,6 +715,19 @@ inline int run(int argc, const char *const *argv) {
             ++skipped;
         } else {
             passed += results[i].at("passed").as_bool();
+        }
+        if (selected[i]->has("tags") && selected[i]->at("tags").is_array() && !selected[i]->at("tags").as_array().empty()) {
+            results[i]["tags"] = selected[i]->at("tags");
+            const bool is_sk = results[i].at("skipped").as_bool(false);
+            const bool is_ok = results[i].at("passed").as_bool(false);
+            const double ems = results[i].at("elapsed_ms").as_double(0.0);
+            for (const auto &tv : selected[i]->at("tags").as_array()) {
+                auto &ts = by_tag[tv.as_string()];
+                if (is_sk) ++ts.skipped;
+                else if (is_ok) ++ts.passed;
+                else ++ts.failed;
+                ts.total_ms += ems;
+            }
         }
     }
     const uint64_t failed = results.size() - passed - skipped;
@@ -727,6 +774,18 @@ inline int run(int argc, const char *const *argv) {
             }
             summary["slowest_cases"] = std::move(top);
         }
+    }
+    if (!by_tag.empty()) {
+        JsonValue bt(JsonValue::Object{});
+        for (const auto &[tg, ts] : by_tag) {
+            JsonValue item;
+            item["passed"] = ts.passed;
+            item["failed"] = ts.failed;
+            item["skipped"] = ts.skipped;
+            item["total_ms"] = ts.total_ms;
+            bt[tg] = std::move(item);
+        }
+        summary["by_tag"] = std::move(bt);
     }
     JsonValue report;
     report["schema_version"] = "boothush.verify_report.v1";

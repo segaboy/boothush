@@ -117,7 +117,7 @@ class BootHush(CartridgeSDK):
                      snes_audio_count=0, snes_diff_dir=None, snes_top_diffs=None, snes_csv=None,
                      min_psnr=None, max_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None,
                      min_exact_frac=None, min_q3_frac=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None,
-                     max_audio_lag=None, max_audio_clip=None, max_diff_frames=None,
+                     max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None,
                      report=None, snes_summary_md=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
@@ -152,6 +152,8 @@ class BootHush(CartridgeSDK):
             args.extend(("--max-p95-mae", max_p95_mae))
         if max_diff_frames is not None:
             args.extend(("--max-diff-frames", max_diff_frames))
+        if max_channel_err is not None:
+            args.extend(("--max-channel-err", max_channel_err))
         if min_worst_psnr is not None:
             args.extend(("--min-worst-psnr", min_worst_psnr))
         if max_worst_mae is not None:
@@ -382,7 +384,7 @@ class BootHush(CartridgeSDK):
             snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, min_psnr=None, max_mae=None,
             max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None,
-            max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, save_file=None, single_steps=False):
+            max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -403,7 +405,7 @@ class BootHush(CartridgeSDK):
                             ("--snes-diff-dir", snes_diff_dir), ("--snes-top-diffs", snes_top_diffs),
                             ("--snes-csv", snes_csv),
                             ("--min-psnr", min_psnr), ("--max-mae", max_mae), ("--max-p95-mae", max_p95_mae),
-                            ("--max-diff-frames", max_diff_frames),
+                            ("--max-diff-frames", max_diff_frames), ("--max-channel-err", max_channel_err),
                             ("--min-worst-psnr", min_worst_psnr), ("--max-worst-mae", max_worst_mae),
                             ("--min-exact-frac", min_exact_frac), ("--min-q3-frac", min_q3_frac),
                             ("--min-audio-corr", min_audio_corr),

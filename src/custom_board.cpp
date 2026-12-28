@@ -4657,7 +4657,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint64_t snes_stride = 0, snes_top_diffs = 0;
     double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_max_p95_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_exact_frac = -1.0, snes_min_q3_frac = -1.0, snes_min_audio_corr = -2.0, snes_min_rms_ratio = -1.0, snes_max_rms_ratio = -1.0, snes_max_psnr_drop = -1.0;
     int snes_max_audio_lag = -1;
-    int64_t snes_max_audio_clip = -1, snes_max_diff_frames = -1;
+    int64_t snes_max_audio_clip = -1, snes_max_diff_frames = -1, snes_max_channel_err = -1;
     std::string idle_labels, rgb_path, dump_dir, snes_report, snes_summary_md, snes_diff_dir, snes_csv, snes_scenes, snes_baseline, snes_roi;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
@@ -4748,6 +4748,14 @@ static int run_custom_board(int argc, const char *const *argv) {
                 return 2;
             }
             snes_max_diff_frames = static_cast<int64_t>(dv);
+        }
+        else if (arg == "--max-channel-err" && i + 1 < argc) {
+            uint64_t cv = 0;
+            if (snes_max_channel_err >= 0 || !parse_board_number(argv[++i], cv, 255ULL)) {
+                print_error_json("invalid_arguments", "supply --max-channel-err once in 0..255");
+                return 2;
+            }
+            snes_max_channel_err = static_cast<int64_t>(cv);
         }
         else if (arg == "--min-worst-psnr" && i + 1 < argc) {
             if (snes_min_worst_psnr >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_min_worst_psnr, 0.0, 99.0)) {
@@ -4891,7 +4899,7 @@ static int run_custom_board(int argc, const char *const *argv) {
                               !snes_scenes.empty() || !snes_baseline.empty() || !snes_roi.empty() || snes_top_diffs > 0 || !snes_ranges.empty() ||
                               snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 || snes_max_p95_mae >= 0.0 ||
                               snes_min_worst_psnr >= 0.0 || snes_max_worst_mae >= 0.0 || snes_min_exact_frac >= 0.0 || snes_min_q3_frac >= 0.0 ||
-                              snes_max_psnr_drop >= 0.0 || snes_max_diff_frames >= 0 ||
+                              snes_max_psnr_drop >= 0.0 || snes_max_diff_frames >= 0 || snes_max_channel_err >= 0 ||
                               snes_min_audio_corr >= -1.0 || snes_min_rms_ratio >= 0.0 || snes_max_rms_ratio >= 0.0 ||
                               snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0)) ||
         (snes_max_psnr_drop >= 0.0 && snes_baseline.empty()) ||
@@ -5103,6 +5111,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.max_audio_lag = snes_max_audio_lag;
         comp.max_audio_clip = snes_max_audio_clip;
         comp.max_diff_frames = snes_max_diff_frames;
+        comp.max_channel_err_limit = snes_max_channel_err;
         if (!snes_summary_md.empty()) {
             std::error_code sm_ec;
             if (fs::exists(board_path_utf8(snes_summary_md), sm_ec)) {
