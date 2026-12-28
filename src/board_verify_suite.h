@@ -172,6 +172,30 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             } else {
                 return path + ": $contains_all requires a string or array actual value";
             }
+        } else if (op == "$hex_mask") {
+            if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 3 ||
+                !rhs.as_array()[0].is_int() || !rhs.as_array()[1].is_int() || !rhs.as_array()[2].is_int())
+                return path + ": $hex_mask requires hex string actual and [byte_offset, mask, expected] int array";
+            const int64_t off = rhs.as_array()[0].as_int();
+            const int64_t mask = rhs.as_array()[1].as_int();
+            const int64_t want = rhs.as_array()[2].as_int();
+            const auto &hex = actual.as_string();
+            if (off < 0 || mask < 0 || mask > 255 || want < 0 || want > 255 ||
+                (hex.size() & 1u) != 0 || static_cast<size_t>(off) * 2 + 2 > hex.size())
+                return path + ": $hex_mask offset/bounds out of range for hex string";
+            auto hex_nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hex_nib(hex[static_cast<size_t>(off) * 2]);
+            const int lo = hex_nib(hex[static_cast<size_t>(off) * 2 + 1]);
+            if (hi < 0 || lo < 0) return path + ": $hex_mask encountered non-hex character";
+            const int byte_val = (hi << 4) | lo;
+            if ((byte_val & static_cast<int>(mask)) != static_cast<int>(want))
+                return path + ": byte[" + std::to_string(off) + "]=0x" + hex.substr(static_cast<size_t>(off) * 2, 2) +
+                       " & " + std::to_string(mask) + " != " + std::to_string(want);
         } else if (op == "$len" || op == "$min_len" || op == "$max_len") {
             if (!rhs.is_int() || rhs.as_int() < 0)
                 return path + ": " + op + " requires a non-negative integer";
@@ -471,9 +495,36 @@ inline std::string format_summary_md(const JsonValue &report) {
     return md.str();
 }
 
+inline std::string format_csv(const JsonValue &report) {
+    std::ostringstream csv;
+    csv << std::fixed << std::setprecision(4);
+    csv << "name,status,passed,skipped,exit_code,elapsed_ms,tags\n";
+    auto csv_clean = [](std::string s) {
+        for (char &ch : s) if (ch == ',' || ch == '"' || ch == '\n' || ch == '\r') ch = '_';
+        return s;
+    };
+    for (const auto &c : report.at("cases").as_array()) {
+        std::string tags_joined;
+        if (c.has("tags") && c.at("tags").is_array()) {
+            for (const auto &t : c.at("tags").as_array()) {
+                if (!tags_joined.empty()) tags_joined += ';';
+                tags_joined += csv_clean(t.as_string());
+            }
+        }
+        csv << csv_clean(c.at("name").as_string()) << ','
+            << csv_clean(c.at("status").as_string()) << ','
+            << (c.at("passed").as_bool(false) ? 1 : 0) << ','
+            << (c.at("skipped").as_bool(false) ? 1 : 0) << ','
+            << c.at("exit_code").as_int(0) << ','
+            << c.at("elapsed_ms").as_double(0.0) << ','
+            << tags_joined << '\n';
+    }
+    return csv.str();
+}
+
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
@@ -483,7 +534,7 @@ inline int run(int argc, const char *const *argv) {
     std::string filter_substr, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, excluded_tags;
     bool fail_fast = false, list_only = false;
-    std::string baseline_path, report_path, junit_path, summary_md_path;
+    std::string baseline_path, report_path, junit_path, summary_md_path, csv_path;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--jobs" && i + 1 < argc && !jobs_override) {
@@ -584,6 +635,10 @@ inline int run(int argc, const char *const *argv) {
             summary_md_path = argv[++i];
             if (summary_md_path.empty() || std::string_view(summary_md_path).starts_with("--"))
                 throw std::invalid_argument("--summary-md requires a nonempty path");
+        } else if (arg == "--csv" && i + 1 < argc && csv_path.empty()) {
+            csv_path = argv[++i];
+            if (csv_path.empty() || std::string_view(csv_path).starts_with("--"))
+                throw std::invalid_argument("--csv requires a nonempty path");
         } else {
             throw std::invalid_argument(kUsage);
         }
@@ -593,9 +648,9 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || budget_override || case_budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --case-max-ms, --slowest, --repeat, --baseline, --junit or --summary-md");
-    for (const auto &out_file : {report_path, junit_path, summary_md_path}) {
+    if (list_only && (max_failures > 0 || repeat_override || budget_override || case_budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --case-max-ms, --slowest, --repeat, --baseline, --junit, --summary-md or --csv");
+    for (const auto &out_file : {report_path, junit_path, summary_md_path, csv_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
             if (std::filesystem::exists(board_path_utf8(out_file), ec))
@@ -680,11 +735,22 @@ inline int run(int argc, const char *const *argv) {
     if (list_only) {
         JsonValue::Array names;
         names.reserve(selected.size());
-        for (const auto *c : selected) names.push_back(c->at("name"));
+        std::map<std::string, uint64_t> tag_counts;
+        for (const auto *c : selected) {
+            names.push_back(c->at("name"));
+            if (c->has("tags") && c->at("tags").is_array()) {
+                for (const auto &tv : c->at("tags").as_array()) ++tag_counts[tv.as_string()];
+            }
+        }
         JsonValue listing;
         listing["schema_version"] = "boothush.verify_list.v1";
         listing["status"] = "ok";
         listing["count"] = static_cast<uint64_t>(names.size());
+        if (!tag_counts.empty()) {
+            JsonValue tc(JsonValue::Object{});
+            for (const auto &[tg, cnt] : tag_counts) tc[tg] = cnt;
+            listing["tags_count"] = std::move(tc);
+        }
         if (!only_failed_path.empty()) listing["only_failed"] = only_failed_path;
         if (!filter_substr.empty()) listing["filter"] = filter_substr;
         if (!exclude_substr.empty()) listing["exclude"] = exclude_substr;
@@ -927,6 +993,8 @@ inline int run(int argc, const char *const *argv) {
     if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report), false, error))
         throw std::runtime_error(error);
     if (!summary_md_path.empty() && !write_text_file(summary_md_path, format_summary_md(report), false, error))
+        throw std::runtime_error(error);
+    if (!csv_path.empty() && !write_text_file(csv_path, format_csv(report), false, error))
         throw std::runtime_error(error);
     output() << body;
     return (failed || perf_failed || budget_failed) ? 1 : 0;

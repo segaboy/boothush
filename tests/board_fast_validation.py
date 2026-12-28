@@ -268,21 +268,23 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(len(worst_fail["thresholds"]["failures"]), 2)
         worst_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                                "--snes-range", "dim:1:2:1", "--min-worst-psnr", "40",
-                               "--max-worst-mae", "1.0", "--max-p95-mae", "1.0",
+                               "--max-worst-mae", "1.0", "--max-p50-mae", "1.0", "--max-p95-mae", "1.0",
                                "--max-diff-frames", "1", "--max-channel-err", "1", "--min-q3-frac", "0.99")
         self.assertTrue(worst_ok["thresholds"]["passed"])
         self.assertEqual(worst_ok["segments"]["dim"]["channel_mae_rgb"], [1.0, 0.0, 0.0])
         self.assertEqual(worst_ok["segments"]["dim"]["diff_frames"], 1)
+        self.assertEqual(worst_ok["segments"]["dim"]["best_port_frame"], 1)
+        self.assertAlmostEqual(worst_ok["segments"]["dim"]["min_frame_mae"], 1.0 / 3.0, places=5)
         self.assertEqual((worst_ok["segments"]["dim"]["port_black_frames"], worst_ok["segments"]["dim"]["snes_black_frames"]), (0, 0))
         self.assertAlmostEqual(worst_ok["segments"]["dim"]["p50_frame_mae"], 1.0 / 3.0, places=5)
         self.assertEqual(worst_ok["segments"]["dim"]["worst_diff_bbox"], [0, 0, 255, 223])
         self.assertEqual(worst_ok["segments"]["dim"]["top_worst_frames"][0]["diff_bbox"], [0, 0, 255, 223])
-        # --max-diff-frames 0, --max-channel-err 0 and tight --max-p95-mae fail cleanly when frame differs
+        # --max-diff-frames 0, --max-channel-err 0, --max-p50-mae and --max-p95-mae fail cleanly when frame differs
         df_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                               "--snes-range", "dim:1:2:1", "--max-diff-frames", "0", "--max-channel-err", "0",
-                              "--max-p95-mae", "0.1", code=1)
+                              "--max-p50-mae", "0.1", "--max-p95-mae", "0.1", code=1)
         self.assertFalse(df_fail["thresholds"]["passed"])
-        self.assertEqual(len(df_fail["thresholds"]["failures"]), 3)
+        self.assertEqual(len(df_fail["thresholds"]["failures"]), 4)
         # Verify --snes-roi X:Y:W:H region-of-interest crop and --min-exact-frac
         roi_frame = bytearray(RED)
         # Modify a single 4x4 patch at (16, 20)..(19, 23)
@@ -501,7 +503,7 @@ for _ in range(3):
                              devices={"$type": "object"},
                              ticks_completed={"$type": "int", "$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$type": "number", "$gte": 1}, cycles={"$gt": 0}),
-                             inspections={"$type": "array", "$len": 2, "$every": {"bytes": {"$type": "string", "$min_len": 2}}, "$some": {"bytes": {"$contains": "08"}}})),
+                             inspections={"$type": "array", "$len": 2, "$every": {"bytes": {"$type": "string", "$min_len": 2}}, "$some": {"bytes": {"$contains": "08", "$hex_mask": [1, 8, 8]}}})),
             dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
             dict(name="match-after-fail", tags=["smoke"], argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
@@ -514,6 +516,7 @@ for _ in range(3):
         listed = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-")
         self.assertEqual((listed["schema_version"], listed["count"], listed["cases"]),
                          ("boothush.verify_list.v1", 3, ["match-ok", "match-fail-range", "match-after-fail"]))
+        self.assertEqual(listed["tags_count"], {"fast": 1, "regression": 1, "smoke": 2})
         tagged_list = self.invoke("--verify-suite", mpath, "--list", "--tag", "smoke")
         self.assertEqual((tagged_list["count"], tagged_list["tags"], tagged_list["cases"]),
                          (2, ["smoke"], ["match-ok", "match-after-fail"]))
@@ -638,12 +641,19 @@ for _ in range(3):
         self.invoke("--verify-suite", mfpath, "--list", "--shard", "3/2", code=2)
         # Verify --max-elapsed-ms wall-clock budget, --slowest N ranking, and --summary-md Markdown export
         md_out = self.root / "suite_summary.md"
+        csv_out = self.root / "suite_timings.csv"
         bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000",
-                             "--case-max-ms", "30000", "--slowest", "2", "--summary-md", md_out)
+                             "--case-max-ms", "30000", "--slowest", "2", "--summary-md", md_out, "--csv", csv_out)
         self.assertEqual(bud_ok["status"], "passed")
         self.assertEqual(bud_ok["case_max_ms"], 30000)
         self.assertTrue(bud_ok["budget"]["passed"])
         self.assertEqual(bud_ok["budget"]["max_elapsed_ms"], 60000)
+        csv_lines = csv_out.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(csv_lines), 3)
+        self.assertEqual(csv_lines[0], "name,status,passed,skipped,exit_code,elapsed_ms,tags")
+        self.assertTrue(csv_lines[1].startswith("mf-ok,guest_time_limit,1,0,0,"))
+        self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--csv", csv_out, code=2)
+        self.invoke("--verify-suite", mfpath, "--list", "--csv", self.root / "bad.csv", code=2)
         # Per-case SLA gate (--case-max-ms 1) fails individual slow cases cleanly
         cmax_fail = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--case-max-ms", "1", code=1)
         self.assertEqual(cmax_fail["status"], "failed")
