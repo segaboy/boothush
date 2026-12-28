@@ -255,6 +255,28 @@ class FastValidation(unittest.TestCase):
         top_dir = self.root / "top_diffs"
         top_rep = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                               "--snes-range", "both:0:0:2", "--snes-diff-dir", top_dir, "--snes-top-diffs", "2")
+        self.assertLess(top_rep["segments"]["both"]["luma_correlation"], -0.99)
+        # Verify temporal video luma sync & lag detection (--min-luma-corr / --max-video-lag)
+        luma_dir = self.root / "luma_sync"
+        luma_dir.mkdir(exist_ok=True)
+        black = bytes(256 * 224 * 3)
+        mid_red = bytes((128, 0, 0)) * (256 * 224)
+        (luma_dir / "frames.rgb").write_bytes(black + mid_red + RED + black)
+        sync_port = luma_dir / "sync_port.rgb"
+        sync_port.write_bytes(black + mid_red + RED + black)
+        sync_ok = self.invoke("--compare-snes", luma_dir, "--port-frames", sync_port,
+                              "--snes-range", "fade:0:0:4", "--min-luma-corr", "0.99", "--max-video-lag", "0")
+        self.assertTrue(sync_ok["thresholds"]["passed"])
+        self.assertAlmostEqual(sync_ok["segments"]["fade"]["luma_correlation"], 1.0, places=5)
+        self.assertEqual(sync_ok["segments"]["fade"]["best_luma_lag_frames"], 0)
+        lag_port = luma_dir / "lag_port.rgb"
+        lag_port.write_bytes(black + black + mid_red + RED)
+        lag_fail = self.invoke("--compare-snes", luma_dir, "--port-frames", lag_port,
+                               "--snes-range", "fade:0:0:4", "--min-luma-corr", "0.99", "--max-video-lag", "0", code=1)
+        self.assertFalse(lag_fail["thresholds"]["passed"])
+        self.assertEqual(abs(lag_fail["segments"]["fade"]["best_luma_lag_frames"]), 1)
+        self.assertAlmostEqual(lag_fail["segments"]["fade"]["best_luma_correlation"], 1.0, places=5)
+        self.assertEqual(len(lag_fail["thresholds"]["failures"]), 2)
         tw = top_rep["segments"]["both"]["top_worst_frames"]
         self.assertEqual(len(tw), 2)
         self.assertGreaterEqual(tw[0]["mae"], tw[1]["mae"])
@@ -503,7 +525,7 @@ for _ in range(3):
                              devices={"$type": "object"},
                              ticks_completed={"$type": "int", "$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$type": "number", "$gte": 1}, cycles={"$gt": 0}),
-                             inspections={"$type": "array", "$len": 2, "$every": {"bytes": {"$type": "string", "$min_len": 2}}, "$some": {"bytes": {"$contains": "08", "$hex_mask": [1, 8, 8]}}})),
+                             inspections={"$type": "array", "$len": 2, "$every": {"bytes": {"$type": "string", "$min_len": 2}}, "$some": {"bytes": {"$contains": "08", "$hex_mask": [1, 8, 8], "$hex_u16_be": [0, {"$gte": 520}], "$hex_u16_le": [0, 2050]}}})),
             dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
             dict(name="match-after-fail", tags=["smoke"], argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],

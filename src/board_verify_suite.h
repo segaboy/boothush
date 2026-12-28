@@ -196,6 +196,29 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             if ((byte_val & static_cast<int>(mask)) != static_cast<int>(want))
                 return path + ": byte[" + std::to_string(off) + "]=0x" + hex.substr(static_cast<size_t>(off) * 2, 2) +
                        " & " + std::to_string(mask) + " != " + std::to_string(want);
+        } else if (op == "$hex_u16_be" || op == "$hex_u16_le") {
+            if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
+                return path + ": " + op + " requires hex string actual and [byte_offset, expected_or_matcher] array";
+            const int64_t off = rhs.as_array()[0].as_int();
+            const auto &hex = actual.as_string();
+            if (off < 0 || (hex.size() & 1u) != 0 || static_cast<size_t>(off) * 2 + 4 > hex.size())
+                return path + ": " + op + " offset out of range for hex string";
+            auto hex_nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const size_t base = static_cast<size_t>(off) * 2;
+            const int n0 = hex_nib(hex[base]), n1 = hex_nib(hex[base + 1]),
+                      n2 = hex_nib(hex[base + 2]), n3 = hex_nib(hex[base + 3]);
+            if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0)
+                return path + ": " + op + " encountered non-hex character";
+            const uint64_t b0 = static_cast<uint64_t>((n0 << 4) | n1);
+            const uint64_t b1 = static_cast<uint64_t>((n2 << 4) | n3);
+            const uint64_t word = (op == "$hex_u16_be") ? ((b0 << 8) | b1) : ((b1 << 8) | b0);
+            auto err = mismatch(JsonValue(word), rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
+            if (!err.empty()) return err;
         } else if (op == "$len" || op == "$min_len" || op == "$max_len") {
             if (!rhs.is_int() || rhs.as_int() < 0)
                 return path + ": " + op + " requires a non-negative integer";

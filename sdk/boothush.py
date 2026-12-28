@@ -117,7 +117,7 @@ class BootHush(CartridgeSDK):
                      snes_stride=None, port_wav=None, snes_audio_first=0,
                      snes_audio_count=0, snes_diff_dir=None, snes_top_diffs=None, snes_csv=None,
                      min_psnr=None, max_mae=None, max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None,
-                     min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None,
+                     min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None,
                      max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None,
                      report=None, snes_summary_md=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
@@ -171,6 +171,10 @@ class BootHush(CartridgeSDK):
             args.extend(("--min-q3-frac", min_q3_frac))
         if max_channel_bias is not None:
             args.extend(("--max-channel-bias", max_channel_bias))
+        if min_luma_corr is not None:
+            args.extend(("--min-luma-corr", min_luma_corr))
+        if max_video_lag is not None:
+            args.extend(("--max-video-lag", max_video_lag))
         if min_audio_corr is not None:
             args.extend(("--min-audio-corr", min_audio_corr))
         if min_rms_ratio is not None:
@@ -396,7 +400,7 @@ class BootHush(CartridgeSDK):
             max_psnr_drop=None, max_mae_increase=None, max_audio_corr_drop=None,
             snes_stride=None, snes_audio=False, snes_report=None, snes_summary_md=None,
             snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, min_psnr=None, max_mae=None,
-            max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_audio_corr=None,
+            max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None,
             max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
@@ -425,6 +429,7 @@ class BootHush(CartridgeSDK):
                             ("--min-worst-psnr", min_worst_psnr), ("--max-worst-mae", max_worst_mae),
                             ("--min-exact-frac", min_exact_frac), ("--min-q3-frac", min_q3_frac),
                             ("--max-channel-bias", max_channel_bias),
+                            ("--min-luma-corr", min_luma_corr), ("--max-video-lag", max_video_lag),
                             ("--min-audio-corr", min_audio_corr),
                             ("--min-rms-ratio", min_rms_ratio), ("--max-rms-ratio", max_rms_ratio),
                             ("--max-audio-lag", max_audio_lag),
