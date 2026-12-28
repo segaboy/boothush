@@ -314,12 +314,12 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--repeat N] [--fail-fast | --max-failures N] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, max_fail_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0;
+    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0;
     std::string filter_substr, exclude_substr;
     std::vector<std::string> required_tags;
     bool fail_fast = false, list_only = false;
@@ -355,6 +355,18 @@ inline int run(int argc, const char *const *argv) {
             if (t.empty() || std::string_view(t).starts_with("--") || required_tags.size() >= 16)
                 throw std::invalid_argument("--tag requires a nonempty tag name (at most 16)");
             required_tags.push_back(std::move(t));
+        } else if (arg == "--shard" && i + 1 < argc && !shard_override) {
+            const std::string_view s(argv[++i]);
+            const auto slash = s.find('/');
+            if (slash == std::string_view::npos || slash == 0 || slash + 1 >= s.size())
+                throw std::invalid_argument("--shard requires K/N with 1 <= K <= N <= 64");
+            auto p1 = std::from_chars(s.data(), s.data() + slash, shard_idx);
+            auto p2 = std::from_chars(s.data() + slash + 1, s.data() + s.size(), shard_total);
+            if (p1.ec != std::errc{} || p1.ptr != s.data() + slash ||
+                p2.ec != std::errc{} || p2.ptr != s.data() + s.size() ||
+                shard_idx < 1 || shard_total < 1 || shard_total > 64 || shard_idx > shard_total)
+                throw std::invalid_argument("--shard requires K/N with 1 <= K <= N <= 64");
+            shard_override = true;
         } else if (arg == "--fail-fast" && !fail_fast) {
             fail_fast = true;
         } else if (arg == "--list" && !list_only) {
@@ -424,6 +436,13 @@ inline int run(int argc, const char *const *argv) {
         }
         selected.push_back(&c);
     }
+    if (shard_override) {
+        std::vector<const JsonValue *> sharded;
+        for (size_t i = 0; i < selected.size(); ++i) {
+            if ((i % shard_total) == (shard_idx - 1)) sharded.push_back(selected[i]);
+        }
+        selected = std::move(sharded);
+    }
     if (selected.empty())
         throw std::invalid_argument("no suite cases matched selection");
     if (list_only) {
@@ -440,6 +459,12 @@ inline int run(int argc, const char *const *argv) {
             JsonValue::Array ta;
             for (const auto &rt : required_tags) ta.emplace_back(rt);
             listing["tags"] = std::move(ta);
+        }
+        if (shard_override) {
+            JsonValue::Array sh;
+            sh.emplace_back(shard_idx);
+            sh.emplace_back(shard_total);
+            listing["shard"] = std::move(sh);
         }
         listing["cases"] = std::move(names);
         const std::string body = json_canonical(listing) + "\n";
@@ -527,6 +552,12 @@ inline int run(int argc, const char *const *argv) {
         JsonValue::Array ta;
         for (const auto &rt : required_tags) ta.emplace_back(rt);
         report["tags"] = std::move(ta);
+    }
+    if (shard_override) {
+        JsonValue::Array sh;
+        sh.emplace_back(shard_idx);
+        sh.emplace_back(shard_total);
+        report["shard"] = std::move(sh);
     }
     report["elapsed_ms"] = total_elapsed_ms;
     report["summary"] = std::move(summary);

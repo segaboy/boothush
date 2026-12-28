@@ -260,6 +260,16 @@ class FastValidation(unittest.TestCase):
         self.assertGreaterEqual(tw[0]["mae"], tw[1]["mae"])
         for entry in tw:
             self.assertTrue(Path(entry["diff_bmp"]).is_file())
+        # Verify --min-worst-psnr and --max-worst-mae single-frame spike gates
+        worst_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                                 "--snes-range", "both:0:0:2", "--min-worst-psnr", "30",
+                                 "--max-worst-mae", "10", code=1)
+        self.assertFalse(worst_fail["thresholds"]["passed"])
+        self.assertEqual(len(worst_fail["thresholds"]["failures"]), 2)
+        worst_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                               "--snes-range", "dim:1:2:1", "--min-worst-psnr", "40",
+                               "--max-worst-mae", "1.0")
+        self.assertTrue(worst_ok["thresholds"]["passed"])
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -465,6 +475,14 @@ for _ in range(3):
         self.assertTrue(mf["cases"][3]["skipped"])
         self.invoke("--verify-suite", mfpath, "--fail-fast", "--max-failures", "2", code=2)
         self.invoke("--verify-suite", mfpath, "--list", "--max-failures", "2", code=2)
+        # Verify --shard K/N deterministic partitioning across shards (1/2 + 2/2 == all cases)
+        sh1 = self.invoke("--verify-suite", mfpath, "--list", "--shard", "1/2")
+        sh2 = self.invoke("--verify-suite", mfpath, "--list", "--shard", "2/2")
+        self.assertEqual((sh1["shard"], sh1["cases"]), ([1, 2], ["mf-f1", "mf-f2"]))
+        self.assertEqual((sh2["shard"], sh2["cases"]), ([2, 2], ["mf-ok", "mf-skip"]))
+        sh_run = self.invoke("--verify-suite", mfpath, "--shard", "2/2")
+        self.assertEqual((sh_run["status"], sh_run["passed"], sh_run["shard"]), ("passed", 2, [2, 2]))
+        self.invoke("--verify-suite", mfpath, "--list", "--shard", "3/2", code=2)
 
         # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
