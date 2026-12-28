@@ -112,17 +112,19 @@ class BootHush(CartridgeSDK):
         return self._call(*args, timeout=timeout)
 
     def compare_snes(self, directory, port_frames, *, port_width=256, port_height=224,
-                     snes_ranges=(), snes_scenes=None, snes_baseline=None, max_psnr_drop=None,
+                     snes_ranges=(), snes_roi=None, snes_scenes=None, snes_baseline=None, max_psnr_drop=None,
                      snes_stride=None, port_wav=None, snes_audio_first=0,
                      snes_audio_count=0, snes_diff_dir=None, snes_top_diffs=None, snes_csv=None,
                      min_psnr=None, max_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None,
-                     min_q3_frac=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None,
+                     min_exact_frac=None, min_q3_frac=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None,
                      max_audio_lag=None, max_audio_clip=None, max_diff_frames=None,
                      report=None, snes_summary_md=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
                 "--port-width", port_width, "--port-height", port_height]
         args.extend(_snes_range_args(snes_ranges))
+        if snes_roi is not None:
+            args.extend(("--snes-roi", snes_roi if isinstance(snes_roi, str) else ":".join(map(str, snes_roi))))
         if snes_scenes is not None:
             args.extend(("--snes-scenes", snes_scenes))
         if snes_baseline is not None:
@@ -154,6 +156,8 @@ class BootHush(CartridgeSDK):
             args.extend(("--min-worst-psnr", min_worst_psnr))
         if max_worst_mae is not None:
             args.extend(("--max-worst-mae", max_worst_mae))
+        if min_exact_frac is not None:
+            args.extend(("--min-exact-frac", min_exact_frac))
         if min_q3_frac is not None:
             args.extend(("--min-q3-frac", min_q3_frac))
         if min_audio_corr is not None:
@@ -246,9 +250,9 @@ class BootHush(CartridgeSDK):
         return report
 
     def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
-                     shard=None, repeat=None, fail_fast=False, max_failures=None, max_elapsed_ms=None,
-                     slowest=None, list_only=False, baseline=None, max_slowdown=None, report=None,
-                     junit=None, summary_md=None, timeout=120):
+                     only_failed=None, shard=None, repeat=None, fail_fast=False, max_failures=None,
+                     max_elapsed_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
+                     report=None, junit=None, summary_md=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
         args = ["--verify-suite", path]
         if jobs is not None:
@@ -265,6 +269,8 @@ class BootHush(CartridgeSDK):
             exclude_tags = (exclude_tags,)
         for tag in exclude_tags:
             args.extend(("--exclude-tag", tag))
+        if only_failed is not None:
+            args.extend(("--only-failed", only_failed))
         if shard is not None:
             args.extend(("--shard", shard if isinstance(shard, str) else f"{shard[0]}/{shard[1]}"))
         if repeat is not None:
@@ -292,9 +298,9 @@ class BootHush(CartridgeSDK):
         return self._call(*args, timeout=timeout)
 
     def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
-                     shard=None, repeat=None, fail_fast=False, max_failures=None, max_elapsed_ms=None,
-                     slowest=None, list_only=False, baseline=None, max_slowdown=None, report=None,
-                     junit=None, summary_md=None, timeout=120):
+                     only_failed=None, shard=None, repeat=None, fail_fast=False, max_failures=None,
+                     max_elapsed_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
+                     report=None, junit=None, summary_md=None, timeout=120):
         """Run an in-memory sequence of verify-suite case dictionaries."""
         doc = {"schema_version": "boothush.verify_suite.v1", "cases": list(cases)}
         if jobs is not None:
@@ -304,10 +310,10 @@ class BootHush(CartridgeSDK):
             suite_path.write_bytes(_encode(doc))
             return self.verify_suite(
                 suite_path, jobs=jobs, filter=filter, exclude=exclude, tags=tags, exclude_tags=exclude_tags,
-                shard=shard, repeat=repeat, fail_fast=fail_fast, max_failures=max_failures,
-                max_elapsed_ms=max_elapsed_ms, slowest=slowest, list_only=list_only,
-                baseline=baseline, max_slowdown=max_slowdown, report=report, junit=junit,
-                summary_md=summary_md, timeout=timeout,
+                only_failed=only_failed, shard=shard, repeat=repeat, fail_fast=fail_fast,
+                max_failures=max_failures, max_elapsed_ms=max_elapsed_ms, slowest=slowest,
+                list_only=list_only, baseline=baseline, max_slowdown=max_slowdown, report=report,
+                junit=junit, summary_md=summary_md, timeout=timeout,
             )
 
     def write_machine(self, destination, base, hardware, **options):
@@ -371,10 +377,10 @@ class BootHush(CartridgeSDK):
             capture_seconds=None, strict_full=False, coalesce_polls=False,
             warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
-            compare_snes=None, snes_ranges=(), snes_scenes=None, snes_baseline=None, max_psnr_drop=None,
+            compare_snes=None, snes_ranges=(), snes_roi=None, snes_scenes=None, snes_baseline=None, max_psnr_drop=None,
             snes_stride=None, snes_audio=False, snes_report=None, snes_summary_md=None,
             snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, min_psnr=None, max_mae=None,
-            max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_q3_frac=None, min_audio_corr=None,
+            max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None,
             max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
@@ -384,11 +390,13 @@ class BootHush(CartridgeSDK):
             raise ValueError("ticks must be an integer in 1..2**63-1")
         args = ["--machine", "custom", "--board", machine, "--images", images,
                 "--ticks", ticks, "--timeout-ms", timeout_ms]
+        roi_val = None if snes_roi is None else (snes_roi if isinstance(snes_roi, str) else ":".join(map(str, snes_roi)))
         for flag, value in (("--until-us", until_us), ("--input", replay),
                             ("--evidence", evidence), ("--video-fps", video_fps),
                             ("--capture-seconds", capture_seconds),
                             ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
-                            ("--compare-snes", compare_snes), ("--snes-scenes", snes_scenes),
+                            ("--compare-snes", compare_snes), ("--snes-roi", roi_val),
+                            ("--snes-scenes", snes_scenes),
                             ("--snes-baseline", snes_baseline), ("--max-psnr-drop", max_psnr_drop),
                             ("--snes-stride", snes_stride),
                             ("--snes-report", snes_report), ("--snes-summary-md", snes_summary_md),
@@ -397,7 +405,7 @@ class BootHush(CartridgeSDK):
                             ("--min-psnr", min_psnr), ("--max-mae", max_mae), ("--max-p95-mae", max_p95_mae),
                             ("--max-diff-frames", max_diff_frames),
                             ("--min-worst-psnr", min_worst_psnr), ("--max-worst-mae", max_worst_mae),
-                            ("--min-q3-frac", min_q3_frac),
+                            ("--min-exact-frac", min_exact_frac), ("--min-q3-frac", min_q3_frac),
                             ("--min-audio-corr", min_audio_corr),
                             ("--min-rms-ratio", min_rms_ratio), ("--max-rms-ratio", max_rms_ratio),
                             ("--max-audio-lag", max_audio_lag),

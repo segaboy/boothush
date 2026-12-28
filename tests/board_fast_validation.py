@@ -280,6 +280,44 @@ class FastValidation(unittest.TestCase):
                               "--snes-range", "dim:1:2:1", "--max-diff-frames", "0", "--max-p95-mae", "0.1", code=1)
         self.assertFalse(df_fail["thresholds"]["passed"])
         self.assertEqual(len(df_fail["thresholds"]["failures"]), 2)
+        # Verify --snes-roi X:Y:W:H region-of-interest crop and --min-exact-frac
+        roi_frame = bytearray(RED)
+        # Modify a single 4x4 patch at (16, 20)..(19, 23)
+        for py in range(20, 24):
+            for px in range(16, 20):
+                off = (py * 256 + px) * 3
+                roi_frame[off] = 0
+        roi_port = self.root / "roi_port.rgb"
+        roi_port.write_bytes(bytes(roi_frame))
+        # ROI outside the modified patch is 100% pixel-exact (PSNR 99.0, diff_frames 0)
+        roi_exact = self.invoke("--compare-snes", ".", "--port-frames", roi_port,
+                                "--snes-range", "clean:0:1:1", "--snes-roi", "64:64:32:32",
+                                "--min-exact-frac", "1.0", "--max-diff-frames", "0")
+        self.assertEqual(roi_exact["roi"], [64, 64, 32, 32])
+        self.assertEqual(roi_exact["segments"]["clean"]["diff_frames"], 0)
+        self.assertEqual(roi_exact["segments"]["clean"]["pixel_fraction_exact"], 1.0)
+        self.assertTrue(roi_exact["thresholds"]["passed"])
+        # ROI covering the 4x4 modified patch pinpoints exact screen-space diff_bbox [16, 20, 19, 23]
+        roi_md = self.root / "roi_summary.md"
+        roi_hit = self.invoke("--compare-snes", ".", "--port-frames", roi_port,
+                              "--snes-range", "patch:0:1:1", "--snes-roi", "10:10:32:32",
+                              "--min-exact-frac", "0.95", "--snes-summary-md", roi_md)
+        self.assertEqual(roi_hit["segments"]["patch"]["worst_diff_bbox"], [16, 20, 19, 23])
+        self.assertAlmostEqual(roi_hit["segments"]["patch"]["pixel_fraction_exact"], 1.0 - 16.0 / 1024.0, places=5)
+        self.assertIn("**ROI**: `10:10:32x32`", roi_md.read_text(encoding="utf-8"))
+        # Tight --min-exact-frac fails cleanly when patch differs; out-of-bounds ROI rejected (exit 2)
+        roi_fail = self.invoke("--compare-snes", ".", "--port-frames", roi_port,
+                               "--snes-range", "patch:0:1:1", "--snes-roi", "10:10:32:32",
+                               "--min-exact-frac", "0.99", code=1)
+        self.assertFalse(roi_fail["thresholds"]["passed"])
+        self.invoke("--compare-snes", ".", "--port-frames", roi_port,
+                    "--snes-range", "patch:0:1:1", "--snes-roi", "240:0:32:32", code=2)
+        # Also verify --snes-roi + --min-exact-frac on inline guest board run
+        roi_guest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                                "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:1",
+                                "--snes-roi", "0:0:64:64", "--min-exact-frac", "1.0")
+        self.assertEqual(roi_guest["snes_comparison"]["roi"], [0, 0, 64, 64])
+        self.assertTrue(roi_guest["snes_comparison"]["thresholds"]["passed"])
         q3_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                               "--snes-range", "both:0:0:2", "--min-q3-frac", "0.99", code=1)
         self.assertFalse(q3_fail["thresholds"]["passed"])
@@ -444,11 +482,12 @@ for _ in range(3):
         # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
             dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
-                 expect=dict(status={"$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
+                 expect=dict(status={"$type": "string", "$in": ["guest_time_limit", "completed"], "$not_in": ["error", "timeout"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
                              error={"$exists": False},
-                             ticks_completed={"$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
-                             warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
-                             inspections={"$len": 2, "$every": {"bytes": {"$min_len": 2}}, "$some": {"bytes": {"$contains": "08"}}})),
+                             devices={"$type": "object"},
+                             ticks_completed={"$type": "int", "$exists": True, "$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
+                             warp=dict(jumps={"$type": "number", "$gte": 1}, cycles={"$gt": 0}),
+                             inspections={"$type": "array", "$len": 2, "$every": {"bytes": {"$type": "string", "$min_len": 2}}, "$some": {"bytes": {"$contains": "08"}}})),
             dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
             dict(name="match-after-fail", tags=["smoke"], argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
@@ -601,6 +640,26 @@ for _ in range(3):
         self.assertEqual(bud_fail["status"], "failed")
         self.assertFalse(bud_fail["budget"]["passed"])
         self.invoke("--verify-suite", mfpath, "--list", "--max-elapsed-ms", "5000", code=2)
+        # Verify --only-failed reruns only previously failed cases (and cleanly returns 0 cases on a green report)
+        of_list = self.invoke("--verify-suite", cpath, "--list", "--only-failed", base_rep)
+        self.assertEqual((of_list["count"], of_list["cases"]), (1, ["will-fix"]))
+        of_rerun = self.invoke("--verify-suite", cpath, "--only-failed", base_rep)
+        self.assertEqual((of_rerun["status"], of_rerun["passed"], of_rerun["failed"]), ("passed", 1, 0))
+        self.assertEqual([c["name"] for c in of_rerun["cases"]], ["will-fix"])
+        green_rep = self.root / "green_rep.json"
+        self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--report", green_rep)
+        of_empty = self.invoke("--verify-suite", mfpath, "--only-failed", green_rep)
+        self.assertEqual((of_empty["status"], of_empty["passed"], of_empty["failed"], of_empty["cases"]),
+                         ("passed", 0, 0, []))
+        # Invalid --only-failed report rejected; wrong $type fails cleanly
+        self.invoke("--verify-suite", mfpath, "--only-failed", mpath, code=2)
+        type_bad = self.root / "type_bad.json"
+        type_bad.write_text(json.dumps(dict(
+            schema_version="boothush.verify_suite.v1",
+            cases=[dict(name="bad-type", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                        expect=dict(status="guest_time_limit", ticks_completed={"$type": "string"}))])), encoding="ascii")
+        tb_res = self.invoke("--verify-suite", type_bad, code=1)
+        self.assertIn("expected JSON type string", tb_res["cases"][0]["errors"][0])
 
         # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])

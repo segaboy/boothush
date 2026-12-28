@@ -162,6 +162,19 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
         } else if (op == "$exists") {
             if (!rhs.is_bool()) return path + ": $exists requires a boolean";
             if (!rhs.as_bool()) return path + ": expected field to be absent";
+        } else if (op == "$type") {
+            if (!rhs.is_string()) return path + ": $type requires a type name string";
+            const auto &want = rhs.as_string();
+            bool ok = false;
+            if (want == "null") ok = actual.is_null();
+            else if (want == "bool") ok = actual.is_bool();
+            else if (want == "int") ok = actual.is_int();
+            else if (want == "number") ok = actual.is_number();
+            else if (want == "string") ok = actual.is_string();
+            else if (want == "array") ok = actual.is_array();
+            else if (want == "object") ok = actual.is_object();
+            else return path + ": unknown $type '" + want + "'";
+            if (!ok) return path + ": expected JSON type " + want + ", got " + json_canonical(actual);
         } else if (op == "$every") {
             if (!actual.is_array()) return path + ": $every requires an array actual value";
             const auto &arr = actual.as_array();
@@ -399,14 +412,14 @@ inline std::string format_summary_md(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
     bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false, slowest_override = false;
     uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
-    std::string filter_substr, exclude_substr;
+    std::string filter_substr, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, excluded_tags;
     bool fail_fast = false, list_only = false;
     std::string baseline_path, report_path, junit_path, summary_md_path;
@@ -452,6 +465,10 @@ inline int run(int argc, const char *const *argv) {
             if (t.empty() || std::string_view(t).starts_with("--") || excluded_tags.size() >= 16)
                 throw std::invalid_argument("--exclude-tag requires a nonempty tag name (at most 16)");
             excluded_tags.push_back(std::move(t));
+        } else if (arg == "--only-failed" && i + 1 < argc && only_failed_path.empty()) {
+            only_failed_path = argv[++i];
+            if (only_failed_path.empty() || std::string_view(only_failed_path).starts_with("--"))
+                throw std::invalid_argument("--only-failed requires a nonempty path");
         } else if (arg == "--slowest" && i + 1 < argc && !slowest_override) {
             const std::string_view s(argv[++i]);
             auto parsed = std::from_chars(s.data(), s.data() + s.size(), slowest_n);
@@ -533,11 +550,28 @@ inline int run(int argc, const char *const *argv) {
             !baseline_doc.at("cases").is_array())
             throw std::invalid_argument("--baseline must be a boothush.verify_report.v1 JSON report");
     }
+    std::set<std::string> prev_failed_names;
+    if (!only_failed_path.empty()) {
+        std::string ftext;
+        JsonValue fdoc;
+        if (!read_text_file(only_failed_path, ftext, error) || !parse_json(ftext, fdoc, error))
+            throw std::invalid_argument("invalid --only-failed report: " + error);
+        if (!fdoc.is_object() ||
+            fdoc.at("schema_version").as_string() != "boothush.verify_report.v1" ||
+            !fdoc.at("cases").is_array())
+            throw std::invalid_argument("--only-failed must be a boothush.verify_report.v1 JSON report");
+        for (const auto &fc : fdoc.at("cases").as_array()) {
+            if (!fc.is_object() || fc.at("name").as_string().empty()) continue;
+            if (!fc.at("passed").as_bool(false) && !fc.at("skipped").as_bool(false))
+                prev_failed_names.insert(fc.at("name").as_string());
+        }
+    }
     const auto &all_cases = suite.at("cases").as_array();
     std::vector<const JsonValue *> selected;
     selected.reserve(all_cases.size());
     for (const auto &c : all_cases) {
         const auto &cname = c.at("name").as_string();
+        if (!only_failed_path.empty() && !prev_failed_names.contains(cname)) continue;
         if (!filter_substr.empty() && cname.find(filter_substr) == std::string::npos) continue;
         if (!exclude_substr.empty() && cname.find(exclude_substr) != std::string::npos) continue;
         if (!required_tags.empty()) {
@@ -574,7 +608,7 @@ inline int run(int argc, const char *const *argv) {
         }
         selected = std::move(sharded);
     }
-    if (selected.empty())
+    if (selected.empty() && only_failed_path.empty())
         throw std::invalid_argument("no suite cases matched selection");
     if (list_only) {
         JsonValue::Array names;
@@ -584,6 +618,7 @@ inline int run(int argc, const char *const *argv) {
         listing["schema_version"] = "boothush.verify_list.v1";
         listing["status"] = "ok";
         listing["count"] = static_cast<uint64_t>(names.size());
+        if (!only_failed_path.empty()) listing["only_failed"] = only_failed_path;
         if (!filter_substr.empty()) listing["filter"] = filter_substr;
         if (!exclude_substr.empty()) listing["exclude"] = exclude_substr;
         if (!required_tags.empty()) {
@@ -701,6 +736,7 @@ inline int run(int argc, const char *const *argv) {
     report["failed"] = failed;
     if (skipped) report["skipped"] = skipped;
     if (repeat_val > 1) report["repeat"] = repeat_val;
+    if (!only_failed_path.empty()) report["only_failed"] = only_failed_path;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
     if (!exclude_substr.empty()) report["exclude"] = exclude_substr;
     if (!required_tags.empty()) {
