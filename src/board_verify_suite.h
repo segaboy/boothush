@@ -226,6 +226,26 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 if (!actual.has(kv.as_string()))
                     return path + ": missing required key '" + kv.as_string() + "'";
             }
+        } else if (op == "$hex_eq") {
+            if (!actual.is_string() || !rhs.is_string())
+                return path + ": $hex_eq requires hex string actual and expected values";
+            auto norm_hex = [](const std::string &in, std::string &out) -> bool {
+                out.clear();
+                out.reserve(in.size());
+                for (char c : in) {
+                    if (c == ' ' || c == '_') continue;
+                    if (c >= '0' && c <= '9') out.push_back(c);
+                    else if (c >= 'a' && c <= 'f') out.push_back(c);
+                    else if (c >= 'A' && c <= 'F') out.push_back(static_cast<char>(c - 'A' + 'a'));
+                    else return false;
+                }
+                return (out.size() & 1u) == 0;
+            };
+            std::string na, ne;
+            if (!norm_hex(actual.as_string(), na) || !norm_hex(rhs.as_string(), ne))
+                return path + ": $hex_eq requires even-length hexadecimal strings";
+            if (na != ne)
+                return path + ": expected hex " + ne + ", got " + na;
         } else if (op == "$hex_u8") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
                 return path + ": $hex_u8 requires hex string actual and [byte_offset, expected_or_matcher] array";
@@ -647,12 +667,12 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, budget_override = false, case_budget_override = false, slowest_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, max_elapsed_ms = 0, case_max_ms = 0, slowest_n = 0;
+    bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false, shuffle_override = false, budget_override = false, case_budget_override = false, slowest_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, case_max_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, excluded_tags;
@@ -716,6 +736,12 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || slowest_n < 1 || slowest_n > 64)
                 throw std::invalid_argument("--slowest must be an integer in 1..64");
             slowest_override = true;
+        } else if (arg == "--shuffle" && i + 1 < argc && !shuffle_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), shuffle_seed);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size())
+                throw std::invalid_argument("--shuffle requires a non-negative integer seed");
+            shuffle_override = true;
         } else if (arg == "--shard" && i + 1 < argc && !shard_override) {
             const std::string_view s(argv[++i]);
             const auto slash = s.find('/');
@@ -846,6 +872,20 @@ inline int run(int argc, const char *const *argv) {
         }
         selected.push_back(&c);
     }
+    if (shuffle_override && selected.size() > 1) {
+        uint64_t st = shuffle_seed + 0x9e3779b97f4a7c15ULL;
+        auto next_u64 = [&]() -> uint64_t {
+            st += 0x9e3779b97f4a7c15ULL;
+            uint64_t z = st;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+            return z ^ (z >> 31);
+        };
+        for (size_t i = selected.size() - 1; i > 0; --i) {
+            const size_t j = static_cast<size_t>(next_u64() % (i + 1));
+            std::swap(selected[i], selected[j]);
+        }
+    }
     if (shard_override) {
         std::vector<const JsonValue *> sharded;
         for (size_t i = 0; i < selected.size(); ++i) {
@@ -887,6 +927,7 @@ inline int run(int argc, const char *const *argv) {
             for (const auto &et : excluded_tags) eta.emplace_back(et);
             listing["exclude_tags"] = std::move(eta);
         }
+        if (shuffle_override) listing["shuffle_seed"] = shuffle_seed;
         if (shard_override) {
             JsonValue::Array sh;
             sh.emplace_back(shard_idx);
@@ -1033,6 +1074,7 @@ inline int run(int argc, const char *const *argv) {
         for (const auto &et : excluded_tags) eta.emplace_back(et);
         report["exclude_tags"] = std::move(eta);
     }
+    if (shuffle_override) report["shuffle_seed"] = shuffle_seed;
     if (shard_override) {
         JsonValue::Array sh;
         sh.emplace_back(shard_idx);

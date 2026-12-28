@@ -215,15 +215,26 @@ class FastValidation(unittest.TestCase):
     def test_live_comparison(self):
         csv_path = self.root / "live.csv"
         audio_csv = self.root / "live_audio.csv"
+        live_md = self.root / "live_summary.md"
         manifest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                                "--video-fps", "60", "--video-rgb", "live.rgb", "--video-rgb-256",
                                "--compare-snes", ".", "--snes-range", "red:0:1:2", "--snes-audio",
                                "--min-psnr", "90", "--max-mae", "0.5", "--max-audio-silent-frames", "2",
+                               "--max-audio-p95-rms-diff", "5000", "--snes-summary-md", live_md,
                                "--snes-csv", csv_path, "--snes-audio-csv", audio_csv, "--snes-report", "live.json")
         self.assertEqual((self.root / "live.rgb").read_bytes(), RED * 2)
         report = manifest["snes_comparison"]
         self.assertEqual(report, json.loads((self.root / "live.json").read_bytes()))
         self.assertTrue(report["thresholds"]["passed"])
+        md_live = live_md.read_text(encoding="utf-8")
+        self.assertIn("Luma Corr", md_live)
+        self.assertIn("p95_diff", md_live)
+        self.assertIn("silent", md_live)
+        # Verify --max-audio-p95-rms-diff fails cleanly when threshold is tight
+        p95_fail = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                               "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
+                               "--snes-audio", "--max-audio-p95-rms-diff", "0.01", code=1)
+        self.assertFalse(p95_fail["snes_comparison"]["thresholds"]["passed"])
         self.assertEqual(Path(report["audio"]["audio_csv_path"]), audio_csv)
         self.assertIn("port_silent_frames", report["audio"])
         self.assertIn("worst_audio_frame", report["audio"])
@@ -757,6 +768,7 @@ for _ in range(3):
                 status={"$glob": "guest_*_l?mit"},
                 warp={"$has_keys": ["jumps", "cycles"]},
                 inspections={"$some": dict(bytes={
+                    "$hex_eq": "5044 4F4B",
                     "$hex_u8": [0, 0x50],
                     "$hex_u32_be": [0, 0x50444F4B],
                     "$hex_u32_le": [0, 0x4B4F4450],
@@ -770,8 +782,14 @@ for _ in range(3):
                     "$hex_ascii": [0, 4, {"$prefix": "PD", "$suffix": "OK", "$glob": "P?O*"}],
                 })},
             ))])), encoding="ascii")
-        h32_ok = self.invoke("--verify-suite", hex32_suite)
-        self.assertEqual((h32_ok["status"], h32_ok["passed"]), ("passed", 2))
+        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42")
+        self.assertEqual((h32_ok["status"], h32_ok["passed"], h32_ok["shuffle_seed"]), ("passed", 2, 42))
+        # Verify deterministic --shuffle SEED on --list (same seed == identical permutation)
+        shuf_a = self.invoke("--verify-suite", mfpath, "--list", "--shuffle", "7")
+        shuf_b = self.invoke("--verify-suite", mfpath, "--list", "--shuffle", "7")
+        self.assertEqual(shuf_a["cases"], shuf_b["cases"])
+        self.assertEqual(shuf_a["shuffle_seed"], 7)
+        self.assertEqual(sorted(shuf_a["cases"]), sorted(["mf-f1", "mf-ok", "mf-f2", "mf-skip"]))
         hex32_bad = self.root / "hex32_bad.json"
         hex32_bad.write_text(json.dumps(dict(
             schema_version="boothush.verify_suite.v1",
@@ -779,11 +797,13 @@ for _ in range(3):
                 dict(name="glob-fail", argv=hex32_argv, expect=dict(status={"$glob": "completed*"})),
                 dict(name="keys-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", warp={"$has_keys": ["missing_key"]})),
                 dict(name="ascii-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_ascii": [0, 4, "NOPE"]})})),
+                dict(name="hexeq-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_eq": "dead beef"})})),
             ])), encoding="ascii")
         h32_fail = self.invoke("--verify-suite", hex32_bad, code=1)
         self.assertIn("$glob", h32_fail["cases"][0]["errors"][0])
         self.assertIn("missing required key 'missing_key'", h32_fail["cases"][1]["errors"][0])
         self.assertIn("$hex_ascii", h32_fail["cases"][2]["errors"][0])
+        self.assertIn("dead beef", h32_fail["cases"][3]["errors"][0])
 
         # Forbid --snes-diff-dir, --snes-csv and --snes-audio-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
