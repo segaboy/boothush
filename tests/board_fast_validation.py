@@ -284,10 +284,22 @@ class FastValidation(unittest.TestCase):
                                   "--snes-range", "red:0:1:2", "--snes-stride", "2")
         self.assertEqual(cli_strided["stride"], 2)
         self.assertEqual(cli_strided["segments"]["red"]["frames_compared"], 1)
-        # Verify top_worst_frames and --snes-top-diffs 2 exporting 2 distinct 768x224 diff BMPs
+        # Verify top_worst_frames and --snes-top-diffs 2 exporting 2 distinct 768x224 diff BMPs (+ --snes-diff-scale)
         top_dir = self.root / "top_diffs"
         top_rep = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
-                              "--snes-range", "both:0:0:2", "--snes-diff-dir", top_dir, "--snes-top-diffs", "2")
+                              "--snes-range", "both:0:0:2", "--snes-diff-dir", top_dir, "--snes-top-diffs", "2",
+                              "--snes-diff-scale", "16")
+        self.assertEqual(top_rep["diff_scale"], 16)
+        self.assertEqual(top_rep["segments"]["both"]["exact_frames"], 0)
+        self.assertEqual(top_rep["segments"]["both"]["max_channel_err_port_frame"], 0)
+        # Verify 16x amplification on 1-level red diff frame (port_frame=1, right panel pixel R == 16)
+        dim_bmp = Path(top_rep["segments"]["both"]["top_worst_frames"][1]["diff_bmp"]).read_bytes()
+        self.assertEqual(dim_bmp[54 + 512 * 3 + 2], 16)
+        # Reject out-of-range --snes-diff-scale or missing --snes-diff-dir
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-range", "both:0:0:2",
+                    "--snes-diff-scale", "16", code=2)
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-range", "both:0:0:2",
+                    "--snes-diff-dir", top_dir, "--snes-diff-scale", "17", code=2)
         self.assertLess(top_rep["segments"]["both"]["luma_correlation"], -0.99)
         # Verify temporal video luma sync & lag detection (--min-luma-corr / --max-video-lag)
         luma_dir = self.root / "luma_sync"
@@ -362,6 +374,8 @@ class FastValidation(unittest.TestCase):
                                 "--min-exact-frac", "1.0", "--max-diff-frames", "0")
         self.assertEqual(roi_exact["roi"], [64, 64, 32, 32])
         self.assertEqual(roi_exact["segments"]["clean"]["diff_frames"], 0)
+        self.assertEqual(roi_exact["segments"]["clean"]["exact_frames"], 1)
+        self.assertNotIn("max_channel_err_port_frame", roi_exact["segments"]["clean"])
         self.assertEqual(roi_exact["segments"]["clean"]["pixel_fraction_exact"], 1.0)
         self.assertTrue(roi_exact["thresholds"]["passed"])
         # ROI covering the 4x4 modified patch pinpoints exact screen-space diff_bbox [16, 20, 19, 23]
@@ -705,11 +719,21 @@ for _ in range(3):
         md_out = self.root / "suite_summary.md"
         csv_out = self.root / "suite_timings.csv"
         bud_ok = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-elapsed-ms", "60000",
+                             "--max-total-case-ms", "60000",
                              "--case-max-ms", "30000", "--slowest", "2", "--summary-md", md_out, "--csv", csv_out)
         self.assertEqual(bud_ok["status"], "passed")
         self.assertEqual(bud_ok["case_max_ms"], 30000)
         self.assertTrue(bud_ok["budget"]["passed"])
         self.assertEqual(bud_ok["budget"]["max_elapsed_ms"], 60000)
+        self.assertEqual(bud_ok["budget"]["max_total_case_ms"], 60000)
+        self.assertGreaterEqual(bud_ok["summary"]["p95_ms"], bud_ok["summary"]["mean_ms"] - 1e-6)
+        self.assertGreaterEqual(bud_ok["summary"]["mean_ms"], bud_ok["summary"]["min_ms"] - 1e-6)
+        self.assertLessEqual(bud_ok["summary"]["p95_ms"], bud_ok["summary"]["max_ms"] + 1e-6)
+        cpu_fail = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--max-total-case-ms", "1", code=1)
+        self.assertEqual(cpu_fail["status"], "failed")
+        self.assertFalse(cpu_fail["budget"]["passed"])
+        self.assertEqual(cpu_fail["budget"]["max_total_case_ms"], 1)
+        self.invoke("--verify-suite", mfpath, "--list", "--max-total-case-ms", "5000", code=2)
         csv_lines = csv_out.read_text(encoding="utf-8").strip().splitlines()
         self.assertEqual(len(csv_lines), 3)
         self.assertEqual(csv_lines[0], "name,status,passed,skipped,exit_code,elapsed_ms,tags")
@@ -789,11 +813,14 @@ for _ in range(3):
                     "$hex_ascii": [0, 4, {"$prefix": "PD", "$suffix": "OK", "$glob": "P?O*"}],
                 })},
             ))])), encoding="ascii")
-        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42", "--retries", "2")
+        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42", "--retries", "2", "--fail-on-flaky")
         self.assertEqual((h32_ok["status"], h32_ok["passed"], h32_ok["shuffle_seed"], h32_ok["retries"]), ("passed", 2, 42, 2))
+        self.assertTrue(h32_ok["fail_on_flaky"])
         self.assertEqual(h32_ok["summary"]["flaky_cases"], 0)
         self.assertEqual(h32_ok["cases"][0]["attempts"], 1)
-        # Verify --retries 2 attempts 3 times on persistent failure and rejects conflicts with --repeat / --list
+        # Verify --retries 2 attempts 3 times on persistent failure and rejects conflicts with --repeat / --list / missing --retries
+        self.invoke("--verify-suite", hex32_suite, "--fail-on-flaky", code=2)
+        self.invoke("--verify-suite", hex32_suite, "--retries", "1", "--fail-on-flaky", "--list", code=2)
         self.invoke("--verify-suite", hex32_suite, "--retries", "1", "--repeat", "2", code=2)
         self.invoke("--verify-suite", hex32_suite, "--retries", "1", "--list", code=2)
         # Verify deterministic --shuffle SEED on --list (same seed == identical permutation)

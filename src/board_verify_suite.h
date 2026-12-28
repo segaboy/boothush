@@ -609,9 +609,16 @@ inline std::string format_summary_md(const JsonValue &report) {
     md << "\n";
     if (report.has("budget") && report.at("budget").is_object()) {
         const auto &b = report.at("budget");
-        md << "- **Wall Budget**: " << b.at("actual_elapsed_ms").as_double(0.0)
-           << " / " << b.at("max_elapsed_ms").as_u64(0) << " ms (`"
-           << (b.at("passed").as_bool(false) ? "ok" : "exceeded") << "`)\n";
+        if (b.has("max_elapsed_ms")) {
+            md << "- **Wall Budget**: " << b.at("actual_elapsed_ms").as_double(0.0)
+               << " / " << b.at("max_elapsed_ms").as_u64(0) << " ms (`"
+               << (b.at("actual_elapsed_ms").as_double(0.0) <= double(b.at("max_elapsed_ms").as_u64(0)) ? "ok" : "exceeded") << "`)\n";
+        }
+        if (b.has("max_total_case_ms")) {
+            md << "- **CPU Work Budget**: " << b.at("actual_total_case_ms").as_double(0.0)
+               << " / " << b.at("max_total_case_ms").as_u64(0) << " ms (`"
+               << (b.at("actual_total_case_ms").as_double(0.0) <= double(b.at("max_total_case_ms").as_u64(0)) ? "ok" : "exceeded") << "`)\n";
+        }
     }
     if (report.has("baseline") && report.at("baseline").is_object()) {
         const auto &bl = report.at("baseline");
@@ -678,16 +685,16 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, retries_override = false, max_fail_override = false, shard_override = false, shuffle_override = false, budget_override = false, case_budget_override = false, slowest_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1, retries_val = 0, max_failures = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, case_max_ms = 0, slowest_n = 0;
+    bool jobs_override = false, repeat_override = false, retries_override = false, max_fail_override = false, shard_override = false, shuffle_override = false, budget_override = false, total_case_budget_override = false, case_budget_override = false, slowest_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, retries_val = 0, max_failures = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, max_total_case_ms = 0, case_max_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, excluded_tags;
-    bool fail_fast = false, list_only = false;
+    bool fail_fast = false, fail_on_flaky = false, list_only = false;
     std::string baseline_path, report_path, junit_path, summary_md_path, csv_path;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -721,6 +728,12 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || max_elapsed_ms < 1 || max_elapsed_ms > 3600000)
                 throw std::invalid_argument("--max-elapsed-ms must be an integer in 1..3600000");
             budget_override = true;
+        } else if (arg == "--max-total-case-ms" && i + 1 < argc && !total_case_budget_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), max_total_case_ms);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || max_total_case_ms < 1 || max_total_case_ms > 3600000)
+                throw std::invalid_argument("--max-total-case-ms must be an integer in 1..3600000");
+            total_case_budget_override = true;
         } else if (arg == "--case-max-ms" && i + 1 < argc && !case_budget_override) {
             const std::string_view s(argv[++i]);
             auto parsed = std::from_chars(s.data(), s.data() + s.size(), case_max_ms);
@@ -773,6 +786,8 @@ inline int run(int argc, const char *const *argv) {
             shard_override = true;
         } else if (arg == "--fail-fast" && !fail_fast) {
             fail_fast = true;
+        } else if (arg == "--fail-on-flaky" && !fail_on_flaky) {
+            fail_on_flaky = true;
         } else if (arg == "--list" && !list_only) {
             list_only = true;
         } else if (arg == "--baseline" && i + 1 < argc && baseline_path.empty()) {
@@ -813,11 +828,13 @@ inline int run(int argc, const char *const *argv) {
         throw std::invalid_argument("choose --fail-fast or --max-failures, not both");
     if (repeat_override && retries_override)
         throw std::invalid_argument("choose --repeat or --retries, not both");
+    if (fail_on_flaky && !retries_override)
+        throw std::invalid_argument("--fail-on-flaky requires --retries");
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || retries_override || budget_override || case_budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --case-max-ms, --slowest, --repeat, --retries, --baseline, --junit, --summary-md or --csv");
+    if (list_only && (max_failures > 0 || repeat_override || retries_override || fail_on_flaky || budget_override || total_case_budget_override || case_budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --max-total-case-ms, --case-max-ms, --slowest, --repeat, --retries, --fail-on-flaky, --baseline, --junit, --summary-md or --csv");
     for (const auto &out_file : {report_path, junit_path, summary_md_path, csv_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -1036,8 +1053,12 @@ inline int run(int argc, const char *const *argv) {
     summary["speedup"] = total_elapsed_ms > 0.0 ? (total_case_ms / total_elapsed_ms) : 1.0;
     if (!run_times.empty()) {
         std::sort(run_times.begin(), run_times.end());
+        const size_t p95_idx = std::min(run_times.size() - 1,
+            static_cast<size_t>(std::ceil(0.95 * double(run_times.size()))) - 1);
         summary["min_ms"] = run_times.front();
+        summary["mean_ms"] = total_case_ms / double(run_times.size());
         summary["median_ms"] = run_times[run_times.size() / 2];
+        summary["p95_ms"] = run_times[p95_idx];
         summary["max_ms"] = run_times.back();
         summary["slowest_case"] = slowest_case;
         if (slowest_override) {
@@ -1082,6 +1103,7 @@ inline int run(int argc, const char *const *argv) {
     if (skipped) report["skipped"] = skipped;
     if (repeat_val > 1) report["repeat"] = repeat_val;
     if (retries_val > 0) report["retries"] = retries_val;
+    if (fail_on_flaky) report["fail_on_flaky"] = true;
     if (case_budget_override) report["case_max_ms"] = case_max_ms;
     if (!only_failed_path.empty()) report["only_failed"] = only_failed_path;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
@@ -1164,15 +1186,24 @@ inline int run(int argc, const char *const *argv) {
         report["baseline"] = std::move(diff);
     }
     bool budget_failed = false;
-    if (budget_override) {
-        budget_failed = total_elapsed_ms > static_cast<double>(max_elapsed_ms);
+    if (budget_override || total_case_budget_override) {
+        const bool wall_failed = budget_override && total_elapsed_ms > static_cast<double>(max_elapsed_ms);
+        const bool cpu_failed = total_case_budget_override && total_case_ms > static_cast<double>(max_total_case_ms);
+        budget_failed = wall_failed || cpu_failed;
         JsonValue b;
-        b["max_elapsed_ms"] = max_elapsed_ms;
-        b["actual_elapsed_ms"] = total_elapsed_ms;
+        if (budget_override) {
+            b["max_elapsed_ms"] = max_elapsed_ms;
+            b["actual_elapsed_ms"] = total_elapsed_ms;
+        }
+        if (total_case_budget_override) {
+            b["max_total_case_ms"] = max_total_case_ms;
+            b["actual_total_case_ms"] = total_case_ms;
+        }
         b["passed"] = !budget_failed;
         report["budget"] = std::move(b);
     }
-    if (perf_failed || budget_failed) report["status"] = "failed";
+    const bool flaky_failed = fail_on_flaky && flaky_cases > 0;
+    if (perf_failed || budget_failed || flaky_failed) report["status"] = "failed";
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
@@ -1184,7 +1215,7 @@ inline int run(int argc, const char *const *argv) {
     if (!csv_path.empty() && !write_text_file(csv_path, format_csv(report), false, error))
         throw std::runtime_error(error);
     output() << body;
-    return (failed || perf_failed || budget_failed) ? 1 : 0;
+    return (failed || perf_failed || budget_failed || flaky_failed) ? 1 : 0;
 }
 
 } // namespace boothush::board::verify

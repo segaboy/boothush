@@ -4654,7 +4654,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t video_fps = 0;
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
-    uint64_t snes_stride = 0, snes_top_diffs = 0;
+    uint64_t snes_stride = 0, snes_top_diffs = 0, snes_diff_scale = 0;
     double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_max_p50_mae = -1.0, snes_max_p95_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_exact_frac = -1.0, snes_min_q3_frac = -1.0, snes_max_channel_bias = -1.0, snes_max_luma_diff = -1.0, snes_min_luma_corr = -2.0, snes_min_audio_corr = -2.0, snes_min_rms_ratio = -1.0, snes_max_rms_ratio = -1.0, snes_max_audio_p95_rms_diff = -1.0, snes_max_psnr_drop = -1.0, snes_max_mae_increase = -1.0, snes_max_audio_corr_drop = -1.0;
     int snes_max_video_lag = -1, snes_max_audio_lag = -1;
     int64_t snes_max_audio_clip = -1, snes_max_audio_silent_frames = -1, snes_max_diff_frames = -1, snes_max_channel_err = -1;
@@ -4702,6 +4702,12 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--snes-top-diffs" && i + 1 < argc) {
             if (snes_top_diffs || !parse_board_number(argv[++i], snes_top_diffs, 5) || !snes_top_diffs) {
                 print_error_json("invalid_arguments", "supply --snes-top-diffs once, in 1..5");
+                return 2;
+            }
+        }
+        else if (arg == "--snes-diff-scale" && i + 1 < argc) {
+            if (snes_diff_scale || !parse_board_number(argv[++i], snes_diff_scale, 16) || !snes_diff_scale) {
+                print_error_json("invalid_arguments", "supply --snes-diff-scale once, in 1..16");
                 return 2;
             }
         }
@@ -4954,18 +4960,18 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
     if (!video_fps && capture_stream) video_fps = 60;
     if ((rgb_256 && rgb_path.empty()) ||
-        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_summary_md.empty() || !snes_diff_dir.empty() || !snes_csv.empty() ||
-                              !snes_scenes.empty() || !snes_baseline.empty() || !snes_roi.empty() || snes_top_diffs > 0 || !snes_ranges.empty() ||
+        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_summary_md.empty() || !snes_diff_dir.empty() || !snes_csv.empty() || !snes_audio_csv.empty() ||
+                              !snes_scenes.empty() || !snes_baseline.empty() || !snes_roi.empty() || snes_top_diffs > 0 || snes_diff_scale > 0 || !snes_ranges.empty() ||
                               snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 || snes_max_p50_mae >= 0.0 || snes_max_p95_mae >= 0.0 ||
-                              snes_min_worst_psnr >= 0.0 || snes_max_worst_mae >= 0.0 || snes_min_exact_frac >= 0.0 || snes_min_q3_frac >= 0.0 || snes_max_channel_bias >= 0.0 || snes_min_luma_corr >= -1.0 || snes_max_video_lag >= 0 ||
+                              snes_min_worst_psnr >= 0.0 || snes_max_worst_mae >= 0.0 || snes_min_exact_frac >= 0.0 || snes_min_q3_frac >= 0.0 || snes_max_channel_bias >= 0.0 || snes_max_luma_diff >= 0.0 || snes_min_luma_corr >= -1.0 || snes_max_video_lag >= 0 ||
                               snes_max_psnr_drop >= 0.0 || snes_max_mae_increase >= 0.0 || snes_max_audio_corr_drop >= 0.0 || snes_max_diff_frames >= 0 || snes_max_channel_err >= 0 ||
-                              snes_min_audio_corr >= -1.0 || snes_min_rms_ratio >= 0.0 || snes_max_rms_ratio >= 0.0 ||
-                              snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0)) ||
+                              snes_min_audio_corr >= -1.0 || snes_min_rms_ratio >= 0.0 || snes_max_rms_ratio >= 0.0 || snes_max_audio_p95_rms_diff >= 0.0 ||
+                              snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0 || snes_max_audio_silent_frames >= 0)) ||
         ((snes_max_psnr_drop >= 0.0 || snes_max_mae_increase >= 0.0 || snes_max_audio_corr_drop >= 0.0) && snes_baseline.empty()) ||
         (snes_min_rms_ratio >= 0.0 && snes_max_rms_ratio >= 0.0 && snes_min_rms_ratio > snes_max_rms_ratio) ||
-        (snes_top_diffs > 0 && snes_diff_dir.empty()) ||
+        ((snes_top_diffs > 0 || snes_diff_scale > 0) && snes_diff_dir.empty()) ||
         (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
-        ((snes_min_audio_corr >= -1.0 || snes_min_rms_ratio >= 0.0 || snes_max_rms_ratio >= 0.0 || snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0) && !snes_audio) ||
+        ((snes_min_audio_corr >= -1.0 || snes_min_rms_ratio >= 0.0 || snes_max_rms_ratio >= 0.0 || snes_max_audio_p95_rms_diff >= 0.0 || snes_max_audio_lag >= 0 || snes_max_audio_clip >= 0 || snes_max_audio_silent_frames >= 0) && !snes_audio) ||
         snes_ranges.size() > 128 || idle_ranges.size() > 512) {
         print_error_json("invalid_arguments", "--video-rgb-256 requires --video-rgb, SNES options require "
                          "--compare-snes at 60 fps and --snes-audio requires audio enabled "
@@ -5191,6 +5197,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.live = live_snes;
         comp.stride = snes_stride ? static_cast<uint32_t>(snes_stride) : 1;
         comp.top_diffs = snes_top_diffs ? static_cast<uint32_t>(snes_top_diffs) : 1;
+        comp.diff_scale = snes_diff_scale ? static_cast<uint32_t>(snes_diff_scale) : 4;
         if (!snes_roi.empty()) {
             if (!SnesComparator::parse_roi_spec(snes_roi, comp.roi_x, comp.roi_y, comp.roi_w, comp.roi_h, err)) {
                 print_error_json("invalid_arguments", err);

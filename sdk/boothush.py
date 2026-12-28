@@ -115,10 +115,10 @@ class BootHush(CartridgeSDK):
                      snes_ranges=(), snes_roi=None, snes_scenes=None, snes_baseline=None,
                      max_psnr_drop=None, max_mae_increase=None, max_audio_corr_drop=None,
                      snes_stride=None, port_wav=None, snes_audio_first=0,
-                     snes_audio_count=0, snes_diff_dir=None, snes_top_diffs=None, snes_csv=None,
+                     snes_audio_count=0, snes_diff_dir=None, snes_top_diffs=None, snes_diff_scale=None, snes_csv=None, snes_audio_csv=None,
                      min_psnr=None, max_mae=None, max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None,
-                     min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None,
-                     max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None,
+                     min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, max_luma_diff=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None, max_audio_p95_rms_diff=None,
+                     max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, max_channel_err=None,
                      report=None, snes_summary_md=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
@@ -147,8 +147,12 @@ class BootHush(CartridgeSDK):
             args.extend(("--snes-diff-dir", snes_diff_dir))
         if snes_top_diffs is not None:
             args.extend(("--snes-top-diffs", snes_top_diffs))
+        if snes_diff_scale is not None:
+            args.extend(("--snes-diff-scale", snes_diff_scale))
         if snes_csv is not None:
             args.extend(("--snes-csv", snes_csv))
+        if snes_audio_csv is not None:
+            args.extend(("--snes-audio-csv", snes_audio_csv))
         if min_psnr is not None:
             args.extend(("--min-psnr", min_psnr))
         if max_mae is not None:
@@ -171,6 +175,8 @@ class BootHush(CartridgeSDK):
             args.extend(("--min-q3-frac", min_q3_frac))
         if max_channel_bias is not None:
             args.extend(("--max-channel-bias", max_channel_bias))
+        if max_luma_diff is not None:
+            args.extend(("--max-luma-diff", max_luma_diff))
         if min_luma_corr is not None:
             args.extend(("--min-luma-corr", min_luma_corr))
         if max_video_lag is not None:
@@ -181,10 +187,14 @@ class BootHush(CartridgeSDK):
             args.extend(("--min-rms-ratio", min_rms_ratio))
         if max_rms_ratio is not None:
             args.extend(("--max-rms-ratio", max_rms_ratio))
+        if max_audio_p95_rms_diff is not None:
+            args.extend(("--max-audio-p95-rms-diff", max_audio_p95_rms_diff))
         if max_audio_lag is not None:
             args.extend(("--max-audio-lag", max_audio_lag))
         if max_audio_clip is not None:
             args.extend(("--max-audio-clip", max_audio_clip))
+        if max_audio_silent_frames is not None:
+            args.extend(("--max-audio-silent-frames", max_audio_silent_frames))
         if report is not None:
             args.extend(("--report", report))
         if snes_summary_md is not None:
@@ -265,8 +275,8 @@ class BootHush(CartridgeSDK):
         return report
 
     def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
-                     only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_fast=False, max_failures=None,
-                     max_elapsed_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
+                     only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_on_flaky=False, fail_fast=False, max_failures=None,
+                     max_elapsed_ms=None, max_total_case_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
                      report=None, junit=None, summary_md=None, csv=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
         args = ["--verify-suite", path]
@@ -294,12 +304,16 @@ class BootHush(CartridgeSDK):
             args.extend(("--repeat", repeat))
         if retries is not None:
             args.extend(("--retries", retries))
+        if fail_on_flaky:
+            args.append("--fail-on-flaky")
         if fail_fast:
             args.append("--fail-fast")
         if max_failures is not None:
             args.extend(("--max-failures", max_failures))
         if max_elapsed_ms is not None:
             args.extend(("--max-elapsed-ms", max_elapsed_ms))
+        if max_total_case_ms is not None:
+            args.extend(("--max-total-case-ms", max_total_case_ms))
         if case_max_ms is not None:
             args.extend(("--case-max-ms", case_max_ms))
         if slowest is not None:
@@ -321,8 +335,8 @@ class BootHush(CartridgeSDK):
         return self._call(*args, timeout=timeout)
 
     def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
-                     only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_fast=False, max_failures=None,
-                     max_elapsed_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
+                     only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_on_flaky=False, fail_fast=False, max_failures=None,
+                     max_elapsed_ms=None, max_total_case_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
                      report=None, junit=None, summary_md=None, csv=None, timeout=120):
         """Run an in-memory sequence of verify-suite case dictionaries."""
         doc = {"schema_version": "boothush.verify_suite.v1", "cases": list(cases)}
@@ -333,8 +347,10 @@ class BootHush(CartridgeSDK):
             suite_path.write_bytes(_encode(doc))
             return self.verify_suite(
                 suite_path, jobs=jobs, filter=filter, exclude=exclude, tags=tags, exclude_tags=exclude_tags,
-                only_failed=only_failed, shuffle=shuffle, shard=shard, repeat=repeat, retries=retries, fail_fast=fail_fast,
-                max_failures=max_failures, max_elapsed_ms=max_elapsed_ms, case_max_ms=case_max_ms, slowest=slowest,
+                only_failed=only_failed, shuffle=shuffle, shard=shard, repeat=repeat, retries=retries,
+                fail_on_flaky=fail_on_flaky, fail_fast=fail_fast,
+                max_failures=max_failures, max_elapsed_ms=max_elapsed_ms, max_total_case_ms=max_total_case_ms,
+                case_max_ms=case_max_ms, slowest=slowest,
                 list_only=list_only, baseline=baseline, max_slowdown=max_slowdown, report=report,
                 junit=junit, summary_md=summary_md, csv=csv, timeout=timeout,
             )
@@ -403,7 +419,7 @@ class BootHush(CartridgeSDK):
             compare_snes=None, snes_ranges=(), snes_roi=None, snes_scenes=None, snes_baseline=None,
             max_psnr_drop=None, max_mae_increase=None, max_audio_corr_drop=None,
             snes_stride=None, snes_audio=False, snes_report=None, snes_summary_md=None,
-            snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, max_mae=None,
+            snes_diff_dir=None, snes_top_diffs=None, snes_diff_scale=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, max_mae=None,
             max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, max_luma_diff=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None, max_audio_p95_rms_diff=None,
             max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
@@ -426,6 +442,7 @@ class BootHush(CartridgeSDK):
                             ("--snes-stride", snes_stride),
                             ("--snes-report", snes_report), ("--snes-summary-md", snes_summary_md),
                             ("--snes-diff-dir", snes_diff_dir), ("--snes-top-diffs", snes_top_diffs),
+                            ("--snes-diff-scale", snes_diff_scale),
                             ("--snes-csv", snes_csv), ("--snes-audio-csv", snes_audio_csv),
                             ("--min-psnr", min_psnr), ("--max-mae", max_mae),
                             ("--max-p50-mae", max_p50_mae), ("--max-p95-mae", max_p95_mae),

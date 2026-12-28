@@ -239,15 +239,17 @@ inline std::string sanitize_stem(const std::string &name) {
     return out.empty() ? "segment" : out;
 }
 
-// Write a 768x224 uncompressed 24-bit BMP: [SNES | PORT | 4x amplified abs diff].
+// Write a 768x224 uncompressed 24-bit BMP: [SNES | PORT | diff_scale-amplified abs diff].
 inline bool write_snes_diff_bmp(const std::filesystem::path &path,
-                                const uint8_t *snes_rgb, const uint8_t *port_rgb, std::string &err) {
+                                const uint8_t *snes_rgb, const uint8_t *port_rgb, std::string &err,
+                                uint32_t diff_scale = 4) {
     constexpr uint32_t W = SnesDumpLayout::kWidth;
     constexpr uint32_t H = SnesDumpLayout::kHeight;
     constexpr uint32_t out_w = W * 3;
     constexpr uint32_t row_bytes = out_w * 3; // 2304, already multiple of 4
     constexpr uint32_t img_bytes = row_bytes * H;
     constexpr uint32_t file_bytes = 54 + img_bytes;
+    const int scale = static_cast<int>(std::clamp<uint32_t>(diff_scale, 1, 16));
     uint8_t hdr[54]{};
     hdr[0] = 'B'; hdr[1] = 'M';
     auto put32 = [&](int off, uint32_t v) {
@@ -274,9 +276,9 @@ inline bool write_snes_diff_bmp(const std::filesystem::path &path,
             const size_t o2 = size_t(x + W * 2) * 3;
             row[o0 + 0] = sp[2]; row[o0 + 1] = sp[1]; row[o0 + 2] = sp[0];
             row[o1 + 0] = pp[2]; row[o1 + 1] = pp[1]; row[o1 + 2] = pp[0];
-            const int dr = std::min(255, std::abs(int(pp[0]) - int(sp[0])) * 4);
-            const int dg = std::min(255, std::abs(int(pp[1]) - int(sp[1])) * 4);
-            const int db = std::min(255, std::abs(int(pp[2]) - int(sp[2])) * 4);
+            const int dr = std::min(255, std::abs(int(pp[0]) - int(sp[0])) * scale);
+            const int dg = std::min(255, std::abs(int(pp[1]) - int(sp[1])) * scale);
+            const int db = std::min(255, std::abs(int(pp[2]) - int(sp[2])) * scale);
             row[o2 + 0] = uint8_t(db); row[o2 + 1] = uint8_t(dg); row[o2 + 2] = uint8_t(dr);
         }
         out.write(reinterpret_cast<const char *>(row.data()), static_cast<std::streamsize>(row.size()));
@@ -534,6 +536,7 @@ struct SnesCompareRange {
     uint64_t exact_pixels = 0;
     uint64_t q3_pixels = 0;
     uint32_t max_channel_err = 0;
+    uint32_t max_channel_err_frame = 0;
     uint32_t first_different = UINT32_MAX, worst_frame = 0, best_frame = 0;
     uint64_t worst_abs = 0, worst_sq = 0, best_abs = UINT64_MAX;
     bool worst_has_diff = false;
@@ -566,6 +569,7 @@ public:
     uint32_t roi_w = SnesDumpLayout::kWidth, roi_h = SnesDumpLayout::kHeight;
     uint32_t stride = 1, live_frames = 0;
     uint32_t top_diffs = 1;
+    uint32_t diff_scale = 4;
     std::vector<double> source_envelopes;
     int32_t source_audio_peak = 0;
     uint64_t source_audio_clipped = 0;
@@ -1025,7 +1029,10 @@ public:
             r.exact_pixels += stats.exact_pixels;
             r.q3_pixels += stats.q3_pixels;
             r.frame_maes.push_back(double(stats.abs_err_sum) / frame_bytes_d);
-            r.max_channel_err = std::max(r.max_channel_err, stats.max_channel_err);
+            if (stats.max_channel_err > r.max_channel_err) {
+                r.max_channel_err = stats.max_channel_err;
+                r.max_channel_err_frame = port_frame_idx;
+            }
             const bool frame_has_diff = stats.abs_err_sum > 0;
             if (frame_has_diff) {
                 ++r.diff_frames;
@@ -1135,7 +1142,7 @@ public:
                     rec.snes_rgb.size() != SnesDumpLayout::kFrameBytes) continue;
                 const auto filename = detail::sanitize_stem(r.name) + "_f" + std::to_string(rec.port_frame) + ".bmp";
                 const auto out_path = diff_dir / filename;
-                if (!detail::write_snes_diff_bmp(out_path, rec.snes_rgb.data(), rec.port_rgb.data(), err))
+                if (!detail::write_snes_diff_bmp(out_path, rec.snes_rgb.data(), rec.port_rgb.data(), err, diff_scale))
                     return false;
                 rec.diff_bmp = board_path_text(out_path);
                 if (k == 0) r.worst_diff_bmp = rec.diff_bmp;
@@ -1152,6 +1159,7 @@ public:
         doc["status"] = "ok";
         doc["default_dump_dir"] = board_path_text(default_dump_dir);
         if (!csv_path.empty()) doc["csv_path"] = board_path_text(csv_path);
+        if (!diff_dir.empty()) doc["diff_scale"] = uint64_t(diff_scale);
         if (live) {
             doc["source"] = "stdin-rgb24-s16le";
             doc["timeline_frames"] = uint64_t(live_frames);
@@ -1176,6 +1184,7 @@ public:
             seg["requested_frames"] = uint64_t(r.count);
             seg["frames_compared"] = r.frames_compared;
             seg["diff_frames"] = r.diff_frames;
+            seg["exact_frames"] = r.frames_compared - r.diff_frames;
             seg["port_black_frames"] = r.port_black_frames;
             seg["snes_black_frames"] = r.snes_black_frames;
             if (r.first_different != UINT32_MAX) seg["first_different_port_frame"] = uint64_t(r.first_different);
@@ -1251,6 +1260,7 @@ public:
             bias.emplace_back(pixels ? double(r.signed_b_sum) / double(pixels) : 0.0);
             seg["mean_channel_bias_rgb"] = std::move(bias);
             seg["max_channel_error"] = uint64_t(r.max_channel_err);
+            if (r.max_channel_err > 0) seg["max_channel_err_port_frame"] = uint64_t(r.max_channel_err_frame);
             seg["psnr_db"] = psnr;
             seg["pixel_fraction_exact"] = pixels ? double(r.exact_pixels) / double(pixels) : 0.0;
             seg["pixel_fraction_after_3bit_quantization"] = pixels ? double(r.q3_pixels) / double(pixels) : 0.0;
@@ -1810,7 +1820,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     std::string dump_dir, port_frames, port_wav, report_path, summary_md_path, diff_dir, csv_path, audio_csv_path, scenes_path, baseline_path, roi_spec;
     std::vector<std::string> range_specs;
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
-    uint32_t audio_first = 0, audio_count = 0, stride = 1, top_diffs = 1;
+    uint32_t audio_first = 0, audio_count = 0, stride = 1, top_diffs = 1, diff_scale = 0;
     bool check_audio = false;
     double min_psnr = -1.0, max_mae = -1.0, max_p50_mae = -1.0, max_p95_mae = -1.0, min_worst_psnr = -1.0, max_worst_mae = -1.0, min_exact_frac = -1.0, min_q3_frac = -1.0, max_channel_bias = -1.0, max_luma_diff = -1.0, min_luma_corr = -2.0, min_audio_corr = -2.0, min_rms_ratio = -1.0, max_rms_ratio = -1.0, max_audio_p95_rms_diff = -1.0, max_psnr_drop = -1.0, max_mae_increase = -1.0, max_audio_corr_drop = -1.0;
     int max_video_lag = -1, max_audio_lag = -1;
@@ -1854,6 +1864,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--snes-stride" && i + 1 < argc) { if (!parse_u32(argv[++i], stride) || !stride || stride > 216000) return bad_number(arg); }
         else if (arg == "--snes-diff-dir" && i + 1 < argc) diff_dir = argv[++i];
         else if (arg == "--snes-top-diffs" && i + 1 < argc) { if (!parse_u32(argv[++i], top_diffs) || !top_diffs || top_diffs > 5) return bad_number(arg); }
+        else if (arg == "--snes-diff-scale" && i + 1 < argc) { if (diff_scale || !parse_u32(argv[++i], diff_scale) || !diff_scale || diff_scale > 16) return bad_number(arg); }
         else if (arg == "--snes-csv" && i + 1 < argc) csv_path = argv[++i];
         else if (arg == "--snes-audio-csv" && i + 1 < argc) audio_csv_path = argv[++i];
         else if (arg == "--min-psnr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_psnr, 0.0, 99.0)) return bad_number(arg); }
@@ -1888,6 +1899,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         }
     }
     if (dump_dir.empty() || port_frames.empty() || port_w > 8192 || port_h > 8192 || range_specs.size() > 128 ||
+        (diff_scale > 0 && diff_dir.empty()) ||
         ((max_psnr_drop >= 0.0 || max_mae_increase >= 0.0 || max_audio_corr_drop >= 0.0) && baseline_path.empty()) ||
         (min_rms_ratio >= 0.0 && max_rms_ratio >= 0.0 && min_rms_ratio > max_rms_ratio)) {
         JsonValue out;
@@ -1915,6 +1927,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.audio_count = audio_count;
     comp.stride = stride;
     comp.top_diffs = top_diffs;
+    comp.diff_scale = diff_scale ? diff_scale : 4;
     comp.min_psnr = min_psnr;
     comp.max_mae = max_mae;
     comp.max_p50_mae = max_p50_mae;
