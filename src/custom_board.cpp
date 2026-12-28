@@ -3839,7 +3839,8 @@ public:
             const uint32_t frame_idx = captured_video_frames++;
             const auto requested_ns = next_video_capture_ns;
             next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
-            if (snes_pipe && frame_idx % snes_comparator->stride != 0) continue;
+            if (snes_comparator && snes_comparator->stride > 1 && frame_idx % snes_comparator->stride != 0 &&
+                video_frames_dir.empty() && !video_rgb_out.is_open()) continue;
             auto comp_rgb = render_composited_rgb();
             const uint32_t sw = screen_width();
             const uint32_t sh = screen_height();
@@ -3883,8 +3884,9 @@ public:
                 if (!video_rgb_out) throw EvidenceWriteFailure{video_rgb_path};
             }
             if (snes_pipe) {
-                snes_pipe->submit(frame_idx, sw, sh, std::move(comp_rgb));
-            } else if (snes_comparator &&
+                if (frame_idx % snes_comparator->stride == 0)
+                    snes_pipe->submit(frame_idx, sw, sh, std::move(comp_rgb));
+            } else if (snes_comparator && frame_idx % snes_comparator->stride == 0 &&
                 !snes_comparator->observe_frame(frame_idx, comp_rgb.data(), sw, sh, snes_compare_error)) {
                 throw std::runtime_error(snes_compare_error);
             }
@@ -4801,10 +4803,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     const bool capture_panel = !dashboard_bmp.empty() || !panel_frames.empty();
     const bool capture_stream = !rgb_path.empty() || !dump_dir.empty();
     const bool live_snes = dump_dir == "-";
-    if ((snes_stride && !live_snes) ||
+    if ((snes_stride && dump_dir.empty()) ||
         (live_snes && (!until_us || !rgb_path.empty() || !evidence_dir.empty() || !battery_path.empty() || !save_path.empty()))) {
         print_error_json("invalid_arguments", "--compare-snes - requires --until-us and excludes evidence, RGB files and saves. "
-                         "--snes-stride requires a live source");
+                         "--snes-stride requires --compare-snes");
         return 2;
     }
     if (!video_fps && capture_stream) video_fps = 60;

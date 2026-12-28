@@ -240,6 +240,17 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(len(csv_lines), 3)
         self.assertTrue(csv_lines[0].startswith("segment,port_frame,snes_frame,mae,psnr_db,"))
         self.assertTrue(csv_lines[1].startswith("red,0,1,0.000000,99.000000,"))
+        # Verify offline --snes-stride 2 works on both live machine run & standalone --compare-snes
+        strided = self.invoke(*self.guest(52000), "--warp-idle", "--idle-labels", "labels.json",
+                              "--video-fps", "60", "--compare-snes", ".", "--snes-stride", "2",
+                              "--snes-range", "full:0:0:3", "--snes-audio", "--capture-seconds", "1")
+        self.assertEqual(strided["snes_comparison"]["stride"], 2)
+        self.assertEqual(strided["snes_comparison"]["segments"]["full"]["frames_compared"], 2)
+        self.assertEqual(strided["snes_comparison"]["audio"]["frames"], 3)
+        cli_strided = self.invoke("--compare-snes", ".", "--port-frames", "live.rgb",
+                                  "--snes-range", "red:0:1:2", "--snes-stride", "2")
+        self.assertEqual(cli_strided["stride"], 2)
+        self.assertEqual(cli_strided["segments"]["red"]["frames_compared"], 1)
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -334,23 +345,28 @@ for _ in range(3):
         # Verify tolerance matchers ($gte, $lte, $gt, $lt, $between, $ne, $contains,
         # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
-            dict(name="match-ok", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+            dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status={"$in": ["guest_time_limit", "completed"], "$prefix": "guest_", "$suffix": "_limit"},
                              ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
                              inspections=[dict(bytes={"$contains": "08", "$len": 4}), dict(bytes={"$ne": "ff"})])),
-            dict(name="match-fail-range", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+            dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
-            dict(name="match-after-fail", argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
+            dict(name="match-after-fail", tags=["smoke"], argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit")),
         ]
         mpath = self.root / "matcher_suite.json"
         mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
                          encoding="ascii")
-        # Verify --list with --filter and --exclude enumerates matched cases without executing them
+        # Verify --list with --filter, --exclude and --tag enumerates matched cases without executing them
         listed = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-")
         self.assertEqual((listed["schema_version"], listed["count"], listed["cases"]),
                          ("boothush.verify_list.v1", 3, ["match-ok", "match-fail-range", "match-after-fail"]))
+        tagged_list = self.invoke("--verify-suite", mpath, "--list", "--tag", "smoke")
+        self.assertEqual((tagged_list["count"], tagged_list["tags"], tagged_list["cases"]),
+                         (2, ["smoke"], ["match-ok", "match-after-fail"]))
+        multi_tag = self.invoke("--verify-suite", mpath, "--tag", "smoke", "--tag", "fast")
+        self.assertEqual((multi_tag["status"], multi_tag["passed"], multi_tag["tags"]), ("passed", 1, ["smoke", "fast"]))
         excl = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-", "--exclude", "fail")
         self.assertEqual((excl["count"], excl["exclude"], excl["cases"]), (1, "fail", ["match-ok"]))
         rep_out = self.root / "filtered_report.json"

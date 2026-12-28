@@ -63,10 +63,18 @@ inline void validate(const JsonValue &suite) {
     };
     std::set<std::string> names;
     for (const auto &item : cases) {
-        check_keys(item, {"name", "argv", "expect", "exit_code"});
+        check_keys(item, {"name", "argv", "expect", "exit_code", "tags"});
         const auto &name = item.at("name").as_string();
         if (name.empty() || !names.insert(name).second)
             throw std::invalid_argument("missing or duplicate case name: " + name);
+        if (item.has("tags")) {
+            if (!item.at("tags").is_array() || item.at("tags").as_array().size() > 32)
+                throw std::invalid_argument(name + ": tags must be an array of at most 32 strings");
+            for (const auto &tg : item.at("tags").as_array()) {
+                if (!tg.is_string() || tg.as_string().empty() || tg.as_string().size() > 64)
+                    throw std::invalid_argument(name + ": each tag must be a non-empty string up to 64 bytes");
+            }
+        }
         const auto &exp_status = item.at("expect").at("status");
         const bool ok_status = !exp_status.as_string().empty() ||
             (exp_status.is_object() && !exp_status.as_object().empty() &&
@@ -306,13 +314,14 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--repeat N] [--fail-fast] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--repeat N] [--fail-fast] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
     bool jobs_override = false, repeat_override = false;
     uint64_t jobs_val = 0, repeat_val = 1;
     std::string filter_substr, exclude_substr;
+    std::vector<std::string> required_tags;
     bool fail_fast = false, list_only = false;
     std::string baseline_path, report_path, junit_path;
     for (int i = 3; i < argc; ++i) {
@@ -335,6 +344,11 @@ inline int run(int argc, const char *const *argv) {
         } else if (arg == "--exclude" && i + 1 < argc && exclude_substr.empty()) {
             exclude_substr = argv[++i];
             if (exclude_substr.empty()) throw std::invalid_argument("--exclude requires a nonempty substring");
+        } else if (arg == "--tag" && i + 1 < argc) {
+            std::string t = argv[++i];
+            if (t.empty() || std::string_view(t).starts_with("--") || required_tags.size() >= 16)
+                throw std::invalid_argument("--tag requires a nonempty tag name (at most 16)");
+            required_tags.push_back(std::move(t));
         } else if (arg == "--fail-fast" && !fail_fast) {
             fail_fast = true;
         } else if (arg == "--list" && !list_only) {
@@ -386,6 +400,19 @@ inline int run(int argc, const char *const *argv) {
         const auto &cname = c.at("name").as_string();
         if (!filter_substr.empty() && cname.find(filter_substr) == std::string::npos) continue;
         if (!exclude_substr.empty() && cname.find(exclude_substr) != std::string::npos) continue;
+        if (!required_tags.empty()) {
+            if (!c.has("tags")) continue;
+            const auto &ctags = c.at("tags").as_array();
+            bool has_all = true;
+            for (const auto &rt : required_tags) {
+                if (std::none_of(ctags.begin(), ctags.end(),
+                                 [&](const JsonValue &v) { return v.as_string() == rt; })) {
+                    has_all = false;
+                    break;
+                }
+            }
+            if (!has_all) continue;
+        }
         selected.push_back(&c);
     }
     if (selected.empty())
@@ -400,6 +427,11 @@ inline int run(int argc, const char *const *argv) {
         listing["count"] = static_cast<uint64_t>(names.size());
         if (!filter_substr.empty()) listing["filter"] = filter_substr;
         if (!exclude_substr.empty()) listing["exclude"] = exclude_substr;
+        if (!required_tags.empty()) {
+            JsonValue::Array ta;
+            for (const auto &rt : required_tags) ta.emplace_back(rt);
+            listing["tags"] = std::move(ta);
+        }
         listing["cases"] = std::move(names);
         const std::string body = json_canonical(listing) + "\n";
         if (!report_path.empty() && !write_text_file(report_path, body, false, error))
@@ -482,6 +514,11 @@ inline int run(int argc, const char *const *argv) {
     if (repeat_val > 1) report["repeat"] = repeat_val;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
     if (!exclude_substr.empty()) report["exclude"] = exclude_substr;
+    if (!required_tags.empty()) {
+        JsonValue::Array ta;
+        for (const auto &rt : required_tags) ta.emplace_back(rt);
+        report["tags"] = std::move(ta);
+    }
     report["elapsed_ms"] = total_elapsed_ms;
     report["summary"] = std::move(summary);
     if (!baseline_path.empty()) {

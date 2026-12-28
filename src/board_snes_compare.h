@@ -663,6 +663,11 @@ public:
                 err = "cannot open SNES frames.rgb: " + board_path_text(fp);
                 return false;
             }
+            if (stride > 1 &&
+                ((uint64_t(r.port_first) + stride - 1) / stride) * stride >= uint64_t(r.port_first) + r.count) {
+                err = "range '" + r.name + "' contains no frames matching --snes-stride";
+                return false;
+            }
             r.snes_buf.resize(SnesDumpLayout::kFrameBytes);
             if (r.snes_first > 0) {
                 r.frames_in.seekg(static_cast<std::streamoff>(uint64_t(r.snes_first) * SnesDumpLayout::kFrameBytes),
@@ -885,6 +890,8 @@ public:
         if (live) {
             doc["source"] = "stdin-rgb24-s16le";
             doc["timeline_frames"] = uint64_t(live_frames);
+            doc["stride"] = uint64_t(stride);
+        } else if (stride > 1) {
             doc["stride"] = uint64_t(stride);
         }
         JsonValue segments;
@@ -1120,7 +1127,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     std::string dump_dir, port_frames, port_wav, report_path, diff_dir, csv_path;
     std::vector<std::string> range_specs;
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
-    uint32_t audio_first = 0, audio_count = 0;
+    uint32_t audio_first = 0, audio_count = 0, stride = 1;
     bool check_audio = false;
     double min_psnr = -1.0, max_mae = -1.0, min_audio_corr = -2.0;
     int max_audio_lag = -1;
@@ -1154,6 +1161,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--snes-range" && i + 1 < argc) range_specs.push_back(argv[++i]);
         else if (arg == "--snes-audio-first" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_first)) return bad_number(arg); }
         else if (arg == "--snes-audio-count" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_count)) return bad_number(arg); }
+        else if (arg == "--snes-stride" && i + 1 < argc) { if (!parse_u32(argv[++i], stride) || !stride || stride > 216000) return bad_number(arg); }
         else if (arg == "--snes-diff-dir" && i + 1 < argc) diff_dir = argv[++i];
         else if (arg == "--snes-csv" && i + 1 < argc) csv_path = argv[++i];
         else if (arg == "--min-psnr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_psnr, 0.0, 99.0)) return bad_number(arg); }
@@ -1184,6 +1192,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.compare_audio = check_audio;
     comp.audio_first = audio_first;
     comp.audio_count = audio_count;
+    comp.stride = stride;
     comp.min_psnr = min_psnr;
     comp.max_mae = max_mae;
     comp.min_audio_corr = min_audio_corr;
@@ -1221,16 +1230,18 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     std::ifstream pin(ppath, std::ios::binary);
     std::vector<uint8_t> pbuf(pframe_bytes);
     const uint32_t limit = comp.max_requested_port_frame();
-    for (uint32_t idx = 0; idx < limit; ++idx) {
-        if (!pin.read(reinterpret_cast<char *>(pbuf.data()), static_cast<std::streamsize>(pframe_bytes))) {
-            JsonValue out; out["status"] = "error"; out["error"] = "truncated read on port frames";
-            std::cout << json_canonical(out) << "\n"; return 2;
-        }
+    for (uint32_t idx = 0; idx < limit; idx += stride) {
         bool needed = false;
         for (const auto &r : comp.ranges) {
             if (idx >= r.port_first && idx < r.port_first + r.count) { needed = true; break; }
         }
-        if (needed && !comp.observe_frame(idx, pbuf.data(), port_w, port_h, err)) {
+        if (!needed) continue;
+        pin.seekg(static_cast<std::streamoff>(uint64_t(idx) * pframe_bytes), std::ios::beg);
+        if (!pin.read(reinterpret_cast<char *>(pbuf.data()), static_cast<std::streamsize>(pframe_bytes))) {
+            JsonValue out; out["status"] = "error"; out["error"] = "truncated read on port frames";
+            std::cout << json_canonical(out) << "\n"; return 2;
+        }
+        if (!comp.observe_frame(idx, pbuf.data(), port_w, port_h, err)) {
             JsonValue out; out["status"] = "error"; out["error"] = err;
             std::cout << json_canonical(out) << "\n"; return 2;
         }
