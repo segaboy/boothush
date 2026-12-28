@@ -298,10 +298,17 @@ class FastValidation(unittest.TestCase):
         sync_port = luma_dir / "sync_port.rgb"
         sync_port.write_bytes(black + mid_red + RED + black)
         sync_ok = self.invoke("--compare-snes", luma_dir, "--port-frames", sync_port,
-                              "--snes-range", "fade:0:0:4", "--min-luma-corr", "0.99", "--max-video-lag", "0")
+                              "--snes-range", "fade:0:0:4", "--min-luma-corr", "0.99", "--max-video-lag", "0",
+                              "--max-luma-diff", "0.01")
         self.assertTrue(sync_ok["thresholds"]["passed"])
         self.assertAlmostEqual(sync_ok["segments"]["fade"]["luma_correlation"], 1.0, places=5)
+        self.assertAlmostEqual(sync_ok["segments"]["fade"]["mean_luma_diff"], 0.0, places=5)
+        self.assertGreater(sync_ok["segments"]["fade"]["port_mean_luma"], 0.0)
         self.assertEqual(sync_ok["segments"]["fade"]["best_luma_lag_frames"], 0)
+        ldiff_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                                 "--snes-range", "both:0:0:2", "--max-luma-diff", "1.0", code=1)
+        self.assertFalse(ldiff_fail["thresholds"]["passed"])
+        self.assertIn("mean_luma_diff", ldiff_fail["thresholds"]["failures"][0])
         lag_port = luma_dir / "lag_port.rgb"
         lag_port.write_bytes(black + black + mid_red + RED)
         lag_fail = self.invoke("--compare-snes", luma_dir, "--port-frames", lag_port,
@@ -782,8 +789,13 @@ for _ in range(3):
                     "$hex_ascii": [0, 4, {"$prefix": "PD", "$suffix": "OK", "$glob": "P?O*"}],
                 })},
             ))])), encoding="ascii")
-        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42")
-        self.assertEqual((h32_ok["status"], h32_ok["passed"], h32_ok["shuffle_seed"]), ("passed", 2, 42))
+        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42", "--retries", "2")
+        self.assertEqual((h32_ok["status"], h32_ok["passed"], h32_ok["shuffle_seed"], h32_ok["retries"]), ("passed", 2, 42, 2))
+        self.assertEqual(h32_ok["summary"]["flaky_cases"], 0)
+        self.assertEqual(h32_ok["cases"][0]["attempts"], 1)
+        # Verify --retries 2 attempts 3 times on persistent failure and rejects conflicts with --repeat / --list
+        self.invoke("--verify-suite", hex32_suite, "--retries", "1", "--repeat", "2", code=2)
+        self.invoke("--verify-suite", hex32_suite, "--retries", "1", "--list", code=2)
         # Verify deterministic --shuffle SEED on --list (same seed == identical permutation)
         shuf_a = self.invoke("--verify-suite", mfpath, "--list", "--shuffle", "7")
         shuf_b = self.invoke("--verify-suite", mfpath, "--list", "--shuffle", "7")
@@ -799,7 +811,8 @@ for _ in range(3):
                 dict(name="ascii-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_ascii": [0, 4, "NOPE"]})})),
                 dict(name="hexeq-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_eq": "dead beef"})})),
             ])), encoding="ascii")
-        h32_fail = self.invoke("--verify-suite", hex32_bad, code=1)
+        h32_fail = self.invoke("--verify-suite", hex32_bad, "--retries", "1", code=1)
+        self.assertEqual(h32_fail["cases"][0]["attempts"], 2)
         self.assertIn("$glob", h32_fail["cases"][0]["errors"][0])
         self.assertIn("missing required key 'missing_key'", h32_fail["cases"][1]["errors"][0])
         self.assertIn("$hex_ascii", h32_fail["cases"][2]["errors"][0])

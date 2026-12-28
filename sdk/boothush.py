@@ -265,7 +265,7 @@ class BootHush(CartridgeSDK):
         return report
 
     def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
-                     only_failed=None, shuffle=None, shard=None, repeat=None, fail_fast=False, max_failures=None,
+                     only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_fast=False, max_failures=None,
                      max_elapsed_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
                      report=None, junit=None, summary_md=None, csv=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
@@ -292,6 +292,8 @@ class BootHush(CartridgeSDK):
             args.extend(("--shard", shard if isinstance(shard, str) else f"{shard[0]}/{shard[1]}"))
         if repeat is not None:
             args.extend(("--repeat", repeat))
+        if retries is not None:
+            args.extend(("--retries", retries))
         if fail_fast:
             args.append("--fail-fast")
         if max_failures is not None:
@@ -319,7 +321,7 @@ class BootHush(CartridgeSDK):
         return self._call(*args, timeout=timeout)
 
     def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
-                     only_failed=None, shuffle=None, shard=None, repeat=None, fail_fast=False, max_failures=None,
+                     only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_fast=False, max_failures=None,
                      max_elapsed_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
                      report=None, junit=None, summary_md=None, csv=None, timeout=120):
         """Run an in-memory sequence of verify-suite case dictionaries."""
@@ -331,7 +333,7 @@ class BootHush(CartridgeSDK):
             suite_path.write_bytes(_encode(doc))
             return self.verify_suite(
                 suite_path, jobs=jobs, filter=filter, exclude=exclude, tags=tags, exclude_tags=exclude_tags,
-                only_failed=only_failed, shuffle=shuffle, shard=shard, repeat=repeat, fail_fast=fail_fast,
+                only_failed=only_failed, shuffle=shuffle, shard=shard, repeat=repeat, retries=retries, fail_fast=fail_fast,
                 max_failures=max_failures, max_elapsed_ms=max_elapsed_ms, case_max_ms=case_max_ms, slowest=slowest,
                 list_only=list_only, baseline=baseline, max_slowdown=max_slowdown, report=report,
                 junit=junit, summary_md=summary_md, csv=csv, timeout=timeout,
@@ -402,7 +404,7 @@ class BootHush(CartridgeSDK):
             max_psnr_drop=None, max_mae_increase=None, max_audio_corr_drop=None,
             snes_stride=None, snes_audio=False, snes_report=None, snes_summary_md=None,
             snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, max_mae=None,
-            max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
+            max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, max_luma_diff=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None, max_audio_p95_rms_diff=None,
             max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
@@ -431,6 +433,7 @@ class BootHush(CartridgeSDK):
                             ("--min-worst-psnr", min_worst_psnr), ("--max-worst-mae", max_worst_mae),
                             ("--min-exact-frac", min_exact_frac), ("--min-q3-frac", min_q3_frac),
                             ("--max-channel-bias", max_channel_bias),
+                            ("--max-luma-diff", max_luma_diff),
                             ("--min-luma-corr", min_luma_corr), ("--max-video-lag", max_video_lag),
                             ("--min-audio-corr", min_audio_corr),
                             ("--min-rms-ratio", min_rms_ratio), ("--max-rms-ratio", max_rms_ratio),

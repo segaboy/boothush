@@ -4655,7 +4655,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
     uint64_t snes_stride = 0, snes_top_diffs = 0;
-    double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_max_p50_mae = -1.0, snes_max_p95_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_exact_frac = -1.0, snes_min_q3_frac = -1.0, snes_max_channel_bias = -1.0, snes_min_luma_corr = -2.0, snes_min_audio_corr = -2.0, snes_min_rms_ratio = -1.0, snes_max_rms_ratio = -1.0, snes_max_audio_p95_rms_diff = -1.0, snes_max_psnr_drop = -1.0, snes_max_mae_increase = -1.0, snes_max_audio_corr_drop = -1.0;
+    double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_max_p50_mae = -1.0, snes_max_p95_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_exact_frac = -1.0, snes_min_q3_frac = -1.0, snes_max_channel_bias = -1.0, snes_max_luma_diff = -1.0, snes_min_luma_corr = -2.0, snes_min_audio_corr = -2.0, snes_min_rms_ratio = -1.0, snes_max_rms_ratio = -1.0, snes_max_audio_p95_rms_diff = -1.0, snes_max_psnr_drop = -1.0, snes_max_mae_increase = -1.0, snes_max_audio_corr_drop = -1.0;
     int snes_max_video_lag = -1, snes_max_audio_lag = -1;
     int64_t snes_max_audio_clip = -1, snes_max_audio_silent_frames = -1, snes_max_diff_frames = -1, snes_max_channel_err = -1;
     std::string idle_labels, rgb_path, dump_dir, snes_report, snes_summary_md, snes_diff_dir, snes_csv, snes_audio_csv, snes_scenes, snes_baseline, snes_roi;
@@ -4791,6 +4791,12 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--max-channel-bias" && i + 1 < argc) {
             if (snes_max_channel_bias >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_max_channel_bias, 0.0, 255.0)) {
                 print_error_json("invalid_arguments", "supply --max-channel-bias once in 0..255");
+                return 2;
+            }
+        }
+        else if (arg == "--max-luma-diff" && i + 1 < argc) {
+            if (snes_max_luma_diff >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_max_luma_diff, 0.0, 255.0)) {
+                print_error_json("invalid_arguments", "supply --max-luma-diff once in 0..255");
                 return 2;
             }
         }
@@ -5160,6 +5166,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.min_exact_frac = snes_min_exact_frac;
         comp.min_q3_frac = snes_min_q3_frac;
         comp.max_channel_bias = snes_max_channel_bias;
+        comp.max_luma_diff = snes_max_luma_diff;
         comp.min_luma_corr = snes_min_luma_corr;
         comp.max_video_lag = snes_max_video_lag;
         comp.max_psnr_drop = snes_max_psnr_drop;
