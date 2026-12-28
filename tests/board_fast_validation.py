@@ -251,6 +251,15 @@ class FastValidation(unittest.TestCase):
                                   "--snes-range", "red:0:1:2", "--snes-stride", "2")
         self.assertEqual(cli_strided["stride"], 2)
         self.assertEqual(cli_strided["segments"]["red"]["frames_compared"], 1)
+        # Verify top_worst_frames and --snes-top-diffs 2 exporting 2 distinct 768x224 diff BMPs
+        top_dir = self.root / "top_diffs"
+        top_rep = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                              "--snes-range", "both:0:0:2", "--snes-diff-dir", top_dir, "--snes-top-diffs", "2")
+        tw = top_rep["segments"]["both"]["top_worst_frames"]
+        self.assertEqual(len(tw), 2)
+        self.assertGreaterEqual(tw[0]["mae"], tw[1]["mae"])
+        for entry in tw:
+            self.assertTrue(Path(entry["diff_bmp"]).is_file())
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -441,6 +450,21 @@ for _ in range(3):
         # --list cannot be combined with --baseline; invalid baseline fails with exit 2
         self.invoke("--verify-suite", cpath, "--list", "--baseline", base_rep, code=2)
         self.invoke("--verify-suite", cpath, "--baseline", mpath, code=2)
+
+        # Verify --max-failures 2 runs until 2 failures then skips remaining cases
+        mf_cases = [
+            dict(name="mf-f1", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"], expect=dict(status="completed")),
+            dict(name="mf-ok", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"], expect=dict(status="guest_time_limit")),
+            dict(name="mf-f2", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"], expect=dict(status="completed")),
+            dict(name="mf-skip", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"], expect=dict(status="guest_time_limit")),
+        ]
+        mfpath = self.root / "mf_suite.json"
+        mfpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=mf_cases)), encoding="ascii")
+        mf = self.invoke("--verify-suite", mfpath, "--jobs", "1", "--max-failures", "2", code=1)
+        self.assertEqual((mf["status"], mf["passed"], mf["failed"], mf["skipped"]), ("failed", 1, 2, 1))
+        self.assertTrue(mf["cases"][3]["skipped"])
+        self.invoke("--verify-suite", mfpath, "--fail-fast", "--max-failures", "2", code=2)
+        self.invoke("--verify-suite", mfpath, "--list", "--max-failures", "2", code=2)
 
         # Forbid --snes-diff-dir and --snes-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])

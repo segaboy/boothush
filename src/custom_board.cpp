@@ -4654,7 +4654,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint32_t video_fps = 0;
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
-    uint64_t snes_stride = 0;
+    uint64_t snes_stride = 0, snes_top_diffs = 0;
     double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_min_audio_corr = -2.0;
     int snes_max_audio_lag = -1;
     std::string idle_labels, rgb_path, dump_dir, snes_report, snes_diff_dir, snes_csv;
@@ -4695,6 +4695,12 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--snes-stride" && i + 1 < argc) {
             if (snes_stride || !parse_board_number(argv[++i], snes_stride, 216000) || !snes_stride) {
                 print_error_json("invalid_arguments", "supply --snes-stride once, in 1..216000");
+                return 2;
+            }
+        }
+        else if (arg == "--snes-top-diffs" && i + 1 < argc) {
+            if (snes_top_diffs || !parse_board_number(argv[++i], snes_top_diffs, 5) || !snes_top_diffs) {
+                print_error_json("invalid_arguments", "supply --snes-top-diffs once, in 1..5");
                 return 2;
             }
         }
@@ -4812,8 +4818,9 @@ static int run_custom_board(int argc, const char *const *argv) {
     if (!video_fps && capture_stream) video_fps = 60;
     if ((rgb_256 && rgb_path.empty()) ||
         (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_diff_dir.empty() || !snes_csv.empty() ||
-                              !snes_ranges.empty() || snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 ||
+                              snes_top_diffs > 0 || !snes_ranges.empty() || snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 ||
                               snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0)) ||
+        (snes_top_diffs > 0 && snes_diff_dir.empty()) ||
         (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
         ((snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0) && !snes_audio) ||
         snes_ranges.size() > 128 || idle_ranges.size() > 512) {
@@ -5012,6 +5019,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.max_audio_lag = snes_max_audio_lag;
         comp.live = live_snes;
         comp.stride = snes_stride ? static_cast<uint32_t>(snes_stride) : 1;
+        comp.top_diffs = snes_top_diffs ? static_cast<uint32_t>(snes_top_diffs) : 1;
         for (const auto &spec : snes_ranges) {
             SnesCompareRange range;
             if (!SnesComparator::parse_range_spec(spec, comp.default_dump_dir, range, err)) {

@@ -314,12 +314,12 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--repeat N] [--fail-fast] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--repeat N] [--fail-fast | --max-failures N] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false;
-    uint64_t jobs_val = 0, repeat_val = 1;
+    bool jobs_override = false, repeat_override = false, max_fail_override = false;
+    uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0;
     std::string filter_substr, exclude_substr;
     std::vector<std::string> required_tags;
     bool fail_fast = false, list_only = false;
@@ -338,6 +338,12 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || repeat_val < 1 || repeat_val > 16)
                 throw std::invalid_argument("--repeat must be an integer in 1..16");
             repeat_override = true;
+        } else if (arg == "--max-failures" && i + 1 < argc && !max_fail_override) {
+            const std::string_view s(argv[++i]);
+            auto parsed = std::from_chars(s.data(), s.data() + s.size(), max_failures);
+            if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || max_failures < 1 || max_failures > 1024)
+                throw std::invalid_argument("--max-failures must be an integer in 1..1024");
+            max_fail_override = true;
         } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
             filter_substr = argv[++i];
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
@@ -369,8 +375,11 @@ inline int run(int argc, const char *const *argv) {
             throw std::invalid_argument(kUsage);
         }
     }
-    if (list_only && (fail_fast || repeat_override || !junit_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --repeat, --baseline or --junit");
+    if (fail_fast && max_fail_override)
+        throw std::invalid_argument("choose --fail-fast or --max-failures, not both");
+    if (fail_fast) max_failures = 1;
+    if (list_only && (max_failures > 0 || repeat_override || !junit_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --repeat, --baseline or --junit");
     for (const auto &out_file : {report_path, junit_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -445,18 +454,18 @@ inline int run(int argc, const char *const *argv) {
     jobs = std::min<uint64_t>(jobs, selected.size());
     JsonValue::Array results(selected.size());
     std::atomic<size_t> next{0};
-    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> fail_count{0};
     {
         std::vector<std::jthread> workers;
         for (size_t j = 0; j < jobs; ++j) {
             workers.emplace_back([&] {
                 for (;;) {
-                    if (fail_fast && stop.load(std::memory_order_acquire)) break;
+                    if (max_failures && fail_count.load(std::memory_order_acquire) >= max_failures) break;
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= selected.size()) break;
-                    if (fail_fast && stop.load(std::memory_order_acquire)) break;
+                    if (max_failures && fail_count.load(std::memory_order_acquire) >= max_failures) break;
                     auto res = run_case(*selected[index], repeat_val);
-                    if (fail_fast && !res.at("passed").as_bool()) stop.store(true, std::memory_order_release);
+                    if (max_failures && !res.at("passed").as_bool()) fail_count.fetch_add(1, std::memory_order_release);
                     results[index] = std::move(res);
                 }
             });
