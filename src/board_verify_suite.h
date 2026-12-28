@@ -114,6 +114,16 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             if (a < lo || a > hi)
                 return path + ": expected value in [" + json_canonical(rhs.as_array()[0]) + ", " +
                        json_canonical(rhs.as_array()[1]) + "], got " + json_canonical(actual);
+        } else if (op == "$approx") {
+            if (!actual.is_number() || !rhs.is_array() || rhs.as_array().size() != 2 ||
+                !rhs.as_array()[0].is_number() || !rhs.as_array()[1].is_number() ||
+                rhs.as_array()[1].as_double() < 0.0)
+                return path + ": $approx requires numeric actual and [target, non_neg_tol] array";
+            const double a = actual.as_double();
+            const double target = rhs.as_array()[0].as_double(), tol = rhs.as_array()[1].as_double();
+            if (std::abs(a - target) > tol)
+                return path + ": expected value within " + json_canonical(rhs.as_array()[1]) + " of " +
+                       json_canonical(rhs.as_array()[0]) + ", got " + json_canonical(actual);
         } else if (op == "$ne") {
             if (json_canonical(actual) == json_canonical(rhs))
                 return path + ": expected value != " + json_canonical(rhs);

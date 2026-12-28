@@ -217,7 +217,9 @@ class MachineSDKTests(unittest.TestCase):
         diff_dir = self.root / "sdk-diffs"
         csv_file = self.root / "sdk-metrics.csv"
         diffed = self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1",
-                                      snes_diff_dir=diff_dir, snes_csv=csv_file)
+                                      snes_diff_dir=diff_dir, snes_csv=csv_file,
+                                      min_psnr=90.0, max_mae=0.5)
+        self.assertTrue(diffed["thresholds"]["passed"])
         self.assertTrue(Path(diffed["segments"]["white"]["worst_diff_bmp"]).is_file())
         self.assertEqual(diffed["segments"]["white"]["worst_frame_psnr_db"], 99)
         self.assertEqual(diffed["segments"]["white"]["p95_frame_mae"], 0)

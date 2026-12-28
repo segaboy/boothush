@@ -113,7 +113,8 @@ class BootHush(CartridgeSDK):
 
     def compare_snes(self, directory, port_frames, *, port_width=256, port_height=224,
                      snes_ranges=(), port_wav=None, snes_audio_first=0, snes_audio_count=0,
-                     snes_diff_dir=None, snes_csv=None, report=None, timeout=120):
+                     snes_diff_dir=None, snes_csv=None, min_psnr=None, max_mae=None,
+                     min_audio_corr=None, report=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
                 "--port-width", port_width, "--port-height", port_height]
@@ -127,6 +128,12 @@ class BootHush(CartridgeSDK):
             args.extend(("--snes-diff-dir", snes_diff_dir))
         if snes_csv is not None:
             args.extend(("--snes-csv", snes_csv))
+        if min_psnr is not None:
+            args.extend(("--min-psnr", min_psnr))
+        if max_mae is not None:
+            args.extend(("--max-mae", max_mae))
+        if min_audio_corr is not None:
+            args.extend(("--min-audio-corr", min_audio_corr))
         if report is not None:
             args.extend(("--report", report))
         return self._call(*args, timeout=timeout)
@@ -302,7 +309,8 @@ class BootHush(CartridgeSDK):
             warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
             compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None,
-            snes_diff_dir=None, snes_csv=None, save_file=None, single_steps=False):
+            snes_diff_dir=None, snes_csv=None, min_psnr=None, max_mae=None,
+            min_audio_corr=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -316,6 +324,8 @@ class BootHush(CartridgeSDK):
                             ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
                             ("--compare-snes", compare_snes), ("--snes-report", snes_report),
                             ("--snes-diff-dir", snes_diff_dir), ("--snes-csv", snes_csv),
+                            ("--min-psnr", min_psnr), ("--max-mae", max_mae),
+                            ("--min-audio-corr", min_audio_corr),
                             ("--save-file", save_file)):
             if value is not None:
                 args.extend((flag, value))

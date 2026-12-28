@@ -123,8 +123,9 @@ Both `run` and `run_cartridge` accept these additional keyword arguments.
   `video_rgb_256=True` for 256 × 224 output. Pass `overlays=[(bank, offset, bytes_or_hex)]`,
   `capture_seconds=N`, and `coalesce_polls=True` to customize guest runs directly from Python.
   For a live comparison, pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
-  `snes_audio=True`, `snes_report=path`, `snes_diff_dir=dir` and `snes_csv=path`. Inspect `result["snes_comparison"]`
-  (including `worst_frame_psnr_db`, `p95_frame_mae`, `p99_frame_mae`, `mean_channel_bias_rgb`, `worst_diff_bmp` and `csv_path`).
+  `snes_audio=True`, `snes_report=path`, `snes_diff_dir=dir`, `snes_csv=path`, and
+  optional parity gates `min_psnr=28.0`, `max_mae=6.0`, `min_audio_corr=0.99`. Inspect `result["snes_comparison"]`
+  (including `worst_frame_psnr_db`, `p95_frame_mae`, `p99_frame_mae`, `mean_channel_bias_rgb`, `thresholds`, `worst_diff_bmp` and `csv_path`).
 
 For [offline comparisons and parallel cases](cli-reference.md#headless-custom-board-checks),
 call the methods below on a `BootHush` instance. Each returns a JSON
@@ -136,7 +137,9 @@ dump = bh.inspect_snes(reference, hash_streams=True, report=inspection_path)
 comparison = bh.compare_snes(reference, port_rgb, port_width=320, port_height=240,
                              snes_ranges=["title:0:3:60"], port_wav=mix_wav,
                              snes_audio_first=0, snes_audio_count=60,
-                             snes_diff_dir=diff_dir, snes_csv=csv_path, report=metrics_path)
+                             snes_diff_dir=diff_dir, snes_csv=csv_path,
+                             min_psnr=28.0, max_mae=6.0, min_audio_corr=0.99,
+                             report=metrics_path)
 checks = bh.verify_suite(suite_path, jobs=2, filter="ship", exclude="slow", repeat=2, fail_fast=True,
                          report=report_path, junit=junit_path, timeout=180)
 inline = bh.verify_cases(cases, jobs=2, exclude="slow", repeat=2, timeout=180)

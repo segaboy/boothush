@@ -509,6 +509,22 @@ public:
     std::vector<double> source_envelopes;
     uint32_t audio_first = 0;
     uint32_t audio_count = 0;
+    double min_psnr = -1.0;
+    double max_mae = -1.0;
+    double min_audio_corr = -2.0;
+
+    static bool parse_double_opt(const std::string &s, double &out, double lo, double hi) {
+        if (s.empty()) return false;
+        try {
+            size_t pos = 0;
+            const double v = std::stod(s, &pos);
+            if (pos != s.size() || !std::isfinite(v) || v < lo || v > hi) return false;
+            out = v;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
     std::array<uint8_t, 256> q3_lut{};
     std::array<uint32_t, SnesDumpLayout::kHeight> row_lut{};
     std::array<uint32_t, SnesDumpLayout::kWidth> col_lut{};
@@ -967,6 +983,43 @@ public:
             if (aerr.empty() && audio_count && doc.at("audio").at("frames").as_u64() != audio_count)
                 aerr = "requested audio range exceeds available audio";
         }
+
+        if (min_psnr >= 0.0 || max_mae >= 0.0 || min_audio_corr >= -1.0) {
+            JsonValue::Array failures;
+            for (const auto &[name, seg] : doc.at("segments").as_object()) {
+                if (min_psnr >= 0.0 && seg.at("psnr_db").as_double() < min_psnr) {
+                    std::ostringstream ss;
+                    ss << name << ": psnr_db " << seg.at("psnr_db").as_double() << " < min_psnr " << min_psnr;
+                    failures.emplace_back(ss.str());
+                }
+                if (max_mae >= 0.0 && seg.at("mean_abs_channel_error_0_to_255").as_double() > max_mae) {
+                    std::ostringstream ss;
+                    ss << name << ": mean_abs_channel_error " << seg.at("mean_abs_channel_error_0_to_255").as_double()
+                       << " > max_mae " << max_mae;
+                    failures.emplace_back(ss.str());
+                }
+            }
+            if (min_audio_corr >= -1.0) {
+                if (!doc.has("audio")) {
+                    failures.emplace_back("audio comparison required for --min-audio-corr");
+                } else {
+                    const double c = doc.at("audio").at("envelope_correlation").as_double();
+                    if (c < min_audio_corr) {
+                        std::ostringstream ss;
+                        ss << "audio envelope_correlation " << c << " < min_audio_corr " << min_audio_corr;
+                        failures.emplace_back(ss.str());
+                    }
+                }
+            }
+            JsonValue th;
+            th["passed"] = failures.empty();
+            if (min_psnr >= 0.0) th["min_psnr"] = min_psnr;
+            if (max_mae >= 0.0) th["max_mae"] = max_mae;
+            if (min_audio_corr >= -1.0) th["min_audio_corr"] = min_audio_corr;
+            th["failures"] = failures;
+            if (!failures.empty()) doc["status"] = "failed";
+            doc["thresholds"] = std::move(th);
+        }
         return doc;
     }
 };
@@ -1012,7 +1065,7 @@ inline int run_inspect_snes_cli(int argc, const char *const *argv) {
         return 2;
     }
     std::cout << body;
-    return 0;
+    return report.at("status").as_string() == "ok" ? 0 : 1;
 }
 
 inline int run_compare_snes_cli(int argc, const char *const *argv) {
@@ -1021,6 +1074,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
     uint32_t audio_first = 0, audio_count = 0;
     bool check_audio = false;
+    double min_psnr = -1.0, max_mae = -1.0, min_audio_corr = -2.0;
     auto bad_number = [](const std::string &arg) {
         JsonValue out;
         out["status"] = "error";
@@ -1053,6 +1107,9 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--snes-audio-count" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_count)) return bad_number(arg); }
         else if (arg == "--snes-diff-dir" && i + 1 < argc) diff_dir = argv[++i];
         else if (arg == "--snes-csv" && i + 1 < argc) csv_path = argv[++i];
+        else if (arg == "--min-psnr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_psnr, 0.0, 99.0)) return bad_number(arg); }
+        else if (arg == "--max-mae" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_mae, 0.0, 255.0)) return bad_number(arg); }
+        else if (arg == "--min-audio-corr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_audio_corr, -1.0, 1.0)) return bad_number(arg); }
         else if (arg == "--report" && i + 1 < argc) report_path = argv[++i];
         else {
             JsonValue out;
@@ -1077,6 +1134,9 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.compare_audio = check_audio;
     comp.audio_first = audio_first;
     comp.audio_count = audio_count;
+    comp.min_psnr = min_psnr;
+    comp.max_mae = max_mae;
+    comp.min_audio_corr = min_audio_corr;
     std::string err;
     for (const auto &rs : range_specs) {
         SnesCompareRange r;
@@ -1141,7 +1201,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         std::cout << json_canonical(out) << "\n"; return 2;
     }
     std::cout << body;
-    return 0;
+    return report.at("status").as_string() == "ok" ? 0 : 1;
 }
 
 } // namespace boothush::board

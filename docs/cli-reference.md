@@ -203,7 +203,7 @@ Use paths relative to the invoking process or absolute paths. Keep cases
 independent. Window, controller, battery and file output options are
 excluded. Objects match the listed fields recursively. An expected object
 whose keys all start with `$` acts as a predicate matcher supporting
-numeric bounds (`$gte`, `$lte`, `$gt`, `$lt`, `$between`), inequality (`$ne`),
+numeric bounds (`$gte`, `$lte`, `$gt`, `$lt`, `$between`, `$approx`), inequality (`$ne`),
 string checks (`$contains`, `$prefix`, `$suffix`), length (`$len`),
 and set membership (`$in`). Arrays
 must match in length and order, and scalars exactly. `exit_code` defaults to zero.
@@ -222,7 +222,9 @@ writes a standard JUnit XML test report to a new file.
 
 Both live and standalone SNES comparisons also report `p95_frame_mae`,
 `p99_frame_mae` and signed `mean_channel_bias_rgb` (`[dr, dg, db]`) per segment,
-and accept `--snes-csv FILE`
+accept `--min-psnr DB`, `--max-mae VAL` and `--min-audio-corr R` to enforce
+native parity gates (returning exit code 1 with `thresholds.failures` on
+regression), and accept `--snes-csv FILE`
 to stream per-frame metrics (`segment,port_frame,snes_frame,mae,psnr_db,exact_frac,q3_frac,max_channel_err,port_peak,snes_peak`)
 to a new CSV file without rewriting raw video. By default at most four workers run concurrently,
 limited by available host threads and case count. Each worker needs memory

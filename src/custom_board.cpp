@@ -4653,6 +4653,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
     uint64_t snes_stride = 0;
+    double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_min_audio_corr = -2.0;
     std::string idle_labels, rgb_path, dump_dir, snes_report, snes_diff_dir, snes_csv;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
@@ -4706,6 +4707,24 @@ static int run_custom_board(int argc, const char *const *argv) {
                 return 2;
             }
             value = argv[++i];
+        }
+        else if (arg == "--min-psnr" && i + 1 < argc) {
+            if (snes_min_psnr >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_min_psnr, 0.0, 99.0)) {
+                print_error_json("invalid_arguments", "supply --min-psnr once in 0..99");
+                return 2;
+            }
+        }
+        else if (arg == "--max-mae" && i + 1 < argc) {
+            if (snes_max_mae >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_max_mae, 0.0, 255.0)) {
+                print_error_json("invalid_arguments", "supply --max-mae once in 0..255");
+                return 2;
+            }
+        }
+        else if (arg == "--min-audio-corr" && i + 1 < argc) {
+            if (snes_min_audio_corr >= -1.0 || !SnesComparator::parse_double_opt(argv[++i], snes_min_audio_corr, -1.0, 1.0)) {
+                print_error_json("invalid_arguments", "supply --min-audio-corr once in -1..1");
+                return 2;
+            }
         }
         else if (arg == "--until-us" && i + 1 < argc) {
             if (until_us || !parse_board_number(argv[++i], until_us, 3600000000ULL) || !until_us) {
@@ -4781,8 +4800,10 @@ static int run_custom_board(int argc, const char *const *argv) {
     }
     if (!video_fps && capture_stream) video_fps = 60;
     if ((rgb_256 && rgb_path.empty()) ||
-        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_diff_dir.empty() || !snes_csv.empty() || !snes_ranges.empty())) ||
+        (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_diff_dir.empty() || !snes_csv.empty() ||
+                              !snes_ranges.empty() || snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 || snes_min_audio_corr >= -1.0)) ||
         (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
+        (snes_min_audio_corr >= -1.0 && !snes_audio) ||
         snes_ranges.size() > 128 || idle_ranges.size() > 512) {
         print_error_json("invalid_arguments", "--video-rgb-256 requires --video-rgb, SNES options require "
                          "--compare-snes at 60 fps and --snes-audio requires audio enabled "
@@ -4973,6 +4994,9 @@ static int run_custom_board(int argc, const char *const *argv) {
         if (!snes_diff_dir.empty()) comp.diff_dir = board_path_utf8(snes_diff_dir);
         if (!snes_csv.empty()) comp.csv_path = board_path_utf8(snes_csv);
         comp.compare_audio = snes_audio;
+        comp.min_psnr = snes_min_psnr;
+        comp.max_mae = snes_max_mae;
+        comp.min_audio_corr = snes_min_audio_corr;
         comp.live = live_snes;
         comp.stride = snes_stride ? static_cast<uint32_t>(snes_stride) : 1;
         for (const auto &spec : snes_ranges) {
@@ -5815,6 +5839,8 @@ static int run_custom_board(int argc, const char *const *argv) {
             machine.captured_video_frames < comp.max_requested_port_frame()) || !machine.captured_video_frames) {
             report["status"] = "error";
             report["error"] = audio_error.empty() ? "requested port frames were not captured" : audio_error;
+            if (!exit_code) manifest["exit_code"] = exit_code = 1;
+        } else if (report.at("status").as_string() != "ok") {
             if (!exit_code) manifest["exit_code"] = exit_code = 1;
         }
         if (!snes_report.empty() && !write_text_file(snes_report, json_pretty(report), false, err)) {

@@ -192,10 +192,18 @@ class FastValidation(unittest.TestCase):
         manifest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                                "--video-fps", "60", "--video-rgb", "live.rgb", "--video-rgb-256",
                                "--compare-snes", ".", "--snes-range", "red:0:1:2", "--snes-audio",
+                               "--min-psnr", "90", "--max-mae", "0.5",
                                "--snes-csv", csv_path, "--snes-report", "live.json")
         self.assertEqual((self.root / "live.rgb").read_bytes(), RED * 2)
         report = manifest["snes_comparison"]
         self.assertEqual(report, json.loads((self.root / "live.json").read_bytes()))
+        self.assertTrue(report["thresholds"]["passed"])
+        # Failing threshold returns exit 1 with structured threshold failures
+        fail_th = self.invoke("--compare-snes", ".", "--port-frames", "live.rgb",
+                              "--snes-range", "miss:0:0:1", "--min-psnr", "50", code=1)
+        self.assertEqual(fail_th["status"], "failed")
+        self.assertFalse(fail_th["thresholds"]["passed"])
+        self.assertTrue(fail_th["thresholds"]["failures"])
         self.assertEqual(report["segments"]["red"]["frames_compared"], 2)
         self.assertEqual(report["segments"]["red"]["pixel_fraction_exact"], 1)
         self.assertEqual(report["segments"]["red"]["p95_frame_mae"], 0)
@@ -303,7 +311,7 @@ for _ in range(3):
         matcher_cases = [
             dict(name="match-ok", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status={"$in": ["guest_time_limit", "completed"], "$prefix": "guest_", "$suffix": "_limit"},
-                             ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000]},
+                             ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
                              inspections=[dict(bytes={"$contains": "08", "$len": 4}), dict(bytes={"$ne": "ff"})])),
             dict(name="match-fail-range", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
