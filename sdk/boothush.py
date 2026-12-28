@@ -402,7 +402,7 @@ class BootHush(CartridgeSDK):
             snes_diff_dir=None, snes_top_diffs=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, max_mae=None,
             max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None,
-            max_audio_lag=None, max_audio_clip=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
+            max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -434,6 +434,7 @@ class BootHush(CartridgeSDK):
                             ("--min-rms-ratio", min_rms_ratio), ("--max-rms-ratio", max_rms_ratio),
                             ("--max-audio-lag", max_audio_lag),
                             ("--max-audio-clip", max_audio_clip),
+                            ("--max-audio-silent-frames", max_audio_silent_frames),
                             ("--save-file", save_file)):
             if value is not None:
                 args.extend((flag, value))

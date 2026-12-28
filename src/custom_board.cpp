@@ -4657,7 +4657,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint64_t snes_stride = 0, snes_top_diffs = 0;
     double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_max_p50_mae = -1.0, snes_max_p95_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_exact_frac = -1.0, snes_min_q3_frac = -1.0, snes_max_channel_bias = -1.0, snes_min_luma_corr = -2.0, snes_min_audio_corr = -2.0, snes_min_rms_ratio = -1.0, snes_max_rms_ratio = -1.0, snes_max_psnr_drop = -1.0, snes_max_mae_increase = -1.0, snes_max_audio_corr_drop = -1.0;
     int snes_max_video_lag = -1, snes_max_audio_lag = -1;
-    int64_t snes_max_audio_clip = -1, snes_max_diff_frames = -1, snes_max_channel_err = -1;
+    int64_t snes_max_audio_clip = -1, snes_max_audio_silent_frames = -1, snes_max_diff_frames = -1, snes_max_channel_err = -1;
     std::string idle_labels, rgb_path, dump_dir, snes_report, snes_summary_md, snes_diff_dir, snes_csv, snes_audio_csv, snes_scenes, snes_baseline, snes_roi;
     std::vector<std::string> idle_ranges, snes_ranges;
     bool strict_full = false;
@@ -4859,6 +4859,14 @@ static int run_custom_board(int argc, const char *const *argv) {
                 return 2;
             }
             snes_max_audio_clip = static_cast<int64_t>(cv);
+        }
+        else if (arg == "--max-audio-silent-frames" && i + 1 < argc) {
+            uint64_t sv = 0;
+            if (snes_max_audio_silent_frames >= 0 || !parse_board_number(argv[++i], sv, 216000ULL)) {
+                print_error_json("invalid_arguments", "supply --max-audio-silent-frames once in 0..216000");
+                return 2;
+            }
+            snes_max_audio_silent_frames = static_cast<int64_t>(sv);
         }
         else if (arg == "--until-us" && i + 1 < argc) {
             if (until_us || !parse_board_number(argv[++i], until_us, 3600000000ULL) || !until_us) {
@@ -5156,6 +5164,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.max_rms_ratio = snes_max_rms_ratio;
         comp.max_audio_lag = snes_max_audio_lag;
         comp.max_audio_clip = snes_max_audio_clip;
+        comp.max_audio_silent_frames = snes_max_audio_silent_frames;
         comp.max_diff_frames = snes_max_diff_frames;
         comp.max_channel_err_limit = snes_max_channel_err;
         if (!snes_summary_md.empty()) {

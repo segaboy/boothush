@@ -196,6 +196,55 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             if ((byte_val & static_cast<int>(mask)) != static_cast<int>(want))
                 return path + ": byte[" + std::to_string(off) + "]=0x" + hex.substr(static_cast<size_t>(off) * 2, 2) +
                        " & " + std::to_string(mask) + " != " + std::to_string(want);
+        } else if (op == "$glob") {
+            if (!actual.is_string() || !rhs.is_string())
+                return path + ": $glob requires string actual and pattern values";
+            const auto &text = actual.as_string();
+            const auto &pat = rhs.as_string();
+            size_t ti = 0, pi = 0, star_pi = std::string::npos, star_ti = 0;
+            bool ok = true;
+            while (ti < text.size()) {
+                if (pi < pat.size() && (pat[pi] == '?' || pat[pi] == text[ti])) {
+                    ++ti; ++pi;
+                } else if (pi < pat.size() && pat[pi] == '*') {
+                    star_pi = pi++; star_ti = ti;
+                } else if (star_pi != std::string::npos) {
+                    pi = star_pi + 1; ti = ++star_ti;
+                } else {
+                    ok = false; break;
+                }
+            }
+            while (ok && pi < pat.size() && pat[pi] == '*') ++pi;
+            if (!ok || pi != pat.size())
+                return path + ": expected string matching $glob " + json_canonical(rhs) +
+                       ", got " + json_canonical(actual);
+        } else if (op == "$has_keys") {
+            if (!actual.is_object() || !rhs.is_array() || rhs.as_array().empty())
+                return path + ": $has_keys requires object actual and non-empty string key array";
+            for (const auto &kv : rhs.as_array()) {
+                if (!kv.is_string()) return path + ": $has_keys elements must be strings";
+                if (!actual.has(kv.as_string()))
+                    return path + ": missing required key '" + kv.as_string() + "'";
+            }
+        } else if (op == "$hex_u8") {
+            if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
+                return path + ": $hex_u8 requires hex string actual and [byte_offset, expected_or_matcher] array";
+            const int64_t off = rhs.as_array()[0].as_int();
+            const auto &hex = actual.as_string();
+            if (off < 0 || (hex.size() & 1u) != 0 || static_cast<size_t>(off) * 2 + 2 > hex.size())
+                return path + ": $hex_u8 offset out of range for hex string";
+            auto hex_nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hex_nib(hex[static_cast<size_t>(off) * 2]);
+            const int lo = hex_nib(hex[static_cast<size_t>(off) * 2 + 1]);
+            if (hi < 0 || lo < 0) return path + ": $hex_u8 encountered non-hex character";
+            const uint64_t byte_val = static_cast<uint64_t>((hi << 4) | lo);
+            auto err = mismatch(JsonValue(byte_val), rhs.as_array()[1], path + ".$hex_u8[" + std::to_string(off) + "]");
+            if (!err.empty()) return err;
         } else if (op == "$hex_u16_be" || op == "$hex_u16_le") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
                 return path + ": " + op + " requires hex string actual and [byte_offset, expected_or_matcher] array";

@@ -218,13 +218,22 @@ class FastValidation(unittest.TestCase):
         manifest = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                                "--video-fps", "60", "--video-rgb", "live.rgb", "--video-rgb-256",
                                "--compare-snes", ".", "--snes-range", "red:0:1:2", "--snes-audio",
-                               "--min-psnr", "90", "--max-mae", "0.5",
+                               "--min-psnr", "90", "--max-mae", "0.5", "--max-audio-silent-frames", "2",
                                "--snes-csv", csv_path, "--snes-audio-csv", audio_csv, "--snes-report", "live.json")
         self.assertEqual((self.root / "live.rgb").read_bytes(), RED * 2)
         report = manifest["snes_comparison"]
         self.assertEqual(report, json.loads((self.root / "live.json").read_bytes()))
         self.assertTrue(report["thresholds"]["passed"])
         self.assertEqual(Path(report["audio"]["audio_csv_path"]), audio_csv)
+        self.assertIn("port_silent_frames", report["audio"])
+        self.assertIn("worst_audio_frame", report["audio"])
+        self.assertIn("max_frame_rms_diff", report["audio"])
+        self.assertIn("p95_frame_rms_diff", report["audio"])
+        # Verify --max-audio-silent-frames 0 fails cleanly when silent port audio frames exist
+        sil_fail = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                               "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
+                               "--snes-audio", "--max-audio-silent-frames", "0", code=1)
+        self.assertFalse(sil_fail["snes_comparison"]["thresholds"]["passed"])
         acsv_lines = audio_csv.read_text(encoding="utf-8").strip().splitlines()
         self.assertEqual(len(acsv_lines), 3)
         self.assertEqual(acsv_lines[0], "frame,port_rms,snes_rms,rms_ratio")
@@ -745,8 +754,10 @@ for _ in range(3):
         hex32_suite.write_text(json.dumps(dict(
             schema_version="boothush.verify_suite.v1",
             cases=[dict(name="hex32-ok", argv=hex32_argv, expect=dict(
-                status="guest_time_limit",
+                status={"$glob": "guest_*_l?mit"},
+                warp={"$has_keys": ["jumps", "cycles"]},
                 inspections={"$some": dict(bytes={
+                    "$hex_u8": [0, 0x50],
                     "$hex_u32_be": [0, 0x50444F4B],
                     "$hex_u32_le": [0, 0x4B4F4450],
                     "$hex_ascii": [0, 4, "PDOK"],
@@ -754,8 +765,9 @@ for _ in range(3):
             )), dict(name="hex32-nested", argv=hex32_argv, expect=dict(
                 status="guest_time_limit",
                 inspections={"$some": dict(bytes={
+                    "$hex_u8": [3, {"$gte": 0x40, "$lte": 0x50}],
                     "$hex_u32_be": [0, {"$gte": 0x50000000, "$lt": 0x51000000}],
-                    "$hex_ascii": [0, 4, {"$prefix": "PD", "$suffix": "OK"}],
+                    "$hex_ascii": [0, 4, {"$prefix": "PD", "$suffix": "OK", "$glob": "P?O*"}],
                 })},
             ))])), encoding="ascii")
         h32_ok = self.invoke("--verify-suite", hex32_suite)
@@ -763,12 +775,15 @@ for _ in range(3):
         hex32_bad = self.root / "hex32_bad.json"
         hex32_bad.write_text(json.dumps(dict(
             schema_version="boothush.verify_suite.v1",
-            cases=[dict(name="hex32-fail", argv=hex32_argv, expect=dict(
-                status="guest_time_limit",
-                inspections={"$some": dict(bytes={"$hex_ascii": [0, 4, "NOPE"]})},
-            ))])), encoding="ascii")
+            cases=[
+                dict(name="glob-fail", argv=hex32_argv, expect=dict(status={"$glob": "completed*"})),
+                dict(name="keys-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", warp={"$has_keys": ["missing_key"]})),
+                dict(name="ascii-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_ascii": [0, 4, "NOPE"]})})),
+            ])), encoding="ascii")
         h32_fail = self.invoke("--verify-suite", hex32_bad, code=1)
-        self.assertIn("$hex_ascii", h32_fail["cases"][0]["errors"][0])
+        self.assertIn("$glob", h32_fail["cases"][0]["errors"][0])
+        self.assertIn("missing required key 'missing_key'", h32_fail["cases"][1]["errors"][0])
+        self.assertIn("$hex_ascii", h32_fail["cases"][2]["errors"][0])
 
         # Forbid --snes-diff-dir, --snes-csv and --snes-audio-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
