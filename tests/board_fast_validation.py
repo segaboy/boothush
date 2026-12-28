@@ -198,6 +198,9 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(report, json.loads((self.root / "live.json").read_bytes()))
         self.assertEqual(report["segments"]["red"]["frames_compared"], 2)
         self.assertEqual(report["segments"]["red"]["pixel_fraction_exact"], 1)
+        self.assertEqual(report["segments"]["red"]["p95_frame_mae"], 0)
+        self.assertEqual(report["segments"]["red"]["p99_frame_mae"], 0)
+        self.assertEqual(report["segments"]["red"]["mean_channel_bias_rgb"], [0, 0, 0])
         self.assertEqual(report["audio"]["frames"], 2)
         self.assertGreater(manifest["warp"]["jumps"], 0)
         csv_lines = csv_path.read_text(encoding="utf-8").strip().splitlines()
@@ -311,17 +314,21 @@ for _ in range(3):
         mpath = self.root / "matcher_suite.json"
         mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
                          encoding="ascii")
-        # Verify --list enumerates matched cases without executing them
+        # Verify --list with --filter and --exclude enumerates matched cases without executing them
         listed = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-")
         self.assertEqual((listed["schema_version"], listed["count"], listed["cases"]),
                          ("boothush.verify_list.v1", 3, ["match-ok", "match-fail-range", "match-after-fail"]))
+        excl = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-", "--exclude", "fail")
+        self.assertEqual((excl["count"], excl["exclude"], excl["cases"]), (1, "fail", ["match-ok"]))
         rep_out = self.root / "filtered_report.json"
         junit_out = self.root / "filtered.xml"
-        filt = self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--repeat", "2",
+        filt = self.invoke("--verify-suite", mpath, "--filter", "match-", "--exclude", "fail", "--repeat", "2",
                            "--report", rep_out, "--junit", junit_out)
-        self.assertEqual((filt["status"], filt["passed"], filt["failed"], filt["filter"], filt["repeat"]),
-                         ("passed", 1, 0, "match-ok", 2))
+        self.assertEqual((filt["status"], filt["passed"], filt["failed"], filt["filter"], filt["exclude"], filt["repeat"]),
+                         ("passed", 1, 0, "match-", "fail", 2))
         self.assertEqual((filt["cases"][0]["repeats"], filt["cases"][0]["deterministic"]), (2, True))
+        self.assertEqual((filt["summary"]["executed"], filt["summary"]["slowest_case"]), (1, "match-ok"))
+        self.assertGreaterEqual(filt["summary"]["max_ms"], filt["summary"]["min_ms"])
         self.assertEqual(filt, json.loads(rep_out.read_bytes()))
         # --list cannot be combined with --repeat
         self.invoke("--verify-suite", mpath, "--list", "--repeat", "2", code=2)

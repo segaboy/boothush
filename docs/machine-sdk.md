@@ -124,7 +124,7 @@ Both `run` and `run_cartridge` accept these additional keyword arguments.
   `capture_seconds=N`, and `coalesce_polls=True` to customize guest runs directly from Python.
   For a live comparison, pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
   `snes_audio=True`, `snes_report=path`, `snes_diff_dir=dir` and `snes_csv=path`. Inspect `result["snes_comparison"]`
-  (including `worst_frame_psnr_db`, `worst_diff_bmp` and `csv_path`).
+  (including `worst_frame_psnr_db`, `p95_frame_mae`, `p99_frame_mae`, `mean_channel_bias_rgb`, `worst_diff_bmp` and `csv_path`).
 
 For [offline comparisons and parallel cases](cli-reference.md#headless-custom-board-checks),
 call the methods below on a `BootHush` instance. Each returns a JSON
@@ -137,9 +137,9 @@ comparison = bh.compare_snes(reference, port_rgb, port_width=320, port_height=24
                              snes_ranges=["title:0:3:60"], port_wav=mix_wav,
                              snes_audio_first=0, snes_audio_count=60,
                              snes_diff_dir=diff_dir, snes_csv=csv_path, report=metrics_path)
-checks = bh.verify_suite(suite_path, jobs=2, filter="ship", repeat=2, fail_fast=True,
+checks = bh.verify_suite(suite_path, jobs=2, filter="ship", exclude="slow", repeat=2, fail_fast=True,
                          report=report_path, junit=junit_path, timeout=180)
-inline = bh.verify_cases(cases, jobs=2, repeat=2, timeout=180)
+inline = bh.verify_cases(cases, jobs=2, exclude="slow", repeat=2, timeout=180)
 ```
 
 The frame dimensions default to 256 × 224. Omit `port_wav` and the

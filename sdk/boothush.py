@@ -204,7 +204,7 @@ class BootHush(CartridgeSDK):
             raise BoardError(1, report, result.stderr)
         return report
 
-    def verify_suite(self, path, *, jobs=None, filter=None, repeat=None, fail_fast=False,
+    def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, repeat=None, fail_fast=False,
                      list_only=False, report=None, junit=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
         args = ["--verify-suite", path]
@@ -212,6 +212,8 @@ class BootHush(CartridgeSDK):
             args.extend(("--jobs", jobs))
         if filter is not None:
             args.extend(("--filter", filter))
+        if exclude is not None:
+            args.extend(("--exclude", exclude))
         if repeat is not None:
             args.extend(("--repeat", repeat))
         if fail_fast:
@@ -224,7 +226,7 @@ class BootHush(CartridgeSDK):
             args.extend(("--junit", junit))
         return self._call(*args, timeout=timeout)
 
-    def verify_cases(self, cases, *, jobs=None, filter=None, repeat=None, fail_fast=False,
+    def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, repeat=None, fail_fast=False,
                      list_only=False, report=None, junit=None, timeout=120):
         """Run an in-memory sequence of verify-suite case dictionaries."""
         doc = {"schema_version": "boothush.verify_suite.v1", "cases": list(cases)}
@@ -234,7 +236,7 @@ class BootHush(CartridgeSDK):
             suite_path = Path(tmp) / "suite.json"
             suite_path.write_bytes(_encode(doc))
             return self.verify_suite(
-                suite_path, jobs=jobs, filter=filter, repeat=repeat, fail_fast=fail_fast,
+                suite_path, jobs=jobs, filter=filter, exclude=exclude, repeat=repeat, fail_fast=fail_fast,
                 list_only=list_only, report=report, junit=junit, timeout=timeout,
             )
 

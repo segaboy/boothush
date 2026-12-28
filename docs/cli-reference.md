@@ -175,7 +175,7 @@ for a constant envelope or fewer than two values.
 
 ### Parallel verification
 
-Run `boothush --verify-suite suite.json [--jobs N] [--filter SUBSTR] [--repeat N] [--fail-fast] [--list] [--report FILE] [--junit FILE]` with a trusted JSON
+Run `boothush --verify-suite suite.json [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--repeat N] [--fail-fast] [--list] [--report FILE] [--junit FILE]` with a trusted JSON
 file. The following case uses the files from the
 [ship example](machine-player.md#try-the-example) and the repository root
 as its working directory.
@@ -210,15 +210,19 @@ must match in length and order, and scalars exactly. `exit_code` defaults to zer
 
 Use 1–1,024 cases and 1–512 argument strings per case. `--jobs` overrides
 the file's `jobs` (1–32). `--filter SUBSTR` runs only cases whose `name`
-contains `SUBSTR`. `--repeat N` (1–16) runs every selected case `N` times
+contains `SUBSTR`; `--exclude SUBSTR` omits cases whose `name` contains
+`SUBSTR`. `--repeat N` (1–16) runs every selected case `N` times
 and fails if any repeat produces a different exit code or canonical
 manifest (`deterministic: true/false`). `--fail-fast` stops launching queued cases after the
 first failure (reporting unstarted cases as `skipped`). `--list` prints
 matched case names (`boothush.verify_list.v1`) without running them.
-`--report FILE` writes the canonical report JSON and `--junit FILE`
+`--report FILE` writes the canonical report JSON (including `summary` with
+`min_ms`, `median_ms`, `max_ms`, `slowest_case` and parallel `speedup`) and `--junit FILE`
 writes a standard JUnit XML test report to a new file.
 
-Both live and standalone SNES comparisons also accept `--snes-csv FILE`
+Both live and standalone SNES comparisons also report `p95_frame_mae`,
+`p99_frame_mae` and signed `mean_channel_bias_rgb` (`[dr, dg, db]`) per segment,
+and accept `--snes-csv FILE`
 to stream per-frame metrics (`segment,port_frame,snes_frame,mae,psnr_db,exact_frac,q3_frac,max_channel_err,port_peak,snes_peak`)
 to a new CSV file without rewriting raw video. By default at most four workers run concurrently,
 limited by available host threads and case count. Each worker needs memory

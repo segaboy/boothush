@@ -295,13 +295,13 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--repeat N] [--fail-fast] [--list] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--repeat N] [--fail-fast] [--list] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
     bool jobs_override = false, repeat_override = false;
     uint64_t jobs_val = 0, repeat_val = 1;
-    std::string filter_substr;
+    std::string filter_substr, exclude_substr;
     bool fail_fast = false, list_only = false;
     std::string report_path, junit_path;
     for (int i = 3; i < argc; ++i) {
@@ -321,6 +321,9 @@ inline int run(int argc, const char *const *argv) {
         } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
             filter_substr = argv[++i];
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
+        } else if (arg == "--exclude" && i + 1 < argc && exclude_substr.empty()) {
+            exclude_substr = argv[++i];
+            if (exclude_substr.empty()) throw std::invalid_argument("--exclude requires a nonempty substring");
         } else if (arg == "--fail-fast" && !fail_fast) {
             fail_fast = true;
         } else if (arg == "--list" && !list_only) {
@@ -356,11 +359,13 @@ inline int run(int argc, const char *const *argv) {
     std::vector<const JsonValue *> selected;
     selected.reserve(all_cases.size());
     for (const auto &c : all_cases) {
-        if (filter_substr.empty() || c.at("name").as_string().find(filter_substr) != std::string::npos)
-            selected.push_back(&c);
+        const auto &cname = c.at("name").as_string();
+        if (!filter_substr.empty() && cname.find(filter_substr) == std::string::npos) continue;
+        if (!exclude_substr.empty() && cname.find(exclude_substr) != std::string::npos) continue;
+        selected.push_back(&c);
     }
     if (selected.empty())
-        throw std::invalid_argument("no suite cases matched --filter: " + filter_substr);
+        throw std::invalid_argument("no suite cases matched selection");
     if (list_only) {
         JsonValue::Array names;
         names.reserve(selected.size());
@@ -370,6 +375,7 @@ inline int run(int argc, const char *const *argv) {
         listing["status"] = "ok";
         listing["count"] = static_cast<uint64_t>(names.size());
         if (!filter_substr.empty()) listing["filter"] = filter_substr;
+        if (!exclude_substr.empty()) listing["exclude"] = exclude_substr;
         listing["cases"] = std::move(names);
         const std::string body = json_canonical(listing) + "\n";
         if (!report_path.empty() && !write_text_file(report_path, body, false, error))
@@ -417,6 +423,31 @@ inline int run(int argc, const char *const *argv) {
         }
     }
     const uint64_t failed = results.size() - passed - skipped;
+    const double total_elapsed_ms = elapsed_ms(start);
+    std::vector<double> run_times;
+    double total_case_ms = 0.0, slowest_ms = -1.0;
+    std::string slowest_case;
+    for (const auto &r : results) {
+        if (r.at("skipped").as_bool(false)) continue;
+        const double t = r.at("elapsed_ms").as_double(0.0);
+        run_times.push_back(t);
+        total_case_ms += t;
+        if (t > slowest_ms) {
+            slowest_ms = t;
+            slowest_case = r.at("name").as_string();
+        }
+    }
+    JsonValue summary;
+    summary["executed"] = static_cast<uint64_t>(run_times.size());
+    summary["total_case_ms"] = total_case_ms;
+    summary["speedup"] = total_elapsed_ms > 0.0 ? (total_case_ms / total_elapsed_ms) : 1.0;
+    if (!run_times.empty()) {
+        std::sort(run_times.begin(), run_times.end());
+        summary["min_ms"] = run_times.front();
+        summary["median_ms"] = run_times[run_times.size() / 2];
+        summary["max_ms"] = run_times.back();
+        summary["slowest_case"] = slowest_case;
+    }
     JsonValue report;
     report["schema_version"] = "boothush.verify_report.v1";
     report["status"] = failed ? "failed" : "passed";
@@ -426,7 +457,9 @@ inline int run(int argc, const char *const *argv) {
     if (skipped) report["skipped"] = skipped;
     if (repeat_val > 1) report["repeat"] = repeat_val;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
-    report["elapsed_ms"] = elapsed_ms(start);
+    if (!exclude_substr.empty()) report["exclude"] = exclude_substr;
+    report["elapsed_ms"] = total_elapsed_ms;
+    report["summary"] = std::move(summary);
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
