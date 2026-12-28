@@ -207,6 +207,15 @@ class MachineSDKTests(unittest.TestCase):
         suite.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=[case])),
                          encoding="utf-8")
         self.assertEqual(self.bh.verify_suite(suite, jobs=1)["passed"], 1)
+        listed = self.bh.verify_cases([case], list_only=True)
+        self.assertEqual(listed["cases"], ["white"])
+        junit = self.root / "sdk-suite.xml"
+        inline = self.bh.verify_cases([case], jobs=1, filter="white", junit=junit)
+        self.assertEqual(inline["passed"], 1)
+        self.assertIn('name="white"', junit.read_text(encoding="utf-8"))
+        diff_dir = self.root / "sdk-diffs"
+        diffed = self.bh.compare_snes(self.root, rgb, snes_ranges="white:0:0:1", snes_diff_dir=diff_dir)
+        self.assertTrue(Path(diffed["segments"]["white"]["worst_diff_bmp"]).is_file())
 
     def test_reject_bad_form_data_without_outputs(self):
         for options in ({"unknown": 1}, {"base_sha256": "0" * 64}, {"boot_cpu": "missing"}):

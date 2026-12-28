@@ -9,6 +9,7 @@
 #include <charconv>
 #include <chrono>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -104,14 +105,36 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             const bool ok = (op == "$gte") ? (a >= b) : (op == "$lte") ? (a <= b)
                           : (op == "$gt")  ? (a > b)  : (a < b);
             if (!ok) return path + ": expected " + op + " " + json_canonical(rhs) + ", got " + json_canonical(actual);
+        } else if (op == "$between") {
+            if (!actual.is_number() || !rhs.is_array() || rhs.as_array().size() != 2 ||
+                !rhs.as_array()[0].is_number() || !rhs.as_array()[1].is_number())
+                return path + ": $between requires numeric actual and [lo, hi] numeric array";
+            const double a = actual.as_double();
+            const double lo = rhs.as_array()[0].as_double(), hi = rhs.as_array()[1].as_double();
+            if (a < lo || a > hi)
+                return path + ": expected value in [" + json_canonical(rhs.as_array()[0]) + ", " +
+                       json_canonical(rhs.as_array()[1]) + "], got " + json_canonical(actual);
         } else if (op == "$ne") {
             if (json_canonical(actual) == json_canonical(rhs))
                 return path + ": expected value != " + json_canonical(rhs);
-        } else if (op == "$contains") {
+        } else if (op == "$contains" || op == "$prefix" || op == "$suffix") {
             if (!actual.is_string() || !rhs.is_string())
-                return path + ": $contains requires string actual and expected values";
-            if (actual.as_string().find(rhs.as_string()) == std::string::npos)
-                return path + ": expected string containing " + json_canonical(rhs) + ", got " + json_canonical(actual);
+                return path + ": " + op + " requires string actual and expected values";
+            const auto &s = actual.as_string(), &sub = rhs.as_string();
+            const bool ok = (op == "$contains") ? (s.find(sub) != std::string::npos)
+                          : (op == "$prefix")   ? s.starts_with(sub)
+                                                : s.ends_with(sub);
+            if (!ok) return path + ": expected string matching " + op + " " + json_canonical(rhs) +
+                            ", got " + json_canonical(actual);
+        } else if (op == "$len") {
+            if (!rhs.is_int() || rhs.as_int() < 0)
+                return path + ": $len requires a non-negative integer";
+            size_t got = 0;
+            if (actual.is_array()) got = actual.as_array().size();
+            else if (actual.is_string()) got = actual.as_string().size();
+            else return path + ": $len requires an array or string actual value";
+            if (static_cast<int64_t>(got) != rhs.as_int())
+                return path + ": expected length " + std::to_string(rhs.as_int()) + ", got " + std::to_string(got);
         } else if (op == "$in") {
             if (!rhs.is_array()) return path + ": $in requires an array of allowed values";
             const auto needle = json_canonical(actual);
@@ -192,15 +215,67 @@ inline JsonValue run_case(const JsonValue &item) {
     return result;
 }
 
+inline std::string xml_escape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '&':  out += "&amp;"; break;
+        case '<':  out += "&lt;"; break;
+        case '>':  out += "&gt;"; break;
+        case '"':  out += "&quot;"; break;
+        case '\'': out += "&apos;"; break;
+        default:   out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+inline std::string format_junit_xml(const JsonValue &report) {
+    const auto &cases = report.at("cases").as_array();
+    const uint64_t total = cases.size();
+    const uint64_t failures = report.at("failed").as_u64(0);
+    const uint64_t skipped = report.at("skipped").as_u64(0);
+    const double total_sec = report.at("elapsed_ms").as_double(0.0) / 1000.0;
+    std::ostringstream xml;
+    xml << std::fixed << std::setprecision(6);
+    xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    xml << "<testsuite name=\"boothush.verify_suite\" tests=\"" << total
+        << "\" failures=\"" << failures << "\" skipped=\"" << skipped
+        << "\" time=\"" << total_sec << "\">\n";
+    for (const auto &c : cases) {
+        const double sec = c.at("elapsed_ms").as_double(0.0) / 1000.0;
+        xml << "  <testcase name=\"" << xml_escape(c.at("name").as_string())
+            << "\" time=\"" << sec << "\"";
+        if (c.at("skipped").as_bool(false)) {
+            xml << "><skipped/></testcase>\n";
+        } else if (!c.at("passed").as_bool(false)) {
+            std::string joined;
+            for (const auto &e : c.at("errors").as_array()) {
+                if (!joined.empty()) joined += "; ";
+                joined += e.is_string() ? e.as_string() : json_canonical(e);
+            }
+            xml << "><failure message=\"" << xml_escape(joined.empty() ? "failed" : joined)
+                << "\"/></testcase>\n";
+        } else {
+            xml << "/>\n";
+        }
+    }
+    xml << "</testsuite>\n";
+    return xml.str();
+}
+
 inline int run(int argc, const char *const *argv) {
+    static constexpr const char *kUsage =
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--fail-fast] [--list] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
-        throw std::invalid_argument("usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--fail-fast] [--report FILE]");
+        throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
     bool jobs_override = false;
     uint64_t jobs_val = 0;
     std::string filter_substr;
-    bool fail_fast = false;
-    std::string report_path;
+    bool fail_fast = false, list_only = false;
+    std::string report_path, junit_path;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--jobs" && i + 1 < argc && !jobs_override) {
@@ -214,18 +289,28 @@ inline int run(int argc, const char *const *argv) {
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
         } else if (arg == "--fail-fast" && !fail_fast) {
             fail_fast = true;
+        } else if (arg == "--list" && !list_only) {
+            list_only = true;
         } else if (arg == "--report" && i + 1 < argc && report_path.empty()) {
             report_path = argv[++i];
             if (report_path.empty() || std::string_view(report_path).starts_with("--"))
                 throw std::invalid_argument("--report requires a nonempty path");
+        } else if (arg == "--junit" && i + 1 < argc && junit_path.empty()) {
+            junit_path = argv[++i];
+            if (junit_path.empty() || std::string_view(junit_path).starts_with("--"))
+                throw std::invalid_argument("--junit requires a nonempty path");
         } else {
-            throw std::invalid_argument("usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--fail-fast] [--report FILE]");
+            throw std::invalid_argument(kUsage);
         }
     }
-    if (!report_path.empty()) {
-        std::error_code ec;
-        if (std::filesystem::exists(board_path_utf8(report_path), ec))
-            throw std::invalid_argument("refusing to overwrite existing report: " + report_path);
+    if (list_only && (fail_fast || !junit_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast or --junit");
+    for (const auto &out_file : {report_path, junit_path}) {
+        if (!out_file.empty()) {
+            std::error_code ec;
+            if (std::filesystem::exists(board_path_utf8(out_file), ec))
+                throw std::invalid_argument("refusing to overwrite existing output: " + out_file);
+        }
     }
     const auto start = Clock::now();
     std::string text, error;
@@ -242,6 +327,22 @@ inline int run(int argc, const char *const *argv) {
     }
     if (selected.empty())
         throw std::invalid_argument("no suite cases matched --filter: " + filter_substr);
+    if (list_only) {
+        JsonValue::Array names;
+        names.reserve(selected.size());
+        for (const auto *c : selected) names.push_back(c->at("name"));
+        JsonValue listing;
+        listing["schema_version"] = "boothush.verify_list.v1";
+        listing["status"] = "ok";
+        listing["count"] = static_cast<uint64_t>(names.size());
+        if (!filter_substr.empty()) listing["filter"] = filter_substr;
+        listing["cases"] = std::move(names);
+        const std::string body = json_canonical(listing) + "\n";
+        if (!report_path.empty() && !write_text_file(report_path, body, false, error))
+            throw std::runtime_error(error);
+        output() << body;
+        return 0;
+    }
     auto jobs = jobs_override
         ? jobs_val
         : suite.at("jobs").as_u64(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
@@ -294,6 +395,8 @@ inline int run(int argc, const char *const *argv) {
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
+        throw std::runtime_error(error);
+    if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report), false, error))
         throw std::runtime_error(error);
     output() << body;
     return failed ? 1 : 0;

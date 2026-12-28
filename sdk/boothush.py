@@ -113,7 +113,7 @@ class BootHush(CartridgeSDK):
 
     def compare_snes(self, directory, port_frames, *, port_width=256, port_height=224,
                      snes_ranges=(), port_wav=None, snes_audio_first=0, snes_audio_count=0,
-                     report=None, timeout=120):
+                     snes_diff_dir=None, report=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
                 "--port-width", port_width, "--port-height", port_height]
@@ -123,6 +123,8 @@ class BootHush(CartridgeSDK):
                          "--snes-audio-count", snes_audio_count))
         elif snes_audio_first or snes_audio_count:
             raise ValueError("audio bounds require port_wav")
+        if snes_diff_dir is not None:
+            args.extend(("--snes-diff-dir", snes_diff_dir))
         if report is not None:
             args.extend(("--report", report))
         return self._call(*args, timeout=timeout)
@@ -200,12 +202,37 @@ class BootHush(CartridgeSDK):
             raise BoardError(1, report, result.stderr)
         return report
 
-    def verify_suite(self, path, *, jobs=None, timeout=120):
+    def verify_suite(self, path, *, jobs=None, filter=None, fail_fast=False,
+                     list_only=False, report=None, junit=None, timeout=120):
         """Run trusted, bounded custom-board cases. Failed cases raise BoardError."""
         args = ["--verify-suite", path]
         if jobs is not None:
             args.extend(("--jobs", jobs))
+        if filter is not None:
+            args.extend(("--filter", filter))
+        if fail_fast:
+            args.append("--fail-fast")
+        if list_only:
+            args.append("--list")
+        if report is not None:
+            args.extend(("--report", report))
+        if junit is not None:
+            args.extend(("--junit", junit))
         return self._call(*args, timeout=timeout)
+
+    def verify_cases(self, cases, *, jobs=None, filter=None, fail_fast=False,
+                     list_only=False, report=None, junit=None, timeout=120):
+        """Run an in-memory sequence of verify-suite case dictionaries."""
+        doc = {"schema_version": "boothush.verify_suite.v1", "cases": list(cases)}
+        if jobs is not None:
+            doc["jobs"] = jobs
+        with tempfile.TemporaryDirectory(prefix="boothush-suite-") as tmp:
+            suite_path = Path(tmp) / "suite.json"
+            suite_path.write_bytes(_encode(doc))
+            return self.verify_suite(
+                suite_path, jobs=jobs, filter=filter, fail_fast=fail_fast,
+                list_only=list_only, report=report, junit=junit, timeout=timeout,
+            )
 
     def write_machine(self, destination, base, hardware, **options):
         """Validate a pinned .bhm before saving a new file. Return the report."""
@@ -268,7 +295,7 @@ class BootHush(CartridgeSDK):
             warp_idle=False, idle_ranges=(), idle_labels=None, skip_audio=False,
             skip_video=False, skip_media=False, video_rgb=None, video_rgb_256=False,
             compare_snes=None, snes_ranges=(), snes_audio=False, snes_report=None,
-            save_file=None, single_steps=False):
+            snes_diff_dir=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -280,7 +307,7 @@ class BootHush(CartridgeSDK):
                             ("--evidence", evidence), ("--video-fps", video_fps),
                             ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
                             ("--compare-snes", compare_snes), ("--snes-report", snes_report),
-                            ("--save-file", save_file)):
+                            ("--snes-diff-dir", snes_diff_dir), ("--save-file", save_file)):
             if value is not None:
                 args.extend((flag, value))
         for flag, enabled in (("--strict-full", strict_full), ("--warp-idle", warp_idle),

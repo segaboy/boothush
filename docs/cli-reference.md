@@ -175,7 +175,7 @@ for a constant envelope or fewer than two values.
 
 ### Parallel verification
 
-Run `boothush --verify-suite suite.json [--jobs N] [--filter SUBSTR] [--fail-fast] [--report FILE]` with a trusted JSON
+Run `boothush --verify-suite suite.json [--jobs N] [--filter SUBSTR] [--fail-fast] [--list] [--report FILE] [--junit FILE]` with a trusted JSON
 file. The following case uses the files from the
 [ship example](machine-player.md#try-the-example) and the repository root
 as its working directory.
@@ -203,15 +203,18 @@ Use paths relative to the invoking process or absolute paths. Keep cases
 independent. Window, controller, battery and file output options are
 excluded. Objects match the listed fields recursively. An expected object
 whose keys all start with `$` acts as a predicate matcher supporting
-numeric bounds (`$gte`, `$lte`, `$gt`, `$lt`), inequality (`$ne`),
-substring containment (`$contains`), and set membership (`$in`). Arrays
+numeric bounds (`$gte`, `$lte`, `$gt`, `$lt`, `$between`), inequality (`$ne`),
+string checks (`$contains`, `$prefix`, `$suffix`), length (`$len`),
+and set membership (`$in`). Arrays
 must match in length and order, and scalars exactly. `exit_code` defaults to zero.
 
 Use 1–1,024 cases and 1–512 argument strings per case. `--jobs` overrides
 the file's `jobs` (1–32). `--filter SUBSTR` runs only cases whose `name`
 contains `SUBSTR`. `--fail-fast` stops launching queued cases after the
-first failure (reporting unstarted cases as `skipped`). `--report FILE`
-writes the canonical report JSON to a new file in addition to stdout. By default at most four workers run concurrently,
+first failure (reporting unstarted cases as `skipped`). `--list` prints
+matched case names (`boothush.verify_list.v1`) without running them.
+`--report FILE` writes the canonical report JSON and `--junit FILE`
+writes a standard JUnit XML test report to a new file. By default at most four workers run concurrently,
 limited by available host threads and case count. Each worker needs memory
 for its own board. `boothush.verify_report.v1` includes `passed` and
 `failed` counts, elapsed milliseconds and per-case status, exit code,

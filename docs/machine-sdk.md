@@ -122,7 +122,7 @@ Both `run` and `run_cartridge` accept these additional keyword arguments.
 - Set `video_rgb=path` for a raw RGB24 recording and
   `video_rgb_256=True` for 256 × 224 output. For a live comparison,
   pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
-  `snes_audio=True` and `snes_report=path`. Inspect `result["snes_comparison"]`.
+  `snes_audio=True`, `snes_report=path` and `snes_diff_dir=dir`. Inspect `result["snes_comparison"]`.
 
 For [offline comparisons and parallel cases](cli-reference.md#headless-custom-board-checks),
 call the methods below on a `BootHush` instance. Each returns a JSON
@@ -133,8 +133,11 @@ object as a dictionary and accepts an outer `timeout` in seconds
 dump = bh.inspect_snes(reference, hash_streams=True, report=inspection_path)
 comparison = bh.compare_snes(reference, port_rgb, port_width=320, port_height=240,
                              snes_ranges=["title:0:3:60"], port_wav=mix_wav,
-                             snes_audio_first=0, snes_audio_count=60, report=metrics_path)
-checks = bh.verify_suite(suite_path, jobs=2, timeout=180)
+                             snes_audio_first=0, snes_audio_count=60,
+                             snes_diff_dir=diff_dir, report=metrics_path)
+checks = bh.verify_suite(suite_path, jobs=2, filter="ship", fail_fast=True,
+                         report=report_path, junit=junit_path, timeout=180)
+inline = bh.verify_cases(cases, jobs=2, timeout=180)
 ```
 
 The frame dimensions default to 256 × 224. Omit `port_wav` and the

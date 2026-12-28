@@ -284,14 +284,14 @@ for _ in range(3):
         verify(2)
         self.assertFalse((self.root / "unsafe.rgb").exists())
 
-        # Verify tolerance matchers ($gte, $lte, $gt, $lt, $ne, $contains, $in),
-        # --filter, --report, and --fail-fast.
+        # Verify tolerance matchers ($gte, $lte, $gt, $lt, $between, $ne, $contains,
+        # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
             dict(name="match-ok", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
-                 expect=dict(status={"$in": ["guest_time_limit", "completed"]},
-                             ticks_completed={"$gt": 0, "$lt": 500000},
+                 expect=dict(status={"$in": ["guest_time_limit", "completed"], "$prefix": "guest_", "$suffix": "_limit"},
+                             ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
-                             inspections=[dict(bytes={"$contains": "08"}), dict(bytes={"$ne": "ff"})])),
+                             inspections=[dict(bytes={"$contains": "08", "$len": 4}), dict(bytes={"$ne": "ff"})])),
             dict(name="match-fail-range", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
             dict(name="match-after-fail", argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
@@ -300,20 +300,38 @@ for _ in range(3):
         mpath = self.root / "matcher_suite.json"
         mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
                          encoding="ascii")
+        # Verify --list enumerates matched cases without executing them
+        listed = self.invoke("--verify-suite", mpath, "--list", "--filter", "match-")
+        self.assertEqual((listed["schema_version"], listed["count"], listed["cases"]),
+                         ("boothush.verify_list.v1", 3, ["match-ok", "match-fail-range", "match-after-fail"]))
         rep_out = self.root / "filtered_report.json"
-        filt = self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--report", rep_out)
+        junit_out = self.root / "filtered.xml"
+        filt = self.invoke("--verify-suite", mpath, "--filter", "match-ok",
+                           "--report", rep_out, "--junit", junit_out)
         self.assertEqual((filt["status"], filt["passed"], filt["failed"], filt["filter"]),
                          ("passed", 1, 0, "match-ok"))
         self.assertEqual(filt, json.loads(rep_out.read_bytes()))
-        # Refusing to overwrite existing --report
+        import xml.etree.ElementTree as ET
+        tree = ET.fromstring(junit_out.read_text(encoding="utf-8"))
+        self.assertEqual((tree.tag, tree.attrib["tests"], tree.attrib["failures"], tree.attrib["skipped"]),
+                         ("testsuite", "1", "0", "0"))
+        self.assertEqual(tree.find("testcase").attrib["name"], "match-ok")
+        # Refusing to overwrite existing --report or --junit
         self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--report", rep_out, code=2)
+        self.invoke("--verify-suite", mpath, "--filter", "match-ok", "--junit", junit_out, code=2)
         # Filter matching zero cases fails with exit 2
         self.invoke("--verify-suite", mpath, "--filter", "no-such-case", code=2)
-        # Fail-fast with 1 job runs match-ok, fails match-fail-range, and skips match-after-fail
-        ff = self.invoke("--verify-suite", mpath, "--jobs", "1", "--fail-fast", code=1)
+        # Fail-fast with 1 job runs match-ok, fails match-fail-range, skips match-after-fail, writes JUnit XML
+        ff_xml = self.root / "failfast.xml"
+        ff = self.invoke("--verify-suite", mpath, "--jobs", "1", "--fail-fast", "--junit", ff_xml, code=1)
         self.assertEqual((ff["status"], ff["passed"], ff["failed"], ff["skipped"]), ("failed", 1, 1, 1))
         self.assertEqual(ff["cases"][2]["status"], "skipped")
         self.assertTrue(ff["cases"][2]["skipped"])
+        ff_tree = ET.fromstring(ff_xml.read_text(encoding="utf-8"))
+        self.assertEqual((ff_tree.attrib["tests"], ff_tree.attrib["failures"], ff_tree.attrib["skipped"]),
+                         ("3", "1", "1"))
+        self.assertIsNotNone(ff_tree.findall("testcase")[1].find("failure"))
+        self.assertIsNotNone(ff_tree.findall("testcase")[2].find("skipped"))
         # Forbid --snes-diff-dir inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
         mpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=matcher_cases)),
