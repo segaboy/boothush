@@ -268,8 +268,12 @@ class FastValidation(unittest.TestCase):
         self.assertEqual(len(worst_fail["thresholds"]["failures"]), 2)
         worst_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                                "--snes-range", "dim:1:2:1", "--min-worst-psnr", "40",
-                               "--max-worst-mae", "1.0")
+                               "--max-worst-mae", "1.0", "--min-q3-frac", "0.99")
         self.assertTrue(worst_ok["thresholds"]["passed"])
+        self.assertEqual(worst_ok["segments"]["dim"]["channel_mae_rgb"], [1.0, 0.0, 0.0])
+        q3_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                              "--snes-range", "both:0:0:2", "--min-q3-frac", "0.99", code=1)
+        self.assertFalse(q3_fail["thresholds"]["passed"])
         # Refuse to overwrite existing --snes-csv
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -365,10 +369,10 @@ for _ in range(3):
         # $prefix, $suffix, $len, $in), --list, --filter, --report, --junit and --fail-fast.
         matcher_cases = [
             dict(name="match-ok", tags=["smoke", "fast"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
-                 expect=dict(status={"$in": ["guest_time_limit", "completed"], "$prefix": "guest_", "$suffix": "_limit"},
+                 expect=dict(status={"$in": ["guest_time_limit", "completed"], "$prefix": "guest_", "$suffix": "_limit", "$not_contains": "error"},
                              ticks_completed={"$gt": 0, "$lt": 500000, "$between": [1, 500000], "$approx": [250000, 250000]},
                              warp=dict(jumps={"$gte": 1}, cycles={"$gt": 0}),
-                             inspections=[dict(bytes={"$contains": "08", "$len": 4}), dict(bytes={"$ne": "ff"})])),
+                             inspections=[dict(bytes={"$contains": "08", "$len": 4, "$min_len": 2, "$max_len": 6}), dict(bytes={"$ne": "ff"})])),
             dict(name="match-fail-range", tags=["regression"], argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
                  expect=dict(status="guest_time_limit", warp=dict(jumps={"$lte": 0}))),
             dict(name="match-after-fail", tags=["smoke"], argv=self.guest(70000)[2:] + IDLE + ["--skip-media"],
@@ -457,6 +461,20 @@ for _ in range(3):
         self.assertEqual(diff_res["baseline"]["removed"], ["will-remove"])
         self.assertIsInstance(diff_res["baseline"]["elapsed_delta_ms"], (int, float))
         self.assertGreater(diff_res["baseline"]["elapsed_ratio"], 0)
+        # Verify --max-slowdown triggers exit 1 when a baseline case regresses in runtime
+        slow_base = self.root / "slow_base.json"
+        slow_base.write_text(json.dumps(dict(
+            schema_version="boothush.verify_report.v1", status="passed", elapsed_ms=30.0,
+            cases=[dict(name="keep-pass", passed=True, elapsed_ms=25.0)])), encoding="ascii")
+        slow_suite = self.root / "slow_suite.json"
+        slow_suite.write_text(json.dumps(dict(
+            schema_version="boothush.verify_suite.v1",
+            cases=[dict(name="keep-pass", argv=self.guest(40000)[2:] + IDLE + ["--skip-media"],
+                        expect=dict(status="guest_time_limit"))])), encoding="ascii")
+        perf_ok = self.invoke("--verify-suite", slow_suite, "--baseline", slow_base, "--max-slowdown", "99.0")
+        self.assertTrue(perf_ok["baseline"]["perf_passed"])
+        # --max-slowdown without --baseline is rejected
+        self.invoke("--verify-suite", slow_suite, "--max-slowdown", "2.0", code=2)
         # --list cannot be combined with --baseline; invalid baseline fails with exit 2
         self.invoke("--verify-suite", cpath, "--list", "--baseline", base_rep, code=2)
         self.invoke("--verify-suite", cpath, "--baseline", mpath, code=2)

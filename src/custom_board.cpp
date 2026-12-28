@@ -4655,7 +4655,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
     uint64_t snes_stride = 0, snes_top_diffs = 0;
-    double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_audio_corr = -2.0;
+    double snes_min_psnr = -1.0, snes_max_mae = -1.0, snes_min_worst_psnr = -1.0, snes_max_worst_mae = -1.0, snes_min_q3_frac = -1.0, snes_min_audio_corr = -2.0;
     int snes_max_audio_lag = -1;
     std::string idle_labels, rgb_path, dump_dir, snes_report, snes_diff_dir, snes_csv;
     std::vector<std::string> idle_ranges, snes_ranges;
@@ -4738,6 +4738,12 @@ static int run_custom_board(int argc, const char *const *argv) {
         else if (arg == "--max-worst-mae" && i + 1 < argc) {
             if (snes_max_worst_mae >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_max_worst_mae, 0.0, 255.0)) {
                 print_error_json("invalid_arguments", "supply --max-worst-mae once in 0..255");
+                return 2;
+            }
+        }
+        else if (arg == "--min-q3-frac" && i + 1 < argc) {
+            if (snes_min_q3_frac >= 0.0 || !SnesComparator::parse_double_opt(argv[++i], snes_min_q3_frac, 0.0, 1.0)) {
+                print_error_json("invalid_arguments", "supply --min-q3-frac once in 0..1");
                 return 2;
             }
         }
@@ -4831,7 +4837,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     if ((rgb_256 && rgb_path.empty()) ||
         (dump_dir.empty() && (snes_audio || !snes_report.empty() || !snes_diff_dir.empty() || !snes_csv.empty() ||
                               snes_top_diffs > 0 || !snes_ranges.empty() || snes_min_psnr >= 0.0 || snes_max_mae >= 0.0 ||
-                              snes_min_worst_psnr >= 0.0 || snes_max_worst_mae >= 0.0 ||
+                              snes_min_worst_psnr >= 0.0 || snes_max_worst_mae >= 0.0 || snes_min_q3_frac >= 0.0 ||
                               snes_min_audio_corr >= -1.0 || snes_max_audio_lag >= 0)) ||
         (snes_top_diffs > 0 && snes_diff_dir.empty()) ||
         (!dump_dir.empty() && video_fps != 60) || (skip_audio && snes_audio) ||
@@ -5030,6 +5036,7 @@ static int run_custom_board(int argc, const char *const *argv) {
         comp.max_mae = snes_max_mae;
         comp.min_worst_psnr = snes_min_worst_psnr;
         comp.max_worst_mae = snes_max_worst_mae;
+        comp.min_q3_frac = snes_min_q3_frac;
         comp.min_audio_corr = snes_min_audio_corr;
         comp.max_audio_lag = snes_max_audio_lag;
         comp.live = live_snes;

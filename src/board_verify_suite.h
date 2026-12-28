@@ -8,6 +8,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -136,24 +137,26 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
         } else if (op == "$ne") {
             if (json_canonical(actual) == json_canonical(rhs))
                 return path + ": expected value != " + json_canonical(rhs);
-        } else if (op == "$contains" || op == "$prefix" || op == "$suffix") {
+        } else if (op == "$contains" || op == "$not_contains" || op == "$prefix" || op == "$suffix") {
             if (!actual.is_string() || !rhs.is_string())
                 return path + ": " + op + " requires string actual and expected values";
             const auto &s = actual.as_string(), &sub = rhs.as_string();
-            const bool ok = (op == "$contains") ? (s.find(sub) != std::string::npos)
-                          : (op == "$prefix")   ? s.starts_with(sub)
-                                                : s.ends_with(sub);
+            const bool ok = (op == "$contains")     ? (s.find(sub) != std::string::npos)
+                          : (op == "$not_contains") ? (s.find(sub) == std::string::npos)
+                          : (op == "$prefix")       ? s.starts_with(sub)
+                                                    : s.ends_with(sub);
             if (!ok) return path + ": expected string matching " + op + " " + json_canonical(rhs) +
                             ", got " + json_canonical(actual);
-        } else if (op == "$len") {
+        } else if (op == "$len" || op == "$min_len" || op == "$max_len") {
             if (!rhs.is_int() || rhs.as_int() < 0)
-                return path + ": $len requires a non-negative integer";
+                return path + ": " + op + " requires a non-negative integer";
             size_t got = 0;
             if (actual.is_array()) got = actual.as_array().size();
             else if (actual.is_string()) got = actual.as_string().size();
-            else return path + ": $len requires an array or string actual value";
-            if (static_cast<int64_t>(got) != rhs.as_int())
-                return path + ": expected length " + std::to_string(rhs.as_int()) + ", got " + std::to_string(got);
+            else return path + ": " + op + " requires an array or string actual value";
+            const int64_t g = static_cast<int64_t>(got), w = rhs.as_int();
+            const bool ok = (op == "$len") ? (g == w) : (op == "$min_len") ? (g >= w) : (g <= w);
+            if (!ok) return path + ": expected " + op + " " + std::to_string(w) + ", got " + std::to_string(got);
         } else if (op == "$in") {
             if (!rhs.is_array()) return path + ": $in requires an array of allowed values";
             const auto needle = json_canonical(actual);
@@ -314,12 +317,13 @@ inline std::string format_junit_xml(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--list] [--baseline FILE] [--report FILE] [--junit FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--shard K/N] [--repeat N] [--fail-fast | --max-failures N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
     bool jobs_override = false, repeat_override = false, max_fail_override = false, shard_override = false;
     uint64_t jobs_val = 0, repeat_val = 1, max_failures = 0, shard_idx = 0, shard_total = 0;
+    double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr;
     std::vector<std::string> required_tags;
     bool fail_fast = false, list_only = false;
@@ -375,6 +379,16 @@ inline int run(int argc, const char *const *argv) {
             baseline_path = argv[++i];
             if (baseline_path.empty() || std::string_view(baseline_path).starts_with("--"))
                 throw std::invalid_argument("--baseline requires a nonempty path");
+        } else if (arg == "--max-slowdown" && i + 1 < argc && max_slowdown == 0.0) {
+            const std::string s(argv[++i]);
+            try {
+                size_t pos = 0;
+                max_slowdown = std::stod(s, &pos);
+                if (pos != s.size() || !std::isfinite(max_slowdown) || max_slowdown < 1.0 || max_slowdown > 100.0)
+                    throw std::invalid_argument("");
+            } catch (...) {
+                throw std::invalid_argument("--max-slowdown must be a finite number in 1.0..100.0");
+            }
         } else if (arg == "--report" && i + 1 < argc && report_path.empty()) {
             report_path = argv[++i];
             if (report_path.empty() || std::string_view(report_path).starts_with("--"))
@@ -390,6 +404,8 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast && max_fail_override)
         throw std::invalid_argument("choose --fail-fast or --max-failures, not both");
     if (fail_fast) max_failures = 1;
+    if (max_slowdown > 0.0 && baseline_path.empty())
+        throw std::invalid_argument("--max-slowdown requires --baseline");
     if (list_only && (max_failures > 0 || repeat_override || !junit_path.empty() || !baseline_path.empty()))
         throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --repeat, --baseline or --junit");
     for (const auto &out_file : {report_path, junit_path}) {
@@ -561,6 +577,7 @@ inline int run(int argc, const char *const *argv) {
     }
     report["elapsed_ms"] = total_elapsed_ms;
     report["summary"] = std::move(summary);
+    bool perf_failed = false;
     if (!baseline_path.empty()) {
         struct BaseCase { bool passed = false, skipped = false; double ms = 0.0; };
         std::map<std::string, BaseCase> base_map;
@@ -572,6 +589,7 @@ inline int run(int argc, const char *const *argv) {
                 bc.at("elapsed_ms").as_double(0.0)
             };
         }
+        const double slow_thresh = max_slowdown > 0.0 ? max_slowdown : 2.0;
         std::set<std::string> seen_now;
         JsonValue::Array regressions, fixed, added, removed, slowdowns;
         for (const auto &r : results) {
@@ -587,7 +605,7 @@ inline int run(int argc, const char *const *argv) {
                 const auto &bc = it->second;
                 if (bc.passed && !cur_pass && !cur_skip) regressions.emplace_back(cname);
                 else if (!bc.passed && !bc.skipped && cur_pass) fixed.emplace_back(cname);
-                if (!bc.skipped && !cur_skip && bc.ms >= 25.0 && cur_ms > bc.ms * 2.0) {
+                if (!bc.skipped && !cur_skip && bc.ms >= 25.0 && cur_ms > bc.ms * slow_thresh) {
                     JsonValue sd;
                     sd["name"] = cname;
                     sd["baseline_ms"] = bc.ms;
@@ -601,6 +619,7 @@ inline int run(int argc, const char *const *argv) {
             if (!seen_now.contains(bname)) removed.emplace_back(bname);
         }
         const double base_elapsed = baseline_doc.at("elapsed_ms").as_double(0.0);
+        if (max_slowdown > 0.0 && !slowdowns.empty()) perf_failed = true;
         JsonValue diff;
         diff["path"] = baseline_path;
         diff["regressions"] = std::move(regressions);
@@ -609,9 +628,14 @@ inline int run(int argc, const char *const *argv) {
         diff["removed"] = std::move(removed);
         diff["elapsed_delta_ms"] = total_elapsed_ms - base_elapsed;
         diff["elapsed_ratio"] = base_elapsed > 0.0 ? (total_elapsed_ms / base_elapsed) : 1.0;
+        if (max_slowdown > 0.0) {
+            diff["max_slowdown"] = max_slowdown;
+            diff["perf_passed"] = !perf_failed;
+        }
         diff["slowdowns"] = std::move(slowdowns);
         report["baseline"] = std::move(diff);
     }
+    if (perf_failed) report["status"] = "failed";
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
@@ -619,7 +643,7 @@ inline int run(int argc, const char *const *argv) {
     if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report), false, error))
         throw std::runtime_error(error);
     output() << body;
-    return failed ? 1 : 0;
+    return (failed || perf_failed) ? 1 : 0;
 }
 
 } // namespace boothush::board::verify
