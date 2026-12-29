@@ -260,7 +260,7 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 if (ascii_lower(a[i]) != ascii_lower(b[i])) eq = false;
             }
             if (!eq) return path + ": expected $casefold_eq " + json_canonical(rhs) + ", got " + json_canonical(actual);
-        } else if (op == "$hex_eq" || op == "$hex_contains") {
+        } else if (op == "$hex_eq" || op == "$hex_contains" || op == "$hex_not_contains") {
             if (!actual.is_string() || !rhs.is_string())
                 return path + ": " + op + " requires hex string actual and expected values";
             auto norm_hex = [](const std::string &in, std::string &out) -> bool {
@@ -282,12 +282,15 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 if (na != ne)
                     return path + ": expected hex " + ne + ", got " + na;
             } else {
-                if (ne.empty()) return path + ": $hex_contains requires a non-empty hex pattern";
+                if (ne.empty()) return path + ": " + op + " requires a non-empty hex pattern";
                 bool found = false;
                 for (size_t pos = 0; pos + ne.size() <= na.size(); pos += 2) {
                     if (na.compare(pos, ne.size(), ne) == 0) { found = true; break; }
                 }
-                if (!found) return path + ": expected byte-aligned hex containing " + ne + ", got " + na;
+                if (op == "$hex_contains" && !found)
+                    return path + ": expected byte-aligned hex containing " + ne + ", got " + na;
+                if (op == "$hex_not_contains" && found)
+                    return path + ": expected byte-aligned hex not containing " + ne + ", got " + na;
             }
         } else if (op == "$hex_u8") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
@@ -396,6 +399,28 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             const int64_t g = static_cast<int64_t>(got), w = rhs.as_int();
             const bool ok = (op == "$len") ? (g == w) : (op == "$min_len") ? (g >= w) : (g <= w);
             if (!ok) return path + ": expected " + op + " " + std::to_string(w) + ", got " + std::to_string(got);
+        } else if (op == "$len_between") {
+            if (!rhs.is_array() || rhs.as_array().size() != 2 ||
+                !rhs.as_array()[0].is_int() || !rhs.as_array()[1].is_int())
+                return path + ": $len_between requires [lo, hi] non-negative int array";
+            size_t got = 0;
+            if (actual.is_array()) got = actual.as_array().size();
+            else if (actual.is_string()) got = actual.as_string().size();
+            else return path + ": $len_between requires an array or string actual value";
+            const int64_t g = static_cast<int64_t>(got);
+            const int64_t lo = rhs.as_array()[0].as_int(), hi = rhs.as_array()[1].as_int();
+            if (lo < 0 || hi < lo) return path + ": $len_between requires 0 <= lo <= hi";
+            if (g < lo || g > hi)
+                return path + ": expected length in [" + std::to_string(lo) + ", " + std::to_string(hi) + "], got " + std::to_string(got);
+        } else if (op == "$sum") {
+            if (!actual.is_array()) return path + ": $sum requires a numeric array actual value";
+            double total = 0.0;
+            for (const auto &el : actual.as_array()) {
+                if (!el.is_number()) return path + ": $sum requires all-numeric array elements";
+                total += el.as_double();
+            }
+            auto err = mismatch(JsonValue(total), rhs, path + ".$sum");
+            if (!err.empty()) return err;
         } else if (op == "$exists") {
             if (!rhs.is_bool()) return path + ": $exists requires a boolean";
             if (!rhs.as_bool()) return path + ": expected field to be absent";
@@ -788,14 +813,14 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--min-passed N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--max-case-p95-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--name-glob PAT] [--exclude SUBSTR] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--min-passed N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--max-case-p95-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
     bool jobs_override = false, repeat_override = false, retries_override = false, max_fail_override = false, min_passed_override = false, shard_override = false, shuffle_override = false, budget_override = false, total_case_budget_override = false, p95_budget_override = false, case_budget_override = false, slowest_override = false;
     uint64_t jobs_val = 0, repeat_val = 1, retries_val = 0, max_failures = 0, min_passed = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, max_total_case_ms = 0, max_case_p95_ms = 0, case_max_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
-    std::string filter_substr, exclude_substr, only_failed_path;
+    std::string filter_substr, name_glob, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, any_tags, excluded_tags;
     bool fail_fast = false, fail_on_flaky = false, list_only = false;
     std::string baseline_path, report_path, junit_path, junit_suite_name, summary_md_path, csv_path;
@@ -858,6 +883,10 @@ inline int run(int argc, const char *const *argv) {
         } else if (arg == "--filter" && i + 1 < argc && filter_substr.empty()) {
             filter_substr = argv[++i];
             if (filter_substr.empty()) throw std::invalid_argument("--filter requires a nonempty substring");
+        } else if (arg == "--name-glob" && i + 1 < argc && name_glob.empty()) {
+            name_glob = argv[++i];
+            if (name_glob.empty() || std::string_view(name_glob).starts_with("--"))
+                throw std::invalid_argument("--name-glob requires a nonempty wildcard pattern");
         } else if (arg == "--exclude" && i + 1 < argc && exclude_substr.empty()) {
             exclude_substr = argv[++i];
             if (exclude_substr.empty()) throw std::invalid_argument("--exclude requires a nonempty substring");
@@ -1002,10 +1031,22 @@ inline int run(int argc, const char *const *argv) {
     const auto &all_cases = suite.at("cases").as_array();
     std::vector<const JsonValue *> selected;
     selected.reserve(all_cases.size());
+    auto glob_match = [](const std::string &text, const std::string &pat) -> bool {
+        size_t ti = 0, pi = 0, star_pi = std::string::npos, star_ti = 0;
+        while (ti < text.size()) {
+            if (pi < pat.size() && (pat[pi] == '?' || pat[pi] == text[ti])) { ++ti; ++pi; }
+            else if (pi < pat.size() && pat[pi] == '*') { star_pi = pi++; star_ti = ti; }
+            else if (star_pi != std::string::npos) { pi = star_pi + 1; ti = ++star_ti; }
+            else return false;
+        }
+        while (pi < pat.size() && pat[pi] == '*') ++pi;
+        return pi == pat.size();
+    };
     for (const auto &c : all_cases) {
         const auto &cname = c.at("name").as_string();
         if (!only_failed_path.empty() && !prev_failed_names.contains(cname)) continue;
         if (!filter_substr.empty() && cname.find(filter_substr) == std::string::npos) continue;
+        if (!name_glob.empty() && !glob_match(cname, name_glob)) continue;
         if (!exclude_substr.empty() && cname.find(exclude_substr) != std::string::npos) continue;
         if (!required_tags.empty()) {
             if (!c.has("tags")) continue;
@@ -1091,6 +1132,7 @@ inline int run(int argc, const char *const *argv) {
         }
         if (!only_failed_path.empty()) listing["only_failed"] = only_failed_path;
         if (!filter_substr.empty()) listing["filter"] = filter_substr;
+        if (!name_glob.empty()) listing["name_glob"] = name_glob;
         if (!exclude_substr.empty()) listing["exclude"] = exclude_substr;
         if (!required_tags.empty()) {
             JsonValue::Array ta;
@@ -1252,6 +1294,7 @@ inline int run(int argc, const char *const *argv) {
     if (case_budget_override) report["case_max_ms"] = case_max_ms;
     if (!only_failed_path.empty()) report["only_failed"] = only_failed_path;
     if (!filter_substr.empty()) report["filter"] = filter_substr;
+    if (!name_glob.empty()) report["name_glob"] = name_glob;
     if (!exclude_substr.empty()) report["exclude"] = exclude_substr;
     if (!required_tags.empty()) {
         JsonValue::Array ta;
