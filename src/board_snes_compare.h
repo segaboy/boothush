@@ -582,6 +582,7 @@ public:
     double min_worst_psnr = -1.0;
     double max_worst_mae = -1.0;
     double min_exact_frac = -1.0;
+    double min_exact_frame_frac = -1.0;
     double min_q3_frac = -1.0;
     double min_audio_corr = -2.0;
     double min_rms_ratio = -1.0;
@@ -591,6 +592,7 @@ public:
     double max_audio_p95_rms_diff = -1.0;
     double max_psnr_drop = -1.0;
     double max_mae_increase = -1.0;
+    double max_q3_frac_drop = -1.0;
     double max_luma_corr_drop = -1.0;
     double max_audio_corr_drop = -1.0;
     double max_channel_bias = -1.0;
@@ -1191,6 +1193,7 @@ public:
             seg["frames_compared"] = r.frames_compared;
             seg["diff_frames"] = r.diff_frames;
             seg["exact_frames"] = r.frames_compared - r.diff_frames;
+            seg["exact_frame_fraction"] = r.frames_compared ? double(r.frames_compared - r.diff_frames) / double(r.frames_compared) : 0.0;
             seg["port_black_frames"] = r.port_black_frames;
             seg["snes_black_frames"] = r.snes_black_frames;
             seg["black_frame_delta"] = int64_t(r.port_black_frames) - int64_t(r.snes_black_frames);
@@ -1256,6 +1259,7 @@ public:
             for (bool b : r.port_peaks) if (b) ++pp;
             for (bool b : r.snes_peaks) if (b) ++sp;
             seg["mean_abs_channel_error_0_to_255"] = mean_abs;
+            seg["mean_rmse"] = std::sqrt(mse);
             JsonValue::Array cmae;
             cmae.emplace_back(pixels ? double(r.abs_r_sum) / double(pixels) : 0.0);
             cmae.emplace_back(pixels ? double(r.abs_g_sum) / double(pixels) : 0.0);
@@ -1369,12 +1373,16 @@ public:
                         uint64_t port_silent = 0, snes_silent = 0;
                         double max_rms_diff = 0.0;
                         uint32_t worst_audio_f = audio_first;
-                        std::vector<double> rms_diffs, active_ratios;
+                        std::vector<double> rms_diffs, active_ratios, p_sorted, s_sorted;
                         rms_diffs.reserve(n);
                         active_ratios.reserve(n);
+                        p_sorted.reserve(n);
+                        s_sorted.reserve(n);
                         for (size_t i = 0; i < n; ++i) {
                             psum += port_env[i];
                             ssum += snes_env[i];
+                            p_sorted.push_back(port_env[i]);
+                            s_sorted.push_back(snes_env[i]);
                             if (port_env[i] > port_rms_max) port_rms_max = port_env[i];
                             if (snes_env[i] > snes_rms_max) snes_rms_max = snes_env[i];
                             if (port_env[i] < 1.0) ++port_silent;
@@ -1389,9 +1397,12 @@ public:
                         }
                         std::sort(rms_diffs.begin(), rms_diffs.end());
                         std::sort(active_ratios.begin(), active_ratios.end());
-                        const double p95_rms_diff = rms_diffs.empty() ? 0.0
-                            : rms_diffs[std::min(rms_diffs.size() - 1,
-                                static_cast<size_t>(std::ceil(0.95 * double(rms_diffs.size()))) - 1)];
+                        std::sort(p_sorted.begin(), p_sorted.end());
+                        std::sort(s_sorted.begin(), s_sorted.end());
+                        const size_t p95_aidx = n ? std::min(n - 1, static_cast<size_t>(std::ceil(0.95 * double(n))) - 1) : 0;
+                        const double p95_rms_diff = rms_diffs.empty() ? 0.0 : rms_diffs[p95_aidx];
+                        const double port_rms_p95 = p_sorted.empty() ? 0.0 : p_sorted[p95_aidx];
+                        const double snes_rms_p95 = s_sorted.empty() ? 0.0 : s_sorted[p95_aidx];
                         const double pmean = n ? psum / double(n) : 0.0;
                         const double smean = n ? ssum / double(n) : 0.0;
                         const double corr0 = detail::pearson_corr_lag(port_env, snes_env, 0);
@@ -1413,6 +1424,8 @@ public:
                         au["envelope_correlation"] = corr0;
                         au["port_rms_mean"] = pmean;
                         au["snes_rms_mean"] = smean;
+                        au["port_rms_p95"] = port_rms_p95;
+                        au["snes_rms_p95"] = snes_rms_p95;
                         au["port_rms_max"] = port_rms_max;
                         au["snes_rms_max"] = snes_rms_max;
                         au["rms_ratio"] = smean > 0.0 ? (pmean / smean) : 0.0;
@@ -1467,7 +1480,7 @@ public:
         }
 
         if (min_psnr >= 0.0 || max_mae >= 0.0 || max_p50_mae >= 0.0 || max_p95_mae >= 0.0 || min_worst_psnr >= 0.0 || max_worst_mae >= 0.0 ||
-            min_exact_frac >= 0.0 || min_q3_frac >= 0.0 || max_channel_bias >= 0.0 || max_luma_diff >= 0.0 || min_luma_corr >= -1.0 || max_video_lag >= 0 ||
+            min_exact_frac >= 0.0 || min_exact_frame_frac >= 0.0 || min_q3_frac >= 0.0 || max_channel_bias >= 0.0 || max_luma_diff >= 0.0 || min_luma_corr >= -1.0 || max_video_lag >= 0 ||
             min_audio_corr >= -1.0 || min_rms_ratio >= 0.0 || max_rms_ratio >= 0.0 || min_active_rms_ratio >= 0.0 || max_active_rms_ratio >= 0.0 || max_audio_p95_rms_diff >= 0.0 ||
             max_audio_lag >= 0 || max_audio_clip >= 0 || max_audio_silent_frames >= 0 || max_audio_silence_delta >= 0 || max_diff_frames >= 0 || min_exact_frames >= 0 || max_black_frame_delta >= 0 || max_channel_err_limit >= 0) {
             JsonValue::Array failures;
@@ -1537,6 +1550,12 @@ public:
                     std::ostringstream ss;
                     ss << name << ": exact_frac " << seg.at("pixel_fraction_exact").as_double()
                        << " < min_exact_frac " << min_exact_frac;
+                    failures.emplace_back(ss.str());
+                }
+                if (min_exact_frame_frac >= 0.0 && seg.at("exact_frame_fraction").as_double() < min_exact_frame_frac) {
+                    std::ostringstream ss;
+                    ss << name << ": exact_frame_fraction " << seg.at("exact_frame_fraction").as_double()
+                       << " < min_exact_frame_frac " << min_exact_frame_frac;
                     failures.emplace_back(ss.str());
                 }
                 if (min_q3_frac >= 0.0 && seg.at("pixel_fraction_after_3bit_quantization").as_double() < min_q3_frac) {
@@ -1699,6 +1718,7 @@ public:
             if (min_worst_psnr >= 0.0) th["min_worst_psnr"] = min_worst_psnr;
             if (max_worst_mae >= 0.0) th["max_worst_mae"] = max_worst_mae;
             if (min_exact_frac >= 0.0) th["min_exact_frac"] = min_exact_frac;
+            if (min_exact_frame_frac >= 0.0) th["min_exact_frame_frac"] = min_exact_frame_frac;
             if (min_q3_frac >= 0.0) th["min_q3_frac"] = min_q3_frac;
             if (max_channel_bias >= 0.0) th["max_channel_bias"] = max_channel_bias;
             if (max_luma_diff >= 0.0) th["max_luma_diff"] = max_luma_diff;
@@ -1728,6 +1748,7 @@ public:
             bl["path"] = board_path_text(baseline_path);
             if (max_psnr_drop >= 0.0) bl["max_psnr_drop_db"] = max_psnr_drop;
             if (max_mae_increase >= 0.0) bl["max_mae_increase"] = max_mae_increase;
+            if (max_q3_frac_drop >= 0.0) bl["max_q3_frac_drop"] = max_q3_frac_drop;
             if (max_luma_corr_drop >= 0.0) bl["max_luma_corr_drop"] = max_luma_corr_drop;
             if (max_audio_corr_drop >= 0.0) bl["max_audio_corr_drop"] = max_audio_corr_drop;
             JsonValue seg_diffs;
@@ -1750,8 +1771,14 @@ public:
                     sd["worst_psnr_delta_db"] = cur.at("worst_frame_psnr_db").as_double(0.0) -
                                                 bseg.at("worst_frame_psnr_db").as_double(0.0);
                 }
-                sd["q3_frac_delta"] = cur.at("pixel_fraction_after_3bit_quantization").as_double(0.0) -
-                                      bseg.at("pixel_fraction_after_3bit_quantization").as_double(0.0);
+                const double d_q3 = cur.at("pixel_fraction_after_3bit_quantization").as_double(0.0) -
+                                    bseg.at("pixel_fraction_after_3bit_quantization").as_double(0.0);
+                sd["q3_frac_delta"] = d_q3;
+                if (max_q3_frac_drop >= 0.0 && d_q3 < -max_q3_frac_drop - 1e-9) {
+                    std::ostringstream ss;
+                    ss << name << ": q3_frac dropped by " << (-d_q3) << " > max_q3_frac_drop " << max_q3_frac_drop;
+                    bfail.emplace_back(ss.str());
+                }
                 if (cur.has("luma_correlation") && bseg.has("luma_correlation")) {
                     const double d_lc = cur.at("luma_correlation").as_double(0.0) -
                                         bseg.at("luma_correlation").as_double(0.0);
@@ -1912,7 +1939,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     uint32_t port_w = SnesDumpLayout::kWidth, port_h = SnesDumpLayout::kHeight;
     uint32_t audio_first = 0, audio_count = 0, stride = 1, top_diffs = 1, diff_scale = 0;
     bool check_audio = false;
-    double min_psnr = -1.0, max_mae = -1.0, max_p50_mae = -1.0, max_p95_mae = -1.0, min_worst_psnr = -1.0, max_worst_mae = -1.0, min_exact_frac = -1.0, min_q3_frac = -1.0, max_channel_bias = -1.0, max_luma_diff = -1.0, min_luma_corr = -2.0, min_audio_corr = -2.0, min_rms_ratio = -1.0, max_rms_ratio = -1.0, min_active_rms_ratio = -1.0, max_active_rms_ratio = -1.0, max_audio_p95_rms_diff = -1.0, max_psnr_drop = -1.0, max_mae_increase = -1.0, max_luma_corr_drop = -1.0, max_audio_corr_drop = -1.0;
+    double min_psnr = -1.0, max_mae = -1.0, max_p50_mae = -1.0, max_p95_mae = -1.0, min_worst_psnr = -1.0, max_worst_mae = -1.0, min_exact_frac = -1.0, min_exact_frame_frac = -1.0, min_q3_frac = -1.0, max_channel_bias = -1.0, max_luma_diff = -1.0, min_luma_corr = -2.0, min_audio_corr = -2.0, min_rms_ratio = -1.0, max_rms_ratio = -1.0, min_active_rms_ratio = -1.0, max_active_rms_ratio = -1.0, max_audio_p95_rms_diff = -1.0, max_psnr_drop = -1.0, max_mae_increase = -1.0, max_q3_frac_drop = -1.0, max_luma_corr_drop = -1.0, max_audio_corr_drop = -1.0;
     int max_video_lag = -1, max_audio_lag = -1;
     int64_t max_audio_clip = -1, max_audio_silent_frames = -1, max_audio_silence_delta = -1, max_diff_frames = -1, min_exact_frames = -1, max_black_frame_delta = -1, max_channel_err_limit = -1;
     auto bad_number = [](const std::string &arg) {
@@ -1948,6 +1975,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--snes-baseline" && i + 1 < argc && baseline_path.empty()) baseline_path = argv[++i];
         else if (arg == "--max-psnr-drop" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_psnr_drop, 0.0, 99.0)) return bad_number(arg); }
         else if (arg == "--max-mae-increase" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_mae_increase, 0.0, 255.0)) return bad_number(arg); }
+        else if (arg == "--max-q3-frac-drop" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_q3_frac_drop, 0.0, 1.0)) return bad_number(arg); }
         else if (arg == "--max-luma-corr-drop" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_luma_corr_drop, 0.0, 2.0)) return bad_number(arg); }
         else if (arg == "--max-audio-corr-drop" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_audio_corr_drop, 0.0, 2.0)) return bad_number(arg); }
         else if (arg == "--snes-audio-first" && i + 1 < argc) { if (!parse_u32(argv[++i], audio_first)) return bad_number(arg); }
@@ -1969,6 +1997,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
         else if (arg == "--min-worst-psnr" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_worst_psnr, 0.0, 99.0)) return bad_number(arg); }
         else if (arg == "--max-worst-mae" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_worst_mae, 0.0, 255.0)) return bad_number(arg); }
         else if (arg == "--min-exact-frac" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_exact_frac, 0.0, 1.0)) return bad_number(arg); }
+        else if (arg == "--min-exact-frame-frac" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_exact_frame_frac, 0.0, 1.0)) return bad_number(arg); }
         else if (arg == "--min-q3-frac" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], min_q3_frac, 0.0, 1.0)) return bad_number(arg); }
         else if (arg == "--max-channel-bias" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_channel_bias, 0.0, 255.0)) return bad_number(arg); }
         else if (arg == "--max-luma-diff" && i + 1 < argc) { if (!SnesComparator::parse_double_opt(argv[++i], max_luma_diff, 0.0, 255.0)) return bad_number(arg); }
@@ -1996,7 +2025,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     }
     if (dump_dir.empty() || port_frames.empty() || port_w > 8192 || port_h > 8192 || range_specs.size() > 128 ||
         (diff_scale > 0 && diff_dir.empty()) ||
-        ((max_psnr_drop >= 0.0 || max_mae_increase >= 0.0 || max_luma_corr_drop >= 0.0 || max_audio_corr_drop >= 0.0) && baseline_path.empty()) ||
+        ((max_psnr_drop >= 0.0 || max_mae_increase >= 0.0 || max_q3_frac_drop >= 0.0 || max_luma_corr_drop >= 0.0 || max_audio_corr_drop >= 0.0) && baseline_path.empty()) ||
         (min_rms_ratio >= 0.0 && max_rms_ratio >= 0.0 && min_rms_ratio > max_rms_ratio) ||
         (min_active_rms_ratio >= 0.0 && max_active_rms_ratio >= 0.0 && min_active_rms_ratio > max_active_rms_ratio)) {
         JsonValue out;
@@ -2032,6 +2061,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.min_worst_psnr = min_worst_psnr;
     comp.max_worst_mae = max_worst_mae;
     comp.min_exact_frac = min_exact_frac;
+    comp.min_exact_frame_frac = min_exact_frame_frac;
     comp.min_q3_frac = min_q3_frac;
     comp.max_channel_bias = max_channel_bias;
     comp.max_luma_diff = max_luma_diff;
@@ -2045,6 +2075,7 @@ inline int run_compare_snes_cli(int argc, const char *const *argv) {
     comp.max_audio_p95_rms_diff = max_audio_p95_rms_diff;
     comp.max_psnr_drop = max_psnr_drop;
     comp.max_mae_increase = max_mae_increase;
+    comp.max_q3_frac_drop = max_q3_frac_drop;
     comp.max_luma_corr_drop = max_luma_corr_drop;
     comp.max_audio_corr_drop = max_audio_corr_drop;
     comp.max_audio_lag = max_audio_lag;
