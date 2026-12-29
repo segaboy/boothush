@@ -304,7 +304,7 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             if ((nibs & 1u) != 0) return path + ": $hex_len requires an even-length hex string";
             auto err = mismatch(JsonValue(static_cast<uint64_t>(nibs / 2)), rhs, path + ".$hex_len");
             if (!err.empty()) return err;
-        } else if (op == "$casefold_eq" || op == "$casefold_contains") {
+        } else if (op == "$casefold_eq" || op == "$casefold_contains" || op == "$casefold_prefix" || op == "$casefold_suffix") {
             if (!actual.is_string() || !rhs.is_string())
                 return path + ": " + op + " requires string actual and expected values";
             auto ascii_lower = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
@@ -313,12 +313,11 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             lb.reserve(rhs.as_string().size());
             for (char c : actual.as_string()) la.push_back(ascii_lower(c));
             for (char c : rhs.as_string()) lb.push_back(ascii_lower(c));
-            if (op == "$casefold_eq") {
-                if (la != lb) return path + ": expected $casefold_eq " + json_canonical(rhs) + ", got " + json_canonical(actual);
-            } else {
-                if (la.find(lb) == std::string::npos)
-                    return path + ": expected $casefold_contains " + json_canonical(rhs) + ", got " + json_canonical(actual);
-            }
+            const bool ok = (op == "$casefold_eq")       ? (la == lb)
+                          : (op == "$casefold_contains") ? (la.find(lb) != std::string::npos)
+                          : (op == "$casefold_prefix")   ? la.starts_with(lb)
+                                                         : la.ends_with(lb);
+            if (!ok) return path + ": expected " + op + " " + json_canonical(rhs) + ", got " + json_canonical(actual);
         } else if (op == "$casefold_in" || op == "$casefold_not_in") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().empty())
                 return path + ": " + op + " requires string actual and non-empty string array";
@@ -706,7 +705,7 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             }
             auto err = mismatch(JsonValue(total / double(actual.as_array().size())), rhs, path + ".$mean");
             if (!err.empty()) return err;
-        } else if (op == "$median" || op == "$p10" || op == "$p90" || op == "$p95") {
+        } else if (op == "$median" || op == "$p10" || op == "$p25" || op == "$p75" || op == "$p90" || op == "$p95") {
             if (!actual.is_array() || actual.as_array().empty())
                 return path + ": " + op + " requires a non-empty numeric array actual value";
             std::vector<double> vals;
@@ -717,7 +716,7 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             }
             std::sort(vals.begin(), vals.end());
             const size_t n = vals.size();
-            const double q = (op == "$p10") ? 0.10 : (op == "$p90") ? 0.90 : 0.95;
+            const double q = (op == "$p10") ? 0.10 : (op == "$p25") ? 0.25 : (op == "$p75") ? 0.75 : (op == "$p90") ? 0.90 : 0.95;
             const double stat = (op == "$median")
                 ? ((n & 1u) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]))
                 : vals[std::min(n - 1, static_cast<size_t>(std::floor(q * double(n - 1))))];
@@ -1097,6 +1096,9 @@ inline std::string format_summary_md(const JsonValue &report) {
             if (sm.has("stddev_ms")) {
                 md << ", stddev `" << sm.at("stddev_ms").as_double(0.0) << " ms`";
             }
+            if (sm.has("iqr_ms")) {
+                md << ", iqr `" << sm.at("iqr_ms").as_double(0.0) << " ms`";
+            }
         }
         md << ")";
     }
@@ -1132,6 +1134,11 @@ inline std::string format_summary_md(const JsonValue &report) {
             md << "- **Case Stddev Budget**: " << b.at("actual_case_stddev_ms").as_double(0.0)
                << " / " << b.at("max_case_stddev_ms").as_double(0.0) << " ms (`"
                << (b.at("actual_case_stddev_ms").as_double(0.0) <= b.at("max_case_stddev_ms").as_double(0.0) + 1e-9 ? "ok" : "exceeded") << "`)\n";
+        }
+        if (b.has("max_case_iqr_ms")) {
+            md << "- **Case IQR Budget**: " << b.at("actual_case_iqr_ms").as_double(0.0)
+               << " / " << b.at("max_case_iqr_ms").as_double(0.0) << " ms (`"
+               << (b.at("actual_case_iqr_ms").as_double(0.0) <= b.at("max_case_iqr_ms").as_double(0.0) + 1e-9 ? "ok" : "exceeded") << "`)\n";
         }
         if (b.has("min_speedup")) {
             md << "- **Parallel Speedup Budget**: " << b.at("actual_speedup").as_double(0.0)
@@ -1216,13 +1223,13 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--name-glob PAT] [--exclude SUBSTR] [--exclude-glob PAT] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--sort-cases name|reverse|baseline-slowest|baseline-fastest | --shuffle SEED] [--shard K/N] [--offset N] [--limit N] [--repeat N | --retries N [--fail-on-flaky | --max-flaky N]] [--fail-fast | --max-failures N] [--min-passed N] [--min-executed N] [--min-pass-rate R] [--max-skipped N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--max-case-p95-ms MS] [--max-mean-case-ms MS] [--max-case-median-ms MS] [--max-case-stddev-ms MS] [--min-speedup R] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R] [--max-baseline-slowdowns N] [--max-baseline-elapsed-ratio R] [--max-baseline-elapsed-delta-ms MS] [--fail-on-regressions]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--name-glob PAT] [--exclude SUBSTR] [--exclude-glob PAT] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--sort-cases name|reverse|baseline-slowest|baseline-fastest | --shuffle SEED] [--shard K/N] [--offset N] [--limit N] [--repeat N | --retries N [--fail-on-flaky | --max-flaky N]] [--fail-fast | --max-failures N] [--min-passed N] [--min-executed N] [--min-pass-rate R] [--max-skipped N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--max-case-p95-ms MS] [--max-mean-case-ms MS] [--max-case-median-ms MS] [--max-case-stddev-ms MS] [--max-case-iqr-ms MS] [--min-speedup R] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R] [--max-baseline-slowdowns N] [--max-baseline-elapsed-ratio R] [--max-baseline-elapsed-delta-ms MS] [--fail-on-regressions]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, retries_override = false, max_flaky_override = false, max_fail_override = false, min_passed_override = false, min_executed_override = false, min_pass_rate_override = false, max_skipped_override = false, offset_override = false, limit_override = false, shard_override = false, shuffle_override = false, budget_override = false, total_case_budget_override = false, p95_budget_override = false, mean_budget_override = false, median_budget_override = false, stddev_budget_override = false, case_budget_override = false, slowest_override = false, max_base_slowdowns_override = false, max_base_delta_override = false;
+    bool jobs_override = false, repeat_override = false, retries_override = false, max_flaky_override = false, max_fail_override = false, min_passed_override = false, min_executed_override = false, min_pass_rate_override = false, max_skipped_override = false, offset_override = false, limit_override = false, shard_override = false, shuffle_override = false, budget_override = false, total_case_budget_override = false, p95_budget_override = false, mean_budget_override = false, median_budget_override = false, stddev_budget_override = false, iqr_budget_override = false, case_budget_override = false, slowest_override = false, max_base_slowdowns_override = false, max_base_delta_override = false;
     uint64_t jobs_val = 0, repeat_val = 1, retries_val = 0, max_flaky = 0, max_failures = 0, min_passed = 0, min_executed = 0, max_skipped = 0, offset_val = 0, limit_val = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, max_total_case_ms = 0, max_case_p95_ms = 0, max_mean_case_ms = 0, max_case_median_ms = 0, case_max_ms = 0, slowest_n = 0, max_baseline_slowdowns = 0, max_baseline_elapsed_delta_ms = 0;
-    double max_slowdown = 0.0, max_baseline_elapsed_ratio = 0.0, min_speedup = 0.0, min_pass_rate = 0.0, max_case_stddev_ms = 0.0;
+    double max_slowdown = 0.0, max_baseline_elapsed_ratio = 0.0, min_speedup = 0.0, min_pass_rate = 0.0, max_case_stddev_ms = 0.0, max_case_iqr_ms = 0.0;
     std::string filter_substr, name_glob, exclude_substr, exclude_glob, only_failed_path, sort_cases;
     std::vector<std::string> required_tags, any_tags, excluded_tags;
     bool fail_fast = false, fail_on_flaky = false, fail_on_regressions = false, list_only = false;
@@ -1341,6 +1348,17 @@ inline int run(int argc, const char *const *argv) {
                 throw std::invalid_argument("--max-case-stddev-ms must be a finite number in 0.0..3600000.0");
             }
             stddev_budget_override = true;
+        } else if (arg == "--max-case-iqr-ms" && i + 1 < argc && !iqr_budget_override) {
+            const std::string s(argv[++i]);
+            try {
+                size_t pos = 0;
+                max_case_iqr_ms = std::stod(s, &pos);
+                if (pos != s.size() || !std::isfinite(max_case_iqr_ms) || max_case_iqr_ms < 0.0 || max_case_iqr_ms > 3600000.0)
+                    throw std::invalid_argument("");
+            } catch (...) {
+                throw std::invalid_argument("--max-case-iqr-ms must be a finite number in 0.0..3600000.0");
+            }
+            iqr_budget_override = true;
         } else if (arg == "--min-speedup" && i + 1 < argc && min_speedup == 0.0) {
             const std::string s(argv[++i]);
             try {
@@ -1513,8 +1531,8 @@ inline int run(int argc, const char *const *argv) {
         throw std::invalid_argument("--junit-suite-name requires --junit");
     if ((sort_cases == "baseline-slowest" || sort_cases == "baseline-fastest") && baseline_path.empty())
         throw std::invalid_argument("--sort-cases " + sort_cases + " requires --baseline");
-    if (list_only && (max_failures > 0 || min_passed_override || min_executed_override || min_pass_rate_override || max_skipped_override || repeat_override || retries_override || fail_on_flaky || max_flaky_override || fail_on_regressions || max_base_slowdowns_override || max_baseline_elapsed_ratio > 0.0 || max_base_delta_override || budget_override || total_case_budget_override || p95_budget_override || mean_budget_override || median_budget_override || stddev_budget_override || min_speedup > 0.0 || case_budget_override || slowest_override || !junit_path.empty() || !junit_suite_name.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --min-passed, --min-executed, --min-pass-rate, --max-skipped, --max-elapsed-ms, --max-total-case-ms, --max-case-p95-ms, --max-mean-case-ms, --max-case-median-ms, --max-case-stddev-ms, --min-speedup, --case-max-ms, --slowest, --repeat, --retries, --fail-on-flaky, --max-flaky, --fail-on-regressions, --max-baseline-slowdowns, --max-baseline-elapsed-ratio, --max-baseline-elapsed-delta-ms, --baseline, --junit, --summary-md or --csv");
+    if (list_only && (max_failures > 0 || min_passed_override || min_executed_override || min_pass_rate_override || max_skipped_override || repeat_override || retries_override || fail_on_flaky || max_flaky_override || fail_on_regressions || max_base_slowdowns_override || max_baseline_elapsed_ratio > 0.0 || max_base_delta_override || budget_override || total_case_budget_override || p95_budget_override || mean_budget_override || median_budget_override || stddev_budget_override || iqr_budget_override || min_speedup > 0.0 || case_budget_override || slowest_override || !junit_path.empty() || !junit_suite_name.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --min-passed, --min-executed, --min-pass-rate, --max-skipped, --max-elapsed-ms, --max-total-case-ms, --max-case-p95-ms, --max-mean-case-ms, --max-case-median-ms, --max-case-stddev-ms, --max-case-iqr-ms, --min-speedup, --case-max-ms, --slowest, --repeat, --retries, --fail-on-flaky, --max-flaky, --fail-on-regressions, --max-baseline-slowdowns, --max-baseline-elapsed-ratio, --max-baseline-elapsed-delta-ms, --baseline, --junit, --summary-md or --csv");
     for (const auto &out_file : {report_path, junit_path, summary_md_path, csv_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -1805,6 +1823,10 @@ inline int run(int argc, const char *const *argv) {
     summary["speedup"] = total_elapsed_ms > 0.0 ? (total_case_ms / total_elapsed_ms) : 1.0;
     if (!run_times.empty()) {
         std::sort(run_times.begin(), run_times.end());
+        const size_t p25_idx = std::min(run_times.size() - 1,
+            static_cast<size_t>(std::floor(0.25 * double(run_times.size() - 1))));
+        const size_t p75_idx = std::min(run_times.size() - 1,
+            static_cast<size_t>(std::floor(0.75 * double(run_times.size() - 1))));
         const size_t p95_idx = std::min(run_times.size() - 1,
             static_cast<size_t>(std::ceil(0.95 * double(run_times.size()))) - 1);
         const double mean_ms = total_case_ms / double(run_times.size());
@@ -1814,10 +1836,15 @@ inline int run(int argc, const char *const *argv) {
             var_ms += d * d;
         }
         const double stddev_ms = std::sqrt(var_ms / double(run_times.size()));
+        const double p25_ms = run_times[p25_idx];
+        const double p75_ms = run_times[p75_idx];
         summary["min_ms"] = run_times.front();
+        summary["p25_ms"] = p25_ms;
         summary["mean_ms"] = mean_ms;
         summary["stddev_ms"] = stddev_ms;
         summary["median_ms"] = run_times[run_times.size() / 2];
+        summary["p75_ms"] = p75_ms;
+        summary["iqr_ms"] = p75_ms - p25_ms;
         summary["p95_ms"] = run_times[p95_idx];
         summary["max_ms"] = run_times.back();
         summary["slowest_case"] = slowest_case;
@@ -1983,7 +2010,7 @@ inline int run(int argc, const char *const *argv) {
         report["baseline"] = std::move(diff);
     }
     bool budget_failed = false;
-    if (budget_override || total_case_budget_override || p95_budget_override || mean_budget_override || median_budget_override || stddev_budget_override || min_speedup > 0.0) {
+    if (budget_override || total_case_budget_override || p95_budget_override || mean_budget_override || median_budget_override || stddev_budget_override || iqr_budget_override || min_speedup > 0.0) {
         const double actual_p95_ms = (!run_times.empty() && report.at("summary").has("p95_ms"))
             ? report.at("summary").at("p95_ms").as_double(0.0) : 0.0;
         const double actual_mean_ms = (!run_times.empty() && report.at("summary").has("mean_ms"))
@@ -1992,6 +2019,8 @@ inline int run(int argc, const char *const *argv) {
             ? report.at("summary").at("median_ms").as_double(0.0) : 0.0;
         const double actual_stddev_ms = (!run_times.empty() && report.at("summary").has("stddev_ms"))
             ? report.at("summary").at("stddev_ms").as_double(0.0) : 0.0;
+        const double actual_iqr_ms = (!run_times.empty() && report.at("summary").has("iqr_ms"))
+            ? report.at("summary").at("iqr_ms").as_double(0.0) : 0.0;
         const double actual_speedup = report.at("summary").at("speedup").as_double(1.0);
         const bool wall_failed = budget_override && total_elapsed_ms > static_cast<double>(max_elapsed_ms);
         const bool cpu_failed = total_case_budget_override && total_case_ms > static_cast<double>(max_total_case_ms);
@@ -1999,8 +2028,9 @@ inline int run(int argc, const char *const *argv) {
         const bool mean_failed = mean_budget_override && actual_mean_ms > static_cast<double>(max_mean_case_ms);
         const bool median_failed = median_budget_override && actual_median_ms > static_cast<double>(max_case_median_ms);
         const bool stddev_failed = stddev_budget_override && actual_stddev_ms > max_case_stddev_ms + 1e-9;
+        const bool iqr_failed = iqr_budget_override && actual_iqr_ms > max_case_iqr_ms + 1e-9;
         const bool speedup_failed = min_speedup > 0.0 && actual_speedup < min_speedup - 1e-9;
-        budget_failed = wall_failed || cpu_failed || p95_failed || mean_failed || median_failed || stddev_failed || speedup_failed;
+        budget_failed = wall_failed || cpu_failed || p95_failed || mean_failed || median_failed || stddev_failed || iqr_failed || speedup_failed;
         JsonValue b;
         if (budget_override) {
             b["max_elapsed_ms"] = max_elapsed_ms;
@@ -2026,6 +2056,11 @@ inline int run(int argc, const char *const *argv) {
             b["max_case_stddev_ms"] = max_case_stddev_ms;
             b["actual_case_stddev_ms"] = actual_stddev_ms;
             b["case_stddev_passed"] = !stddev_failed;
+        }
+        if (iqr_budget_override) {
+            b["max_case_iqr_ms"] = max_case_iqr_ms;
+            b["actual_case_iqr_ms"] = actual_iqr_ms;
+            b["case_iqr_passed"] = !iqr_failed;
         }
         if (min_speedup > 0.0) {
             b["min_speedup"] = min_speedup;
