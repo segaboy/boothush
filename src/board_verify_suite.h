@@ -196,6 +196,30 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             if ((byte_val & static_cast<int>(mask)) != static_cast<int>(want))
                 return path + ": byte[" + std::to_string(off) + "]=0x" + hex.substr(static_cast<size_t>(off) * 2, 2) +
                        " & " + std::to_string(mask) + " != " + std::to_string(want);
+        } else if (op == "$hex_bits_set" || op == "$hex_bits_clear") {
+            if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 ||
+                !rhs.as_array()[0].is_int() || !rhs.as_array()[1].is_int())
+                return path + ": " + op + " requires hex string actual and [byte_offset, bitmask] int array";
+            const int64_t off = rhs.as_array()[0].as_int();
+            const int64_t mask = rhs.as_array()[1].as_int();
+            const auto &hex = actual.as_string();
+            if (off < 0 || mask < 0 || mask > 255 ||
+                (hex.size() & 1u) != 0 || static_cast<size_t>(off) * 2 + 2 > hex.size())
+                return path + ": " + op + " offset/mask out of range for hex string";
+            auto hex_nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hex_nib(hex[static_cast<size_t>(off) * 2]);
+            const int lo = hex_nib(hex[static_cast<size_t>(off) * 2 + 1]);
+            if (hi < 0 || lo < 0) return path + ": " + op + " encountered non-hex character";
+            const int byte_val = (hi << 4) | lo;
+            const int want = (op == "$hex_bits_set") ? static_cast<int>(mask) : 0;
+            if ((byte_val & static_cast<int>(mask)) != want)
+                return path + ": " + op + " byte[" + std::to_string(off) + "]=0x" +
+                       hex.substr(static_cast<size_t>(off) * 2, 2) + " failed mask " + std::to_string(mask);
         } else if (op == "$glob") {
             if (!actual.is_string() || !rhs.is_string())
                 return path + ": $glob requires string actual and pattern values";
@@ -383,6 +407,16 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 }
             }
             if (!matched) return path + ": no element matched $some " + json_canonical(rhs);
+        } else if (op == "$count") {
+            if (!actual.is_array() || !rhs.is_array() || rhs.as_array().size() != 2)
+                return path + ": $count requires array actual and [element_matcher, expected_count_or_matcher] array";
+            uint64_t hits = 0;
+            const auto &arr = actual.as_array();
+            for (size_t i = 0; i < arr.size(); ++i) {
+                if (mismatch(arr[i], rhs.as_array()[0], path + "[" + std::to_string(i) + "]").empty()) ++hits;
+            }
+            auto err = mismatch(JsonValue(hits), rhs.as_array()[1], path + ".$count");
+            if (!err.empty()) return err;
         } else if (op == "$not") {
             if (mismatch(actual, rhs, path).empty())
                 return path + ": expected value not to match " + json_canonical(rhs);
@@ -685,7 +719,7 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
@@ -693,7 +727,7 @@ inline int run(int argc, const char *const *argv) {
     uint64_t jobs_val = 0, repeat_val = 1, retries_val = 0, max_failures = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, max_total_case_ms = 0, case_max_ms = 0, slowest_n = 0;
     double max_slowdown = 0.0;
     std::string filter_substr, exclude_substr, only_failed_path;
-    std::vector<std::string> required_tags, excluded_tags;
+    std::vector<std::string> required_tags, any_tags, excluded_tags;
     bool fail_fast = false, fail_on_flaky = false, list_only = false;
     std::string baseline_path, report_path, junit_path, summary_md_path, csv_path;
     for (int i = 3; i < argc; ++i) {
@@ -751,6 +785,11 @@ inline int run(int argc, const char *const *argv) {
             if (t.empty() || std::string_view(t).starts_with("--") || required_tags.size() >= 16)
                 throw std::invalid_argument("--tag requires a nonempty tag name (at most 16)");
             required_tags.push_back(std::move(t));
+        } else if (arg == "--tag-any" && i + 1 < argc) {
+            std::string t = argv[++i];
+            if (t.empty() || std::string_view(t).starts_with("--") || any_tags.size() >= 16)
+                throw std::invalid_argument("--tag-any requires a nonempty tag name (at most 16)");
+            any_tags.push_back(std::move(t));
         } else if (arg == "--exclude-tag" && i + 1 < argc) {
             std::string t = argv[++i];
             if (t.empty() || std::string_view(t).starts_with("--") || excluded_tags.size() >= 16)
@@ -894,6 +933,19 @@ inline int run(int argc, const char *const *argv) {
             }
             if (!has_all) continue;
         }
+        if (!any_tags.empty()) {
+            if (!c.has("tags")) continue;
+            const auto &ctags = c.at("tags").as_array();
+            bool has_any = false;
+            for (const auto &at : any_tags) {
+                if (std::any_of(ctags.begin(), ctags.end(),
+                                [&](const JsonValue &v) { return v.as_string() == at; })) {
+                    has_any = true;
+                    break;
+                }
+            }
+            if (!has_any) continue;
+        }
         if (!excluded_tags.empty() && c.has("tags")) {
             const auto &ctags = c.at("tags").as_array();
             bool has_excl = false;
@@ -957,6 +1009,11 @@ inline int run(int argc, const char *const *argv) {
             JsonValue::Array ta;
             for (const auto &rt : required_tags) ta.emplace_back(rt);
             listing["tags"] = std::move(ta);
+        }
+        if (!any_tags.empty()) {
+            JsonValue::Array ata;
+            for (const auto &at : any_tags) ata.emplace_back(at);
+            listing["tags_any"] = std::move(ata);
         }
         if (!excluded_tags.empty()) {
             JsonValue::Array eta;
@@ -1112,6 +1169,11 @@ inline int run(int argc, const char *const *argv) {
         JsonValue::Array ta;
         for (const auto &rt : required_tags) ta.emplace_back(rt);
         report["tags"] = std::move(ta);
+    }
+    if (!any_tags.empty()) {
+        JsonValue::Array ata;
+        for (const auto &at : any_tags) ata.emplace_back(at);
+        report["tags_any"] = std::move(ata);
     }
     if (!excluded_tags.empty()) {
         JsonValue::Array eta;

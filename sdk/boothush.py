@@ -118,7 +118,7 @@ class BootHush(CartridgeSDK):
                      snes_audio_count=0, snes_diff_dir=None, snes_top_diffs=None, snes_diff_scale=None, snes_csv=None, snes_audio_csv=None,
                      min_psnr=None, max_mae=None, max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None,
                      min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, max_luma_diff=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None, min_rms_ratio=None, max_rms_ratio=None, max_audio_p95_rms_diff=None,
-                     max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, max_channel_err=None,
+                     max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, min_exact_frames=None, max_black_frame_delta=None, max_channel_err=None,
                      report=None, snes_summary_md=None, timeout=120):
         """Compare raw RGB24 frames and optionally a 44.1 kHz WAV to a local dump."""
         args = ["--compare-snes", directory, "--port-frames", port_frames,
@@ -163,6 +163,10 @@ class BootHush(CartridgeSDK):
             args.extend(("--max-p95-mae", max_p95_mae))
         if max_diff_frames is not None:
             args.extend(("--max-diff-frames", max_diff_frames))
+        if min_exact_frames is not None:
+            args.extend(("--min-exact-frames", min_exact_frames))
+        if max_black_frame_delta is not None:
+            args.extend(("--max-black-frame-delta", max_black_frame_delta))
         if max_channel_err is not None:
             args.extend(("--max-channel-err", max_channel_err))
         if min_worst_psnr is not None:
@@ -274,7 +278,7 @@ class BootHush(CartridgeSDK):
             raise BoardError(1, report, result.stderr)
         return report
 
-    def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
+    def verify_suite(self, path, *, jobs=None, filter=None, exclude=None, tags=(), tags_any=(), exclude_tags=(),
                      only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_on_flaky=False, fail_fast=False, max_failures=None,
                      max_elapsed_ms=None, max_total_case_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
                      report=None, junit=None, summary_md=None, csv=None, timeout=120):
@@ -290,6 +294,10 @@ class BootHush(CartridgeSDK):
             tags = (tags,)
         for tag in tags:
             args.extend(("--tag", tag))
+        if isinstance(tags_any, str):
+            tags_any = (tags_any,)
+        for tag in tags_any:
+            args.extend(("--tag-any", tag))
         if isinstance(exclude_tags, str):
             exclude_tags = (exclude_tags,)
         for tag in exclude_tags:
@@ -334,7 +342,7 @@ class BootHush(CartridgeSDK):
             args.extend(("--csv", csv))
         return self._call(*args, timeout=timeout)
 
-    def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, tags=(), exclude_tags=(),
+    def verify_cases(self, cases, *, jobs=None, filter=None, exclude=None, tags=(), tags_any=(), exclude_tags=(),
                      only_failed=None, shuffle=None, shard=None, repeat=None, retries=None, fail_on_flaky=False, fail_fast=False, max_failures=None,
                      max_elapsed_ms=None, max_total_case_ms=None, case_max_ms=None, slowest=None, list_only=False, baseline=None, max_slowdown=None,
                      report=None, junit=None, summary_md=None, csv=None, timeout=120):
@@ -346,7 +354,7 @@ class BootHush(CartridgeSDK):
             suite_path = Path(tmp) / "suite.json"
             suite_path.write_bytes(_encode(doc))
             return self.verify_suite(
-                suite_path, jobs=jobs, filter=filter, exclude=exclude, tags=tags, exclude_tags=exclude_tags,
+                suite_path, jobs=jobs, filter=filter, exclude=exclude, tags=tags, tags_any=tags_any, exclude_tags=exclude_tags,
                 only_failed=only_failed, shuffle=shuffle, shard=shard, repeat=repeat, retries=retries,
                 fail_on_flaky=fail_on_flaky, fail_fast=fail_fast,
                 max_failures=max_failures, max_elapsed_ms=max_elapsed_ms, max_total_case_ms=max_total_case_ms,
@@ -422,7 +430,7 @@ class BootHush(CartridgeSDK):
             snes_diff_dir=None, snes_top_diffs=None, snes_diff_scale=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, max_mae=None,
             max_p50_mae=None, max_p95_mae=None, min_worst_psnr=None, max_worst_mae=None, min_exact_frac=None, min_q3_frac=None, max_channel_bias=None, max_luma_diff=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None, max_audio_p95_rms_diff=None,
-            max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, max_channel_err=None, save_file=None, single_steps=False):
+            max_audio_lag=None, max_audio_clip=None, max_audio_silent_frames=None, max_diff_frames=None, min_exact_frames=None, max_black_frame_delta=None, max_channel_err=None, save_file=None, single_steps=False):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -446,7 +454,8 @@ class BootHush(CartridgeSDK):
                             ("--snes-csv", snes_csv), ("--snes-audio-csv", snes_audio_csv),
                             ("--min-psnr", min_psnr), ("--max-mae", max_mae),
                             ("--max-p50-mae", max_p50_mae), ("--max-p95-mae", max_p95_mae),
-                            ("--max-diff-frames", max_diff_frames), ("--max-channel-err", max_channel_err),
+                            ("--max-diff-frames", max_diff_frames), ("--min-exact-frames", min_exact_frames),
+                            ("--max-black-frame-delta", max_black_frame_delta), ("--max-channel-err", max_channel_err),
                             ("--min-worst-psnr", min_worst_psnr), ("--max-worst-mae", max_worst_mae),
                             ("--min-exact-frac", min_exact_frac), ("--min-q3-frac", min_q3_frac),
                             ("--max-channel-bias", max_channel_bias),

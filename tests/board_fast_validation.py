@@ -112,6 +112,10 @@ class FastValidation(unittest.TestCase):
         self.assertAlmostEqual(report["audio"]["best_lag_correlation"], 1)
         self.assertGreater(report["audio"]["port_rms_mean"], 0)
         self.assertGreater(report["audio"]["snes_rms_mean"], 0)
+        self.assertGreaterEqual(report["audio"]["port_rms_max"], report["audio"]["port_rms_mean"])
+        self.assertGreaterEqual(report["audio"]["snes_rms_max"], report["audio"]["snes_rms_mean"])
+        self.assertEqual(report["audio"]["active_audio_frames"], 2)
+        self.assertAlmostEqual(report["audio"]["active_rms_ratio_median"], 1.0, places=3)
         self.assertAlmostEqual(report["audio"]["rms_ratio"], 1.0, places=3)
         # Verify 1-frame audio lag detection and --max-audio-lag regression gate
         lag_dir = self.root / "lag_ref"
@@ -311,12 +315,19 @@ class FastValidation(unittest.TestCase):
         sync_port.write_bytes(black + mid_red + RED + black)
         sync_ok = self.invoke("--compare-snes", luma_dir, "--port-frames", sync_port,
                               "--snes-range", "fade:0:0:4", "--min-luma-corr", "0.99", "--max-video-lag", "0",
-                              "--max-luma-diff", "0.01")
+                              "--max-luma-diff", "0.01", "--min-exact-frames", "4", "--max-black-frame-delta", "0")
         self.assertTrue(sync_ok["thresholds"]["passed"])
+        self.assertEqual(sync_ok["segments"]["fade"]["black_frame_delta"], 0)
         self.assertAlmostEqual(sync_ok["segments"]["fade"]["luma_correlation"], 1.0, places=5)
         self.assertAlmostEqual(sync_ok["segments"]["fade"]["mean_luma_diff"], 0.0, places=5)
         self.assertGreater(sync_ok["segments"]["fade"]["port_mean_luma"], 0.0)
         self.assertEqual(sync_ok["segments"]["fade"]["best_luma_lag_frames"], 0)
+        # Verify --min-exact-frames and --max-black-frame-delta fail cleanly when violated
+        bf_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
+                              "--snes-range", "both:0:0:2", "--min-exact-frames", "1", "--max-black-frame-delta", "0", code=1)
+        self.assertFalse(bf_fail["thresholds"]["passed"])
+        self.assertEqual(bf_fail["segments"]["both"]["black_frame_delta"], -1)
+        self.assertEqual(len(bf_fail["thresholds"]["failures"]), 2)
         ldiff_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
                                  "--snes-range", "both:0:0:2", "--max-luma-diff", "1.0", code=1)
         self.assertFalse(ldiff_fail["thresholds"]["passed"])
@@ -795,17 +806,19 @@ for _ in range(3):
         ]
         hex32_suite.write_text(json.dumps(dict(
             schema_version="boothush.verify_suite.v1",
-            cases=[dict(name="hex32-ok", argv=hex32_argv, expect=dict(
+            cases=[dict(name="hex32-ok", tags=["alpha", "common"], argv=hex32_argv, expect=dict(
                 status={"$glob": "guest_*_l?mit"},
                 warp={"$has_keys": ["jumps", "cycles"]},
-                inspections={"$some": dict(bytes={
+                inspections={"$count": [dict(bytes={
                     "$hex_eq": "5044 4F4B",
                     "$hex_u8": [0, 0x50],
+                    "$hex_bits_set": [0, 0x50],
+                    "$hex_bits_clear": [0, 0xAF],
                     "$hex_u32_be": [0, 0x50444F4B],
                     "$hex_u32_le": [0, 0x4B4F4450],
                     "$hex_ascii": [0, 4, "PDOK"],
-                })},
-            )), dict(name="hex32-nested", argv=hex32_argv, expect=dict(
+                }), 1]},
+            )), dict(name="hex32-nested", tags=["beta", "common"], argv=hex32_argv, expect=dict(
                 status="guest_time_limit",
                 inspections={"$some": dict(bytes={
                     "$hex_u8": [3, {"$gte": 0x40, "$lte": 0x50}],
@@ -813,8 +826,13 @@ for _ in range(3):
                     "$hex_ascii": [0, 4, {"$prefix": "PD", "$suffix": "OK", "$glob": "P?O*"}],
                 })},
             ))])), encoding="ascii")
-        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42", "--retries", "2", "--fail-on-flaky")
-        self.assertEqual((h32_ok["status"], h32_ok["passed"], h32_ok["shuffle_seed"], h32_ok["retries"]), ("passed", 2, 42, 2))
+        h32_ok = self.invoke("--verify-suite", hex32_suite, "--shuffle", "42", "--retries", "2", "--fail-on-flaky",
+                             "--tag-any", "alpha", "--tag-any", "beta")
+        self.assertEqual((h32_ok["status"], h32_ok["passed"], h32_ok["shuffle_seed"], h32_ok["retries"], h32_ok["tags_any"]),
+                         ("passed", 2, 42, 2, ["alpha", "beta"]))
+        tag_any_list = self.invoke("--verify-suite", hex32_suite, "--list", "--tag-any", "alpha", "--tag-any", "gamma")
+        self.assertEqual((tag_any_list["count"], tag_any_list["cases"], tag_any_list["tags_any"]),
+                         (1, ["hex32-ok"], ["alpha", "gamma"]))
         self.assertTrue(h32_ok["fail_on_flaky"])
         self.assertEqual(h32_ok["summary"]["flaky_cases"], 0)
         self.assertEqual(h32_ok["cases"][0]["attempts"], 1)
@@ -837,6 +855,9 @@ for _ in range(3):
                 dict(name="keys-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", warp={"$has_keys": ["missing_key"]})),
                 dict(name="ascii-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_ascii": [0, 4, "NOPE"]})})),
                 dict(name="hexeq-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(bytes={"$hex_eq": "dead beef"})})),
+                dict(name="bits-set-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(offset=0x40, bytes={"$hex_bits_set": [0, 0xFF]})})),
+                dict(name="bits-clear-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$some": dict(offset=0x40, bytes={"$hex_bits_clear": [0, 0x10]})})),
+                dict(name="count-fail", argv=hex32_argv, expect=dict(status="guest_time_limit", inspections={"$count": [dict(bytes={"$hex_eq": "50444f4b"}), 2]})),
             ])), encoding="ascii")
         h32_fail = self.invoke("--verify-suite", hex32_bad, "--retries", "1", code=1)
         self.assertEqual(h32_fail["cases"][0]["attempts"], 2)
@@ -844,6 +865,9 @@ for _ in range(3):
         self.assertIn("missing required key 'missing_key'", h32_fail["cases"][1]["errors"][0])
         self.assertIn("$hex_ascii", h32_fail["cases"][2]["errors"][0])
         self.assertIn("dead beef", h32_fail["cases"][3]["errors"][0])
+        self.assertIn("$hex_bits_set", h32_fail["cases"][4]["errors"][0])
+        self.assertIn("$hex_bits_clear", h32_fail["cases"][5]["errors"][0])
+        self.assertIn("$count", h32_fail["cases"][6]["errors"][0])
 
         # Forbid --snes-diff-dir, --snes-csv and --snes-audio-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
