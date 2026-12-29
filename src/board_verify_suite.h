@@ -317,23 +317,24 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 if (la.find(lb) == std::string::npos)
                     return path + ": expected $casefold_contains " + json_canonical(rhs) + ", got " + json_canonical(actual);
             }
-        } else if (op == "$casefold_in") {
+        } else if (op == "$casefold_in" || op == "$casefold_not_in") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().empty())
-                return path + ": $casefold_in requires string actual and non-empty string array";
+                return path + ": " + op + " requires string actual and non-empty string array";
             auto ascii_lower = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
             std::string la;
             la.reserve(actual.as_string().size());
             for (char c : actual.as_string()) la.push_back(ascii_lower(c));
             bool found = false;
             for (const auto &cand : rhs.as_array()) {
-                if (!cand.is_string()) return path + ": $casefold_in elements must be strings";
+                if (!cand.is_string()) return path + ": " + op + " elements must be strings";
                 std::string lb;
                 lb.reserve(cand.as_string().size());
                 for (char c : cand.as_string()) lb.push_back(ascii_lower(c));
                 if (la == lb) { found = true; break; }
             }
-            if (!found) return path + ": expected $casefold_in " + json_canonical(rhs) + ", got " + json_canonical(actual);
-        } else if (op == "$hex_eq" || op == "$hex_ne" || op == "$hex_contains" || op == "$hex_not_contains" || op == "$hex_prefix" || op == "$hex_suffix") {
+            if (op == "$casefold_in" && !found) return path + ": expected $casefold_in " + json_canonical(rhs) + ", got " + json_canonical(actual);
+            if (op == "$casefold_not_in" && found) return path + ": expected $casefold_not_in " + json_canonical(rhs) + ", got " + json_canonical(actual);
+        } else if (op == "$hex_eq" || op == "$hex_ne" || op == "$hex_contains" || op == "$hex_not_contains" || op == "$hex_prefix" || op == "$hex_not_prefix" || op == "$hex_suffix" || op == "$hex_not_suffix") {
             if (!actual.is_string() || !rhs.is_string())
                 return path + ": " + op + " requires hex string actual and expected values";
             auto norm_hex = [](const std::string &in, std::string &out) -> bool {
@@ -357,14 +358,20 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             } else if (op == "$hex_ne") {
                 if (na == ne)
                     return path + ": expected hex != " + ne + ", got " + na;
-            } else if (op == "$hex_prefix") {
-                if (ne.empty()) return path + ": $hex_prefix requires a non-empty hex pattern";
-                if (!na.starts_with(ne))
+            } else if (op == "$hex_prefix" || op == "$hex_not_prefix") {
+                if (ne.empty()) return path + ": " + op + " requires a non-empty hex pattern";
+                const bool hit = na.starts_with(ne);
+                if (op == "$hex_prefix" && !hit)
                     return path + ": expected hex starting with " + ne + ", got " + na;
-            } else if (op == "$hex_suffix") {
-                if (ne.empty()) return path + ": $hex_suffix requires a non-empty hex pattern";
-                if (!na.ends_with(ne))
+                if (op == "$hex_not_prefix" && hit)
+                    return path + ": expected hex not starting with " + ne + ", got " + na;
+            } else if (op == "$hex_suffix" || op == "$hex_not_suffix") {
+                if (ne.empty()) return path + ": " + op + " requires a non-empty hex pattern";
+                const bool hit = na.ends_with(ne);
+                if (op == "$hex_suffix" && !hit)
                     return path + ": expected hex ending with " + ne + ", got " + na;
+                if (op == "$hex_not_suffix" && hit)
+                    return path + ": expected hex not ending with " + ne + ", got " + na;
             } else {
                 if (ne.empty()) return path + ": " + op + " requires a non-empty hex pattern";
                 bool found = false;
@@ -692,19 +699,21 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             }
             auto err = mismatch(JsonValue(total / double(actual.as_array().size())), rhs, path + ".$mean");
             if (!err.empty()) return err;
-        } else if (op == "$median") {
+        } else if (op == "$median" || op == "$p95") {
             if (!actual.is_array() || actual.as_array().empty())
-                return path + ": $median requires a non-empty numeric array actual value";
+                return path + ": " + op + " requires a non-empty numeric array actual value";
             std::vector<double> vals;
             vals.reserve(actual.as_array().size());
             for (const auto &el : actual.as_array()) {
-                if (!el.is_number()) return path + ": $median requires all-numeric array elements";
+                if (!el.is_number()) return path + ": " + op + " requires all-numeric array elements";
                 vals.push_back(el.as_double());
             }
             std::sort(vals.begin(), vals.end());
             const size_t n = vals.size();
-            const double med = (n & 1u) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
-            auto err = mismatch(JsonValue(med), rhs, path + ".$median");
+            const double stat = (op == "$median")
+                ? ((n & 1u) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]))
+                : vals[std::min(n - 1, static_cast<size_t>(std::floor(0.95 * double(n - 1))))];
+            auto err = mismatch(JsonValue(stat), rhs, path + "." + op);
             if (!err.empty()) return err;
         } else if (op == "$span") {
             if (!actual.is_array() || actual.as_array().empty())
@@ -1065,7 +1074,11 @@ inline std::string format_summary_md(const JsonValue &report) {
     md << "- **Status**: `" << report.at("status").as_string() << "`\n";
     md << "- **Passed**: " << report.at("passed").as_u64(0)
        << " | **Failed**: " << report.at("failed").as_u64(0)
-       << " | **Skipped**: " << report.at("skipped").as_u64(0) << "\n";
+       << " | **Skipped**: " << report.at("skipped").as_u64(0);
+    if (report.has("summary") && report.at("summary").is_object() && report.at("summary").has("pass_rate")) {
+        md << " | **Pass Rate**: " << (report.at("summary").at("pass_rate").as_double(1.0) * 100.0) << "%";
+    }
+    md << "\n";
     md << "- **Elapsed**: " << report.at("elapsed_ms").as_double(0.0) << " ms";
     if (report.has("summary") && report.at("summary").is_object()) {
         const auto &sm = report.at("summary");
@@ -1187,13 +1200,13 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--name-glob PAT] [--exclude SUBSTR] [--exclude-glob PAT] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--sort-cases name|reverse|baseline-slowest|baseline-fastest | --shuffle SEED] [--shard K/N] [--offset N] [--limit N] [--repeat N | --retries N [--fail-on-flaky | --max-flaky N]] [--fail-fast | --max-failures N] [--min-passed N] [--min-executed N] [--max-skipped N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--max-case-p95-ms MS] [--max-mean-case-ms MS] [--max-case-median-ms MS] [--min-speedup R] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R] [--max-baseline-slowdowns N] [--max-baseline-elapsed-ratio R] [--max-baseline-elapsed-delta-ms MS] [--fail-on-regressions]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--name-glob PAT] [--exclude SUBSTR] [--exclude-glob PAT] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--sort-cases name|reverse|baseline-slowest|baseline-fastest | --shuffle SEED] [--shard K/N] [--offset N] [--limit N] [--repeat N | --retries N [--fail-on-flaky | --max-flaky N]] [--fail-fast | --max-failures N] [--min-passed N] [--min-executed N] [--min-pass-rate R] [--max-skipped N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--max-case-p95-ms MS] [--max-mean-case-ms MS] [--max-case-median-ms MS] [--min-speedup R] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R] [--max-baseline-slowdowns N] [--max-baseline-elapsed-ratio R] [--max-baseline-elapsed-delta-ms MS] [--fail-on-regressions]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
-    bool jobs_override = false, repeat_override = false, retries_override = false, max_flaky_override = false, max_fail_override = false, min_passed_override = false, min_executed_override = false, max_skipped_override = false, offset_override = false, limit_override = false, shard_override = false, shuffle_override = false, budget_override = false, total_case_budget_override = false, p95_budget_override = false, mean_budget_override = false, median_budget_override = false, case_budget_override = false, slowest_override = false, max_base_slowdowns_override = false, max_base_delta_override = false;
+    bool jobs_override = false, repeat_override = false, retries_override = false, max_flaky_override = false, max_fail_override = false, min_passed_override = false, min_executed_override = false, min_pass_rate_override = false, max_skipped_override = false, offset_override = false, limit_override = false, shard_override = false, shuffle_override = false, budget_override = false, total_case_budget_override = false, p95_budget_override = false, mean_budget_override = false, median_budget_override = false, case_budget_override = false, slowest_override = false, max_base_slowdowns_override = false, max_base_delta_override = false;
     uint64_t jobs_val = 0, repeat_val = 1, retries_val = 0, max_flaky = 0, max_failures = 0, min_passed = 0, min_executed = 0, max_skipped = 0, offset_val = 0, limit_val = 0, shard_idx = 0, shard_total = 0, shuffle_seed = 0, max_elapsed_ms = 0, max_total_case_ms = 0, max_case_p95_ms = 0, max_mean_case_ms = 0, max_case_median_ms = 0, case_max_ms = 0, slowest_n = 0, max_baseline_slowdowns = 0, max_baseline_elapsed_delta_ms = 0;
-    double max_slowdown = 0.0, max_baseline_elapsed_ratio = 0.0, min_speedup = 0.0;
+    double max_slowdown = 0.0, max_baseline_elapsed_ratio = 0.0, min_speedup = 0.0, min_pass_rate = 0.0;
     std::string filter_substr, name_glob, exclude_substr, exclude_glob, only_failed_path, sort_cases;
     std::vector<std::string> required_tags, any_tags, excluded_tags;
     bool fail_fast = false, fail_on_flaky = false, fail_on_regressions = false, list_only = false;
@@ -1242,6 +1255,17 @@ inline int run(int argc, const char *const *argv) {
             if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || min_executed < 1 || min_executed > 1024)
                 throw std::invalid_argument("--min-executed must be an integer in 1..1024");
             min_executed_override = true;
+        } else if (arg == "--min-pass-rate" && i + 1 < argc && !min_pass_rate_override) {
+            const std::string s(argv[++i]);
+            try {
+                size_t pos = 0;
+                min_pass_rate = std::stod(s, &pos);
+                if (pos != s.size() || !std::isfinite(min_pass_rate) || min_pass_rate < 0.0 || min_pass_rate > 1.0)
+                    throw std::invalid_argument("");
+            } catch (...) {
+                throw std::invalid_argument("--min-pass-rate must be a finite number in 0.0..1.0");
+            }
+            min_pass_rate_override = true;
         } else if (arg == "--max-skipped" && i + 1 < argc && !max_skipped_override) {
             const std::string_view s(argv[++i]);
             auto parsed = std::from_chars(s.data(), s.data() + s.size(), max_skipped);
@@ -1462,8 +1486,8 @@ inline int run(int argc, const char *const *argv) {
         throw std::invalid_argument("--junit-suite-name requires --junit");
     if ((sort_cases == "baseline-slowest" || sort_cases == "baseline-fastest") && baseline_path.empty())
         throw std::invalid_argument("--sort-cases " + sort_cases + " requires --baseline");
-    if (list_only && (max_failures > 0 || min_passed_override || min_executed_override || max_skipped_override || repeat_override || retries_override || fail_on_flaky || max_flaky_override || fail_on_regressions || max_base_slowdowns_override || max_baseline_elapsed_ratio > 0.0 || max_base_delta_override || budget_override || total_case_budget_override || p95_budget_override || mean_budget_override || median_budget_override || min_speedup > 0.0 || case_budget_override || slowest_override || !junit_path.empty() || !junit_suite_name.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
-        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --min-passed, --min-executed, --max-skipped, --max-elapsed-ms, --max-total-case-ms, --max-case-p95-ms, --max-mean-case-ms, --max-case-median-ms, --min-speedup, --case-max-ms, --slowest, --repeat, --retries, --fail-on-flaky, --max-flaky, --fail-on-regressions, --max-baseline-slowdowns, --max-baseline-elapsed-ratio, --max-baseline-elapsed-delta-ms, --baseline, --junit, --summary-md or --csv");
+    if (list_only && (max_failures > 0 || min_passed_override || min_executed_override || min_pass_rate_override || max_skipped_override || repeat_override || retries_override || fail_on_flaky || max_flaky_override || fail_on_regressions || max_base_slowdowns_override || max_baseline_elapsed_ratio > 0.0 || max_base_delta_override || budget_override || total_case_budget_override || p95_budget_override || mean_budget_override || median_budget_override || min_speedup > 0.0 || case_budget_override || slowest_override || !junit_path.empty() || !junit_suite_name.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
+        throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --min-passed, --min-executed, --min-pass-rate, --max-skipped, --max-elapsed-ms, --max-total-case-ms, --max-case-p95-ms, --max-mean-case-ms, --max-case-median-ms, --min-speedup, --case-max-ms, --slowest, --repeat, --retries, --fail-on-flaky, --max-flaky, --fail-on-regressions, --max-baseline-slowdowns, --max-baseline-elapsed-ratio, --max-baseline-elapsed-delta-ms, --baseline, --junit, --summary-md or --csv");
     for (const auto &out_file : {report_path, junit_path, summary_md_path, csv_path}) {
         if (!out_file.empty()) {
             std::error_code ec;
@@ -1747,7 +1771,9 @@ inline int run(int argc, const char *const *argv) {
         }
     }
     JsonValue summary;
+    const double pass_rate = run_times.empty() ? 1.0 : (double(passed) / double(run_times.size()));
     summary["executed"] = static_cast<uint64_t>(run_times.size());
+    summary["pass_rate"] = pass_rate;
     summary["total_case_ms"] = total_case_ms;
     summary["speedup"] = total_elapsed_ms > 0.0 ? (total_case_ms / total_elapsed_ms) : 1.0;
     if (!run_times.empty()) {
@@ -1806,6 +1832,7 @@ inline int run(int argc, const char *const *argv) {
     if (max_flaky_override) report["max_flaky"] = max_flaky;
     if (min_passed_override) report["min_passed"] = min_passed;
     if (min_executed_override) report["min_executed"] = min_executed;
+    if (min_pass_rate_override) report["min_pass_rate"] = min_pass_rate;
     if (max_skipped_override) report["max_skipped"] = max_skipped;
     if (offset_override) report["offset"] = offset_val;
     if (limit_override) report["limit"] = limit_val;
@@ -1967,8 +1994,10 @@ inline int run(int argc, const char *const *argv) {
     const bool flaky_failed = (fail_on_flaky && flaky_cases > 0) || (max_flaky_override && flaky_cases > max_flaky);
     const bool min_passed_failed = min_passed_override && passed < min_passed;
     const bool min_executed_failed = min_executed_override && static_cast<uint64_t>(run_times.size()) < min_executed;
+    const bool min_pass_rate_failed = min_pass_rate_override && (run_times.empty() ? (min_pass_rate > 0.0) : (pass_rate < min_pass_rate - 1e-9));
+    if (min_pass_rate_override) report["pass_rate_passed"] = !min_pass_rate_failed;
     const bool max_skipped_failed = max_skipped_override && skipped > max_skipped;
-    if (perf_failed || regressions_failed || budget_failed || flaky_failed || min_passed_failed || min_executed_failed || max_skipped_failed) report["status"] = "failed";
+    if (perf_failed || regressions_failed || budget_failed || flaky_failed || min_passed_failed || min_executed_failed || min_pass_rate_failed || max_skipped_failed) report["status"] = "failed";
     report["cases"] = std::move(results);
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
@@ -1980,7 +2009,7 @@ inline int run(int argc, const char *const *argv) {
     if (!csv_path.empty() && !write_text_file(csv_path, format_csv(report), false, error))
         throw std::runtime_error(error);
     output() << body;
-    return (failed || perf_failed || regressions_failed || budget_failed || flaky_failed || min_passed_failed || min_executed_failed || max_skipped_failed) ? 1 : 0;
+    return (failed || perf_failed || regressions_failed || budget_failed || flaky_failed || min_passed_failed || min_executed_failed || min_pass_rate_failed || max_skipped_failed) ? 1 : 0;
 }
 
 } // namespace boothush::board::verify
