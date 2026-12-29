@@ -503,12 +503,14 @@ class FastValidation(unittest.TestCase):
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--report", snes_base)
         bl_ok = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
-                            "--snes-baseline", snes_base, "--max-psnr-drop", "0.1", "--max-worst-psnr-drop", "0.1", "--max-mae-increase", "0.1", "--max-p95-mae-increase", "0.1", "--max-rmse-increase", "0.1",
-                            "--max-exact-frac-drop", "0.01", "--max-q3-frac-drop", "0.01", "--max-channel-bias", "1.5", "--max-mean-rmse", "2.0", "--max-p99-mae", "2.0", "--max-luma-std-diff", "1.0", "--min-peak-levels", "1", "--min-worst-q3-frac", "0.95", "--min-channel-psnr", "40.0", "--min-p05-psnr", "45.0")
+                            "--snes-baseline", snes_base, "--max-psnr-drop", "0.1", "--max-channel-psnr-drop", "0.1", "--max-worst-psnr-drop", "0.1", "--max-mae-increase", "0.1", "--max-p95-mae-increase", "0.1", "--max-rmse-increase", "0.1",
+                            "--max-exact-frac-drop", "0.01", "--max-q3-frac-drop", "0.01", "--max-channel-bias", "1.5", "--max-channel-mae", "1.5", "--max-mean-rmse", "2.0", "--max-p99-mae", "2.0", "--max-luma-std-diff", "1.0", "--min-peak-levels", "1", "--min-nonblack-frames", "1", "--min-worst-q3-frac", "0.95", "--min-channel-psnr", "40.0", "--min-p05-psnr", "45.0")
         self.assertTrue(bl_ok["baseline"]["passed"])
         self.assertTrue(bl_ok["thresholds"]["passed"])
         self.assertAlmostEqual(bl_ok["segments"]["scene-dim"]["luma_std_diff"], 0.0, places=5)
         self.assertEqual(bl_ok["segments"]["scene-dim"]["peak_levels_delta"], 0)
+        self.assertEqual(bl_ok["segments"]["scene-dim"]["port_nonblack_frames"], 1)
+        self.assertAlmostEqual(bl_ok["segments"]["scene-dim"]["max_channel_mae"], 1.0, places=5)
         self.assertAlmostEqual(bl_ok["segments"]["scene-dim"]["worst_frame_q3_frac"], 1.0, places=5)
         self.assertEqual(len(bl_ok["segments"]["scene-dim"]["channel_psnr_rgb"]), 3)
         self.assertAlmostEqual(bl_ok["segments"]["scene-dim"]["channel_psnr_rgb"][1], 99.0, places=5)
@@ -516,13 +518,16 @@ class FastValidation(unittest.TestCase):
         self.assertAlmostEqual(bl_ok["segments"]["scene-dim"]["min_channel_psnr_db"], bl_ok["segments"]["scene-dim"]["channel_psnr_rgb"][0], places=5)
         self.assertAlmostEqual(bl_ok["segments"]["scene-dim"]["p05_frame_psnr_db"], bl_ok["segments"]["scene-dim"]["p50_frame_psnr_db"], places=5)
         self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["psnr_delta_db"], 0.0, places=5)
+        self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["min_channel_psnr_delta_db"], 0.0, places=5)
         self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["exact_frac_delta"], 0.0, places=5)
         self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["p95_mae_delta"], 0.0, places=5)
         self.assertAlmostEqual(bl_ok["baseline"]["segments"]["scene-dim"]["mean_rmse_delta"], 0.0, places=5)
         rmse_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
-                                "--snes-range", "dim:1:2:1", "--max-mean-rmse", "0.1", "--max-p99-mae", "0.1", "--min-peak-levels", "5", "--min-channel-psnr", "60.0", "--min-p05-psnr", "60.0", code=1)
+                                "--snes-range", "dim:1:2:1", "--max-mean-rmse", "0.1", "--max-channel-mae", "0.5", "--max-p99-mae", "0.1", "--min-peak-levels", "5", "--min-nonblack-frames", "2", "--min-channel-psnr", "60.0", "--min-p05-psnr", "60.0", code=1)
         self.assertFalse(rmse_fail["thresholds"]["passed"])
-        self.assertEqual(len(rmse_fail["thresholds"]["failures"]), 5)
+        self.assertEqual(len(rmse_fail["thresholds"]["failures"]), 7)
+        self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
+                    "--max-channel-psnr-drop", "0.1", code=2)
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--max-exact-frac-drop", "0.05", code=2)
         wq3_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb",
@@ -555,6 +560,7 @@ class FastValidation(unittest.TestCase):
         high_base = self.root / "snes_high_base.json"
         high_doc = json.loads(snes_base.read_bytes())
         high_doc["segments"]["scene-dim"]["psnr_db"] = 99.0
+        high_doc["segments"]["scene-dim"]["min_channel_psnr_db"] = 99.0
         high_doc["segments"]["scene-dim"]["worst_frame_psnr_db"] = 99.0
         high_doc["segments"]["scene-dim"]["mean_abs_channel_error_0_to_255"] = 0.0
         high_doc["segments"]["scene-dim"]["p95_frame_mae"] = 0.0
@@ -562,9 +568,9 @@ class FastValidation(unittest.TestCase):
         high_doc["segments"]["scene-dim"]["pixel_fraction_exact"] = 1.0
         high_base.write_text(json.dumps(high_doc), encoding="ascii")
         bl_fail = self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
-                              "--snes-baseline", high_base, "--max-psnr-drop", "1.0", "--max-worst-psnr-drop", "1.0", "--max-mae-increase", "0.1", "--max-p95-mae-increase", "0.1", "--max-rmse-increase", "0.1", "--max-exact-frac-drop", "0.1", code=1)
+                              "--snes-baseline", high_base, "--max-psnr-drop", "1.0", "--max-channel-psnr-drop", "1.0", "--max-worst-psnr-drop", "1.0", "--max-mae-increase", "0.1", "--max-p95-mae-increase", "0.1", "--max-rmse-increase", "0.1", "--max-exact-frac-drop", "0.1", code=1)
         self.assertFalse(bl_fail["baseline"]["passed"])
-        self.assertEqual(len(bl_fail["baseline"]["failures"]), 6)
+        self.assertEqual(len(bl_fail["baseline"]["failures"]), 7)
         # --max-psnr-drop / --max-mae-increase / --max-audio-corr-drop without --snes-baseline rejected
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--max-psnr-drop", "1.0", code=2)
@@ -578,6 +584,7 @@ class FastValidation(unittest.TestCase):
                     "--snes-summary-md", snes_md)
         snes_md_txt = snes_md.read_text(encoding="utf-8")
         self.assertIn("# BootHush SNES Parity Report", snes_md_txt)
+        self.assertIn("Min Ch PSNR", snes_md_txt)
         self.assertIn("| `scene-dim` |", snes_md_txt)
         self.invoke("--compare-snes", ".", "--port-frames", "port.rgb", "--snes-scenes", scenes_file,
                     "--snes-summary-md", snes_md, code=2)
@@ -585,12 +592,22 @@ class FastValidation(unittest.TestCase):
         rms_ok = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                              "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
                              "--snes-audio", "--capture-seconds", "1",
-                             "--min-rms-ratio", "0.0", "--max-rms-ratio", "10.0", "--max-audio-peak", "32767", "--max-audio-mean-rms-diff", "32768.0",
+                             "--min-rms-ratio", "0.0", "--max-rms-ratio", "10.0", "--min-audio-peak", "0", "--max-audio-peak", "32767", "--max-audio-mean-rms-diff", "32768.0",
                              "--snes-summary-md", rms_guest_md)
         self.assertTrue(rms_ok["snes_comparison"]["thresholds"]["passed"])
         self.assertIn("port_rms_p50", rms_ok["snes_comparison"]["audio"])
         self.assertIn("snes_rms_p50", rms_ok["snes_comparison"]["audio"])
         self.assertIn("mean_frame_rms_diff", rms_ok["snes_comparison"]["audio"])
+        self.assertIn("peak_ratio", rms_ok["snes_comparison"]["audio"])
+        self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                    "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
+                    "--snes-audio", "--capture-seconds", "1",
+                    "--min-audio-peak", "5000", "--max-audio-peak", "1000", code=2)
+        min_pk_fail = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
+                                  "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
+                                  "--snes-audio", "--capture-seconds", "1", "--min-audio-peak", "32767", code=1)
+        self.assertFalse(min_pk_fail["snes_comparison"]["thresholds"]["passed"])
+        self.assertIn("min_audio_peak", min_pk_fail["snes_comparison"]["thresholds"]["failures"][0])
         self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                     "--video-fps", "60", "--compare-snes", ".", "--snes-scenes", scenes_file,
                     "--max-audio-mean-rms-diff", "10.0", code=2)
@@ -864,9 +881,14 @@ for _ in range(3):
         ]
         mfpath = self.root / "mf_suite.json"
         mfpath.write_text(json.dumps(dict(schema_version="boothush.verify_suite.v1", cases=mf_cases)), encoding="ascii")
-        mf = self.invoke("--verify-suite", mfpath, "--jobs", "1", "--max-failures", "2", code=1)
-        self.assertEqual((mf["status"], mf["passed"], mf["failed"], mf["skipped"]), ("failed", 1, 2, 1))
+        mf = self.invoke("--verify-suite", mfpath, "--jobs", "1", "--max-failures", "2", "--max-skipped", "0", code=1)
+        self.assertEqual((mf["status"], mf["passed"], mf["failed"], mf["skipped"], mf["max_skipped"]), ("failed", 1, 2, 1, 0))
         self.assertTrue(mf["cases"][3]["skipped"])
+        self.invoke("--verify-suite", mfpath, "--list", "--max-skipped", "0", code=2)
+        lim_list = self.invoke("--verify-suite", mfpath, "--list", "--sort-cases", "name", "--limit", "2")
+        self.assertEqual((lim_list["limit"], lim_list["count"], lim_list["cases"]), (2, 2, ["mf-f1", "mf-f2"]))
+        lim_run = self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--limit", "1")
+        self.assertEqual((lim_run["status"], lim_run["passed"], lim_run["limit"]), ("passed", 1, 1))
         self.invoke("--verify-suite", mfpath, "--fail-fast", "--max-failures", "2", code=2)
         self.invoke("--verify-suite", mfpath, "--list", "--max-failures", "2", code=2)
         # Verify --shard K/N deterministic partitioning across shards (1/2 + 2/2 == all cases)
@@ -1069,7 +1091,7 @@ for _ in range(3):
         signed_suite.write_text(json.dumps(dict(
             schema_version="boothush.verify_suite.v1",
             cases=[dict(name="signed-ok", argv=signed_argv + ["--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:1"], expect=dict(
-                status={"$casefold_eq": "GUEST_TIME_LIMIT", "$is_empty": False},
+                status={"$casefold_eq": "GUEST_TIME_LIMIT", "$is_empty": False, "$starts_with_any": ["ok", "guest_"], "$ends_with_any": ["_done", "_limit"]},
                 exit_code={"$divisible_by": 2},
                 warp={"$not_has_keys": ["fault", "missing_field"], "$is_empty": False, "$keys_len": {"$gte": 2}},
                 snes_comparison=dict(segments=dict(red=dict(
@@ -1085,6 +1107,7 @@ for _ in range(3):
                         "$hex_prefix": "FF FE",
                         "$hex_suffix": "FF FF",
                         "$hex_slice": [1, 2, {"$hex_eq": "FE FF"}],
+                        "$hex_count": ["FF", 3],
                         "$hex_contains": "FE FF",
                         "$hex_not_contains": "DE AD",
                         "$hex_i16_be": [0, -2],
@@ -1173,6 +1196,16 @@ for _ in range(3):
                     status="guest_time_limit",
                     snes_comparison=dict(segments=dict(red=dict(channel_psnr_rgb={"$max": {"$gt": 100.0}}))),
                 )),
+                dict(name="hex-count-fail", argv=signed_argv, expect=dict(
+                    status="guest_time_limit",
+                    inspections={"$some": dict(offset=0x40, bytes={"$hex_count": ["FF", 1]})},
+                )),
+                dict(name="starts-any-fail", argv=signed_argv, expect=dict(
+                    status={"$starts_with_any": ["ok_", "done_"]},
+                )),
+                dict(name="ends-any-fail", argv=signed_argv, expect=dict(
+                    status={"$ends_with_any": ["_ok", "_done"]},
+                )),
             ])), encoding="ascii")
         sg_fail = self.invoke("--verify-suite", signed_bad, code=1)
         self.assertIn("$hex_i16_be", sg_fail["cases"][0]["errors"][0])
@@ -1193,6 +1226,9 @@ for _ in range(3):
         self.assertIn("$mean", sg_fail["cases"][15]["errors"][0])
         self.assertIn("$min", sg_fail["cases"][16]["errors"][0])
         self.assertIn("$max", sg_fail["cases"][17]["errors"][0])
+        self.assertIn("$hex_count", sg_fail["cases"][18]["errors"][0])
+        self.assertIn("$starts_with_any", sg_fail["cases"][19]["errors"][0])
+        self.assertIn("$ends_with_any", sg_fail["cases"][20]["errors"][0])
 
         # Forbid --snes-diff-dir, --snes-csv and --snes-audio-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])
