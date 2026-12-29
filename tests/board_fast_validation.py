@@ -87,7 +87,16 @@ class FastValidation(unittest.TestCase):
         compare = ["--compare-snes", ".", "--port-frames", "port.rgb"]
         diff_dir = self.root / "diffs"
         report = self.invoke(*compare, "--snes-range", "exact:0:1:1", "--snes-range", "dim:1:2:1",
-                             "--port-wav", "port.wav", "--snes-diff-dir", diff_dir)
+                             "--port-wav", "port.wav", "--snes-diff-dir", diff_dir,
+                             "--min-active-rms-ratio", "0.9", "--max-active-rms-ratio", "1.1")
+        self.assertTrue(report["thresholds"]["passed"])
+        # Tight --min-active-rms-ratio fails cleanly; min > max rejected (exit 2)
+        ar_fail = self.invoke(*compare, "--snes-range", "exact:0:1:1", "--port-wav", "port.wav",
+                              "--min-active-rms-ratio", "2.0", code=1)
+        self.assertFalse(ar_fail["thresholds"]["passed"])
+        self.assertIn("active_rms_ratio_median", ar_fail["thresholds"]["failures"][0])
+        self.invoke(*compare, "--snes-range", "exact:0:1:1", "--port-wav", "port.wav",
+                    "--min-active-rms-ratio", "2.0", "--max-active-rms-ratio", "1.0", code=2)
         self.assertEqual(report["schema_version"], "boothush.snes_comparison.v1")
         self.assertEqual(report["segments"]["exact"]["pixel_fraction_exact"], 1)
         dim = report["segments"]["dim"]
@@ -233,7 +242,12 @@ class FastValidation(unittest.TestCase):
         md_live = live_md.read_text(encoding="utf-8")
         self.assertIn("Luma Corr", md_live)
         self.assertIn("p95_diff", md_live)
-        self.assertIn("silent", md_live)
+        # Verify --snes-audio-first / --snes-audio-count on guest machine run
+        awin = self.invoke(*self.guest(52000), "--warp-idle", "--idle-labels", "labels.json",
+                           "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
+                           "--snes-audio", "--snes-audio-first", "1", "--snes-audio-count", "2", "--capture-seconds", "1")
+        self.assertEqual((awin["snes_comparison"]["audio"]["first_frame"], awin["snes_comparison"]["audio"]["frames"]), (1, 2))
+        self.assertIn("active_median", live_md.read_text(encoding="utf-8"))
         # Verify --max-audio-p95-rms-diff fails cleanly when threshold is tight
         p95_fail = self.invoke(*self.guest(40000), "--warp-idle", "--idle-labels", "labels.json",
                                "--video-fps", "60", "--compare-snes", ".", "--snes-range", "red:0:1:2",
@@ -761,7 +775,14 @@ for _ in range(3):
         self.assertGreaterEqual(sc[0]["elapsed_ms"], sc[1]["elapsed_ms"])
         md_text = md_out.read_text(encoding="utf-8")
         self.assertIn("# BootHush Verification Summary", md_text)
+        self.assertIn("p95 `", md_text)
         self.assertIn("| `mf-ok` | PASS |", md_text)
+        # Verify --junit-suite-name customizes JUnit <testsuite name="..."> and rejects misuse
+        j_custom = self.root / "custom_junit.xml"
+        self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--junit", j_custom, "--junit-suite-name", "my-custom-suite")
+        self.assertIn('name="my-custom-suite"', j_custom.read_text(encoding="utf-8"))
+        self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--junit-suite-name", "orphan", code=2)
+        self.invoke("--verify-suite", mfpath, "--list", "--junit-suite-name", "orphan", code=2)
         # Refusing to overwrite existing --summary-md and rejecting with --list
         self.invoke("--verify-suite", mfpath, "--shard", "2/2", "--summary-md", md_out, code=2)
         self.invoke("--verify-suite", mfpath, "--list", "--summary-md", self.root / "bad.md", code=2)
@@ -868,6 +889,35 @@ for _ in range(3):
         self.assertIn("$hex_bits_set", h32_fail["cases"][4]["errors"][0])
         self.assertIn("$hex_bits_clear", h32_fail["cases"][5]["errors"][0])
         self.assertIn("$count", h32_fail["cases"][6]["errors"][0])
+
+        # Verify $hex_i16_be / $hex_i16_le / $hex_i32_be / $hex_i32_le signed RAM matchers (-2 / -1)
+        signed_argv = self.guest(40000)[2:] + IDLE + [
+            "--skip-media", "--overlay", "genesis.work_ram_64k:0x40:fffeffff",
+            "--inspect-bank", "genesis.work_ram_64k:0x40:4",
+        ]
+        signed_suite = self.root / "signed_suite.json"
+        signed_suite.write_text(json.dumps(dict(
+            schema_version="boothush.verify_suite.v1",
+            cases=[dict(name="signed-ok", argv=signed_argv, expect=dict(
+                status="guest_time_limit",
+                inspections={"$some": dict(offset=0x40, bytes={
+                    "$hex_i16_be": [0, -2],
+                    "$hex_i16_le": [2, -1],
+                    "$hex_i32_be": [0, -65537],
+                    "$hex_i32_le": [0, -257],
+                })},
+            ))])), encoding="ascii")
+        sg_ok = self.invoke("--verify-suite", signed_suite)
+        self.assertEqual((sg_ok["status"], sg_ok["passed"]), ("passed", 1))
+        signed_bad = self.root / "signed_bad.json"
+        signed_bad.write_text(json.dumps(dict(
+            schema_version="boothush.verify_suite.v1",
+            cases=[dict(name="signed-fail", argv=signed_argv, expect=dict(
+                status="guest_time_limit",
+                inspections={"$some": dict(offset=0x40, bytes={"$hex_i16_be": [0, 2]})},
+            ))])), encoding="ascii")
+        sg_fail = self.invoke("--verify-suite", signed_bad, code=1)
+        self.assertIn("$hex_i16_be", sg_fail["cases"][0]["errors"][0])
 
         # Forbid --snes-diff-dir, --snes-csv and --snes-audio-csv inside headless suite workers
         matcher_cases[0]["argv"].extend(["--snes-diff-dir", "bad-diff"])

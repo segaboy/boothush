@@ -289,7 +289,7 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
             const uint64_t byte_val = static_cast<uint64_t>((hi << 4) | lo);
             auto err = mismatch(JsonValue(byte_val), rhs.as_array()[1], path + ".$hex_u8[" + std::to_string(off) + "]");
             if (!err.empty()) return err;
-        } else if (op == "$hex_u16_be" || op == "$hex_u16_le") {
+        } else if (op == "$hex_u16_be" || op == "$hex_u16_le" || op == "$hex_i16_be" || op == "$hex_i16_le") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
                 return path + ": " + op + " requires hex string actual and [byte_offset, expected_or_matcher] array";
             const int64_t off = rhs.as_array()[0].as_int();
@@ -309,10 +309,12 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 return path + ": " + op + " encountered non-hex character";
             const uint64_t b0 = static_cast<uint64_t>((n0 << 4) | n1);
             const uint64_t b1 = static_cast<uint64_t>((n2 << 4) | n3);
-            const uint64_t word = (op == "$hex_u16_be") ? ((b0 << 8) | b1) : ((b1 << 8) | b0);
-            auto err = mismatch(JsonValue(word), rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
+            const bool is_be = (op == "$hex_u16_be" || op == "$hex_i16_be");
+            const uint16_t raw = static_cast<uint16_t>(is_be ? ((b0 << 8) | b1) : ((b1 << 8) | b0));
+            const JsonValue decoded = (op[5] == 'i') ? JsonValue(int64_t(static_cast<int16_t>(raw))) : JsonValue(uint64_t(raw));
+            auto err = mismatch(decoded, rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
             if (!err.empty()) return err;
-        } else if (op == "$hex_u32_be" || op == "$hex_u32_le") {
+        } else if (op == "$hex_u32_be" || op == "$hex_u32_le" || op == "$hex_i32_be" || op == "$hex_i32_le") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 2 || !rhs.as_array()[0].is_int())
                 return path + ": " + op + " requires hex string actual and [byte_offset, expected_or_matcher] array";
             const int64_t off = rhs.as_array()[0].as_int();
@@ -332,10 +334,12 @@ inline std::string mismatch_matcher(const JsonValue &actual, const JsonValue &ex
                 if (hi < 0 || lo < 0) return path + ": " + op + " encountered non-hex character";
                 bytes[k] = static_cast<uint64_t>((hi << 4) | lo);
             }
-            const uint64_t word = (op == "$hex_u32_be")
+            const bool is_be = (op == "$hex_u32_be" || op == "$hex_i32_be");
+            const uint32_t raw = static_cast<uint32_t>(is_be
                 ? ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3])
-                : ((bytes[3] << 24) | (bytes[2] << 16) | (bytes[1] << 8) | bytes[0]);
-            auto err = mismatch(JsonValue(word), rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
+                : ((bytes[3] << 24) | (bytes[2] << 16) | (bytes[1] << 8) | bytes[0]));
+            const JsonValue decoded = (op[5] == 'i') ? JsonValue(int64_t(static_cast<int32_t>(raw))) : JsonValue(uint64_t(raw));
+            auto err = mismatch(decoded, rhs.as_array()[1], path + "." + op + "[" + std::to_string(off) + "]");
             if (!err.empty()) return err;
         } else if (op == "$hex_ascii") {
             if (!actual.is_string() || !rhs.is_array() || rhs.as_array().size() != 3 ||
@@ -591,7 +595,7 @@ inline std::string xml_escape(std::string_view s) {
     return out;
 }
 
-inline std::string format_junit_xml(const JsonValue &report) {
+inline std::string format_junit_xml(const JsonValue &report, const std::string &suite_name = "boothush.verify_suite") {
     const auto &cases = report.at("cases").as_array();
     const uint64_t total = cases.size();
     const uint64_t failures = report.at("failed").as_u64(0);
@@ -600,7 +604,7 @@ inline std::string format_junit_xml(const JsonValue &report) {
     std::ostringstream xml;
     xml << std::fixed << std::setprecision(6);
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    xml << "<testsuite name=\"boothush.verify_suite\" tests=\"" << total
+    xml << "<testsuite name=\"" << xml_escape(suite_name) << "\" tests=\"" << total
         << "\" failures=\"" << failures << "\" skipped=\"" << skipped
         << "\" time=\"" << total_sec << "\">\n";
     for (const auto &c : cases) {
@@ -638,7 +642,13 @@ inline std::string format_summary_md(const JsonValue &report) {
        << " | **Skipped**: " << report.at("skipped").as_u64(0) << "\n";
     md << "- **Elapsed**: " << report.at("elapsed_ms").as_double(0.0) << " ms";
     if (report.has("summary") && report.at("summary").is_object()) {
-        md << " (speedup `" << report.at("summary").at("speedup").as_double(1.0) << "x`)";
+        const auto &sm = report.at("summary");
+        md << " (speedup `" << sm.at("speedup").as_double(1.0) << "x`";
+        if (sm.has("mean_ms") && sm.has("p95_ms")) {
+            md << ", mean `" << sm.at("mean_ms").as_double(0.0)
+               << " ms`, p95 `" << sm.at("p95_ms").as_double(0.0) << " ms`";
+        }
+        md << ")";
     }
     md << "\n";
     if (report.has("budget") && report.at("budget").is_object()) {
@@ -719,7 +729,7 @@ inline std::string format_csv(const JsonValue &report) {
 
 inline int run(int argc, const char *const *argv) {
     static constexpr const char *kUsage =
-        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE] [--summary-md FILE] [--csv FILE]";
+        "usage: --verify-suite FILE [--jobs N] [--filter SUBSTR] [--exclude SUBSTR] [--tag TAG] [--tag-any TAG] [--exclude-tag TAG] [--only-failed REPORT.json] [--shuffle SEED] [--shard K/N] [--repeat N | --retries N [--fail-on-flaky]] [--fail-fast | --max-failures N] [--max-elapsed-ms MS] [--max-total-case-ms MS] [--case-max-ms MS] [--slowest N] [--list] [--baseline FILE [--max-slowdown R]] [--report FILE] [--junit FILE [--junit-suite-name NAME]] [--summary-md FILE] [--csv FILE]";
     if (argc < 3 || std::string_view(argv[1]) != "--verify-suite")
         throw std::invalid_argument(kUsage);
     const std::string suite_file = argv[2];
@@ -729,7 +739,7 @@ inline int run(int argc, const char *const *argv) {
     std::string filter_substr, exclude_substr, only_failed_path;
     std::vector<std::string> required_tags, any_tags, excluded_tags;
     bool fail_fast = false, fail_on_flaky = false, list_only = false;
-    std::string baseline_path, report_path, junit_path, summary_md_path, csv_path;
+    std::string baseline_path, report_path, junit_path, junit_suite_name, summary_md_path, csv_path;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--jobs" && i + 1 < argc && !jobs_override) {
@@ -851,6 +861,10 @@ inline int run(int argc, const char *const *argv) {
             junit_path = argv[++i];
             if (junit_path.empty() || std::string_view(junit_path).starts_with("--"))
                 throw std::invalid_argument("--junit requires a nonempty path");
+        } else if (arg == "--junit-suite-name" && i + 1 < argc && junit_suite_name.empty()) {
+            junit_suite_name = argv[++i];
+            if (junit_suite_name.empty() || junit_suite_name.size() > 128 || std::string_view(junit_suite_name).starts_with("--"))
+                throw std::invalid_argument("--junit-suite-name requires a nonempty name up to 128 bytes");
         } else if (arg == "--summary-md" && i + 1 < argc && summary_md_path.empty()) {
             summary_md_path = argv[++i];
             if (summary_md_path.empty() || std::string_view(summary_md_path).starts_with("--"))
@@ -872,7 +886,9 @@ inline int run(int argc, const char *const *argv) {
     if (fail_fast) max_failures = 1;
     if (max_slowdown > 0.0 && baseline_path.empty())
         throw std::invalid_argument("--max-slowdown requires --baseline");
-    if (list_only && (max_failures > 0 || repeat_override || retries_override || fail_on_flaky || budget_override || total_case_budget_override || case_budget_override || slowest_override || !junit_path.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
+    if (!junit_suite_name.empty() && junit_path.empty())
+        throw std::invalid_argument("--junit-suite-name requires --junit");
+    if (list_only && (max_failures > 0 || repeat_override || retries_override || fail_on_flaky || budget_override || total_case_budget_override || case_budget_override || slowest_override || !junit_path.empty() || !junit_suite_name.empty() || !summary_md_path.empty() || !csv_path.empty() || !baseline_path.empty()))
         throw std::invalid_argument("--list cannot be combined with --fail-fast, --max-failures, --max-elapsed-ms, --max-total-case-ms, --case-max-ms, --slowest, --repeat, --retries, --fail-on-flaky, --baseline, --junit, --summary-md or --csv");
     for (const auto &out_file : {report_path, junit_path, summary_md_path, csv_path}) {
         if (!out_file.empty()) {
@@ -1270,7 +1286,7 @@ inline int run(int argc, const char *const *argv) {
     const std::string body = json_canonical(report) + "\n";
     if (!report_path.empty() && !write_text_file(report_path, body, false, error))
         throw std::runtime_error(error);
-    if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report), false, error))
+    if (!junit_path.empty() && !write_text_file(junit_path, format_junit_xml(report, junit_suite_name.empty() ? "boothush.verify_suite" : junit_suite_name), false, error))
         throw std::runtime_error(error);
     if (!summary_md_path.empty() && !write_text_file(summary_md_path, format_summary_md(report), false, error))
         throw std::runtime_error(error);
