@@ -133,6 +133,13 @@ publication area does not reproduce CRT blanking ranges. These limits also
 apply to self-overlapping texture and destination regions. Use separate
 regions for reproducibility across hardware.
 
+Here a triangle may sample the frame that it draws to. It goes row by row
+from the top and from left to right, so a texel above or to the left in the
+same triangle already holds its new color. A game can average its picture
+with itself a few pixels away to smear it at speed. Set E6 bit 0 before
+drawing the picture, because only texels with bit 15 blend. Pixels that were
+never drawn stay zero and skip.
+
 ## Diagnostics and probes
 
 In `devices["ps1.gpu"]`, `gp0_words` includes payload and `gp1_words` counts
@@ -155,14 +162,17 @@ triangles compute one rounded-up 48-bit fractional reciprocal per triangle
 to reproduce the integer UV divisions. The guest probes check both axes
 wrapping, overlapping writes, UV half ties and maximum triangle extents.
 
-With both E6 bits clear, eight-bit indexed triangles intersect each row
-with the three inclusive or exclusive edge limits. The inner loop steps
-the same rounded UV numerators by addition. It reads the packed index,
-palette and any blend destination in raster order so overlapping VRAM
-remains live. Activity records one span per uninterrupted run of stores.
-Transparent gaps split the run. The read count includes two halfwords
-per covered sample and one extra per blended destination. A guest probe
-compares this path with the scalar four-bit path using identical texels.
+Unless E6 protects the destination, triangles with eight-bit or direct
+textures intersect each row with the three inclusive or exclusive edge
+limits. The inner loop steps the same rounded UV numerators by addition. It
+reads the texel, any palette entry and any blend destination in raster order
+so overlapping VRAM remains live. Activity records one span per
+uninterrupted run of stores. Transparent gaps split the run. The read count
+includes two halfwords per covered indexed sample, one per direct sample and
+one extra per blended destination. A guest probe compares this path with the
+scalar four-bit path using identical texels, with and without a forced mask
+bit. `test_frame_as_its_own_texture` compares a picture that is averaged with
+itself against a scalar model in Python.
 
 Opaque 8-bit polygons can use a linear texture address when a shaded
 palette is available, both texture windows are inactive and the 256-byte

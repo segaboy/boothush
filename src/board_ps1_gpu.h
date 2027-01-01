@@ -535,9 +535,10 @@ private:
     // The biased UV numerators are affine in X and Y. Multiplication by the
     // common reciprocal distributes across additions modulo 2^64. Values
     // outside coverage may wrap. Every covered sample fits exactly.
-    template<bool Track>
-    void indexed_triangle(Vertex a, Vertex b, Vertex c, int left, int right, int top, int bottom,
-                          int area, uint64_t reciprocal) {
+    // Direct pages hold 15-bit colors, the others 8-bit indices.
+    template<bool Track, bool Direct>
+    void spans_triangle(Vertex a, Vertex b, Vertex c, int left, int right, int top, int bottom,
+                        int area, uint64_t reciprocal) {
         const Edge ea(b, c), eb(c, a), ec(a, b);
         int wa = ea.at(b, left, top), wb = eb.at(c, left, top), wc = ec.at(a, left, top);
         const uint64_t du = (ea.step_x * a.u + eb.step_x * b.u + ec.step_x * c.u) * reciprocal;
@@ -548,9 +549,11 @@ private:
         const bool raw = command & 0x01000000, semi = command & 0x02000000;
         const bool dither = mode_ & 0x200;
         const auto uw = u_window_, vw = v_window_;
+        const uint16_t force = mask_ & 1 ? 0x8000 : 0;
         // The last two rows of the 4x4 dither matrix are the first
         // two rows with their halves exchanged.
-        const auto *lookup = shaded_clut(command,palette,base,dither,left,right,top,bottom,area);
+        const int *lookup = Direct ? nullptr :
+            shaded_clut(command,palette,base,dither,left,right,top,bottom,area);
         unsigned samples = 0, blends = 0, last = 0;
         const bool linear = lookup && uw.keep == 255 && vw.keep == 255 && page_x <= 1792;
         const unsigned origin = (page_y << 11) | page_x;
@@ -593,6 +596,7 @@ private:
                         ++blends;
                         if constexpr (Track) last = (std::max)(last, dst);
                     }
+                    color |= force;
                     ram[dst] = uint8_t(color);
                     ram[dst + 1] = uint8_t(color >> 8);
                 }
@@ -600,15 +604,24 @@ private:
                 continue;
             }
             for (int x = left + lo; x < left + hi; ++x, dst += 2, u += du, v += dv) {
-                // Select the byte lane directly. Texture and palette reads
-                // stay live in raster order even when the target overlaps.
-                const unsigned byte = ((page_y + vw.apply(unsigned(v >> 48))) << 11) |
-                                      ((page_x + uw.apply(unsigned(u >> 48))) & 2047);
-                const unsigned index = ram[byte];
-                const unsigned p = palette | ((base + 2 * index) & 2047);
-                const unsigned phase = dither ? ((y & 1) << 2) | ((x ^ (y & 2)) & 3) : 0;
-                const int tex = lookup ? lookup[phase*256+index] : int(ram[p] | (ram[p + 1] << 8));
-                if constexpr (Track) last = (std::max)({last, byte & ~1u, p});
+                // Texture and palette reads stay live in raster order
+                // even when the target overlaps.
+                const unsigned row = (page_y + vw.apply(unsigned(v >> 48))) << 11;
+                const unsigned column = uw.apply(unsigned(u >> 48));
+                int tex;
+                if constexpr (Direct) {
+                    const unsigned p = row | ((page_x + 2 * column) & 2047);
+                    tex = ram[p] | (ram[p + 1] << 8);
+                    if constexpr (Track) last = (std::max)(last, p);
+                } else {
+                    // Select the byte lane directly.
+                    const unsigned byte = row | ((page_x + column) & 2047);
+                    const unsigned index = ram[byte];
+                    const unsigned p = palette | ((base + 2 * index) & 2047);
+                    const unsigned phase = dither ? ((y & 1) << 2) | ((x ^ (y & 2)) & 3) : 0;
+                    tex = lookup ? lookup[phase*256+index] : int(ram[p] | (ram[p + 1] << 8));
+                    if constexpr (Track) last = (std::max)({last, byte & ~1u, p});
+                }
                 if (lookup ? tex < 0 : tex == 0) {
                     if (start < dst) mark_span(start, (dst - start) / 2);
                     start = dst + 2;
@@ -621,19 +634,22 @@ private:
                     ++blends;
                     if constexpr (Track) last = (std::max)(last, dst);
                 }
+                color |= force;
                 ram[dst] = uint8_t(color);
                 ram[dst + 1] = uint8_t(color >> 8);
             }
             if (start < dst) mark_span(start, (dst - start) / 2);
         }
-        texture_words += 2 * samples;
-        vram_reads += 2 * samples + blends;
+        // An index and its palette entry are two halfwords, a color is one.
+        constexpr unsigned fetches = Direct ? 1 : 2;
+        texture_words += fetches * samples;
+        vram_reads += fetches * samples + blends;
         if constexpr (Track) {
             // ByteFootprint stores a total and a high-water mark for reads.
             // Both index and CLUT accesses are physical halfword transfers.
             if (samples) {
                 if (linear) last = (std::max)({last, origin + (max_byte & ~1u), palette + base + 2*max_index});
-                activity_->read_bytes += 2 * (2 * samples + blends);
+                activity_->read_bytes += 2 * (fetches * samples + blends);
                 activity_->read_end = (std::max)(activity_->read_end, uint64_t(last + 2));
             }
         }
@@ -683,11 +699,17 @@ private:
         // than the minimum gap 1/area to the next integer. Products fit in
         // 64 bits since the true coordinate is at most 255.5.
         const uint64_t reciprocal = textured ? ((UINT64_C(1) << 48) + area - 1) / area : 0;
-        if (textured && (mode_ & 0x180) == 0x80 && !mask_) {
-            if (!activity_)
-                return indexed_triangle<false>(a, b, c, left, right, top, bottom, area, reciprocal);
-            if (activity_->capacity >= kVramBytes)
-                return indexed_triangle<true>(a, b, c, left, right, top, bottom, area, reciprocal);
+        // Four-bit pages and draws that respect the mask go pixel by pixel.
+        if (textured && (mode_ & 0x180) && !(mask_ & 2) && (!activity_ || activity_->capacity >= kVramBytes)) {
+            const auto draw = [&](auto track) {
+                if (mode_ & 0x100)
+                    spans_triangle<track.value, true>(a, b, c, left, right, top, bottom, area, reciprocal);
+                else
+                    spans_triangle<track.value, false>(a, b, c, left, right, top, bottom, area, reciprocal);
+            };
+            if (activity_) draw(std::true_type{});
+            else draw(std::false_type{});
+            return;
         }
         for (int y = top; y < bottom; ++y) {
             int wa = row_a, wb = row_b, wc = row_c;
