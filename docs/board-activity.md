@@ -37,6 +37,17 @@ Get-FileHash baseline/run_manifest.json, observed/run_manifest.json
 | `--long-audio` | Up to 30 seconds of 44.1 kHz stems with evidence, unchanged from the previous limit. |
 | `--extended-audio` | Up to 60 seconds of stems with evidence, including the NES APU. Increases the video sample limit from 1,200 to 1,800. Select only one audio option. |
 | `--capture-seconds N` | Set the recording capacity to 1 through 240 seconds for stems and video. Requires evidence. Choose this in place of either fixed audio option. The run still stops at the guest, tick or wall limit. |
+| `--video-from-us N` | Begin with the video samples and their panels N microseconds after power-on, so a film of a late scene needs no pictures of what comes before. Requires `--video-fps` or `--video-rgb`, lies before `--until-us` and excludes `--compare-snes`. |
+
+With `--video-from-us` the guest still runs from power-on, and every sample is the one that a
+whole recording has at that time. The manifest gives the start as `video.from_us`, and the sample
+limit counts from there. The stems begin at power-on as always, so choose a
+`--capture-seconds` that reaches the end of the scene, and let the encoder skip the beginning:
+
+```powershell
+& .\boothush.exe @run --evidence late --video-fps 30 --video-from-us 2000000 --capture-seconds 5
+ffmpeg -framerate 30 -i late/frames/frame_%04d.ppm -ss 2 -i $mix -shortest late.mp4
+```
 
 Disk usage can be substantial. At 30 samples per second a minute of panel BMPs
 alone needs about 4.12 GiB. Check the reported dropped frames, per-stem missing

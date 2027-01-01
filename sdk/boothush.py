@@ -626,7 +626,7 @@ class BootHush(CartridgeSDK):
             snes_diff_dir=None, snes_top_diffs=None, snes_diff_scale=None, snes_csv=None, snes_audio_csv=None, min_psnr=None, min_channel_psnr=None, max_channel_psnr_spread=None, min_p01_psnr=None, min_p05_psnr=None, min_p10_psnr=None, min_p25_psnr=None, min_p50_psnr=None, min_p75_psnr=None, min_p90_psnr=None, max_mae=None, max_channel_mae=None, max_channel_mae_spread=None, max_mean_rmse=None,
             max_p25_mae=None, max_p50_mae=None, max_p75_mae=None, max_p90_mae=None, max_p95_mae=None, max_p99_mae=None, min_worst_psnr=None, max_worst_mae=None, max_worst_bbox_frac=None, min_exact_frac=None, min_exact_frame_frac=None, min_q3_frac=None, min_worst_q3_frac=None, max_channel_bias=None, max_luma_diff=None, max_p50_luma_diff=None, max_p95_luma_diff=None, max_frame_luma_diff=None, max_luma_std_diff=None, max_luma_step_delta=None, min_luma_corr=None, max_video_lag=None, min_audio_corr=None,
             min_rms_ratio=None, max_rms_ratio=None, min_rms_p10_ratio=None, max_rms_p10_ratio=None, min_rms_p25_ratio=None, max_rms_p25_ratio=None, min_rms_p50_ratio=None, max_rms_p50_ratio=None, min_rms_p95_ratio=None, max_rms_p95_ratio=None, min_rms_max_ratio=None, max_rms_max_ratio=None, min_peak_ratio=None, max_peak_ratio=None, min_active_rms_ratio=None, max_active_rms_ratio=None, min_active_audio_frac=None, max_audio_mean_rms_diff=None, max_audio_p50_rms_diff=None, max_audio_p95_rms_diff=None, max_audio_max_rms_diff=None,
-            max_audio_lag=None, max_audio_clip=None, min_audio_peak=None, max_audio_peak=None, max_audio_silent_frames=None, max_audio_silence_delta=None, max_diff_frames=None, min_exact_frames=None, min_nonblack_frames=None, max_black_frame_delta=None, max_channel_err=None, min_peak_levels=None, save_file=None, single_steps=False):
+            max_audio_lag=None, max_audio_clip=None, min_audio_peak=None, max_audio_peak=None, max_audio_silent_frames=None, max_audio_silence_delta=None, max_diff_frames=None, min_exact_frames=None, min_nonblack_frames=None, max_black_frame_delta=None, max_channel_err=None, min_peak_levels=None, save_file=None, single_steps=False, video_from_us=None):
         """Run headlessly with a required tick ceiling and a wall timeout."""
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 3600000:
             raise ValueError("timeout_ms must be an integer in 1..3600000")
@@ -636,7 +636,7 @@ class BootHush(CartridgeSDK):
                 "--ticks", ticks, "--timeout-ms", timeout_ms]
         roi_val = None if snes_roi is None else (snes_roi if isinstance(snes_roi, str) else ":".join(map(str, snes_roi)))
         for flag, value in (("--until-us", until_us), ("--input", replay),
-                            ("--evidence", evidence), ("--video-fps", video_fps),
+                            ("--evidence", evidence), ("--video-fps", video_fps), ("--video-from-us", video_from_us),
                             ("--capture-seconds", capture_seconds),
                             ("--idle-labels", idle_labels), ("--video-rgb", video_rgb),
                             ("--compare-snes", compare_snes), ("--snes-roi", roi_val),

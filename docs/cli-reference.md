@@ -59,6 +59,7 @@ explains the stop reasons and capture timing.
 | `--single-steps` | Dispatch every instruction by itself. The result is the same and the run is slower. See the [operator guide](idea0002-operator-guide.md#checking-scheduling-and-video-optimizations). |
 | `--video-rgb FILE` | Write consecutive headerless RGB24 samples at the board's output dimensions. Defaults to 60 Hz. |
 | `--video-rgb-256` | Resample the `--video-rgb` stream to 256 × 224 using the comparison mapping. |
+| `--video-from-us N` | Leave out all video samples before that guest time. See [late scenes](board-activity.md#live-and-headless-use). |
 | `--compare-snes DIR` | Compare timed samples against `DIR/frames.rgb` during the run. Requires 60 Hz. |
 | `--snes-range SPEC` | Compare one named frame range. Repeat for multiple segments. |
 | `--snes-audio` | Compare the mixed audio against `DIR/audio.pcm`. Leave audio enabled. |
