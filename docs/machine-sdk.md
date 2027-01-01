@@ -121,7 +121,7 @@ Both `run` and `run_cartridge` accept these additional keyword arguments.
   every instruction by itself, for the same result in more time.
 - Set `video_rgb=path` for a raw RGB24 recording and
   `video_rgb_256=True` for 256 × 224 output. Pass `overlays=[(bank, offset, bytes_or_hex)]`,
-  `capture_seconds=N`, and `coalesce_polls=True` to customize guest runs directly from Python.
+  `capture_seconds=N`, `video_from_us=N` and `coalesce_polls=True` to customize guest runs directly from Python.
   For a live comparison, pass `compare_snes=directory`, optionally `snes_ranges=["title:0:3:60"]`,
   `snes_audio=True`, `snes_report=path`, `snes_diff_dir=dir`, `snes_csv=path`, and
   optional parity gates `min_psnr=28.0`, `max_mae=6.0`, `min_audio_corr=0.99`. Inspect `result["snes_comparison"]`

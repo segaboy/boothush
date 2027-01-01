@@ -1173,6 +1173,7 @@ public:
 
     // Optional live video frame capture (--video-fps N)
     uint32_t video_capture_fps = 0;
+    uint64_t video_from_ns = 0;  // --video-from-us: nothing is sampled before
     uint64_t next_video_capture_ns = 0;
     fs::path video_frames_dir;
     uint32_t captured_video_frames = 0;
@@ -3829,16 +3830,22 @@ public:
         return comp_rgb;
     }
 
+    // When the sample with this number is due. The first one is number 1, one period after the start of the recording.
+    uint64_t video_sample_ns(uint64_t number) const {
+        return video_from_ns + (number * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
+    }
+
     void maybe_capture_video_frame(uint64_t now_ns) {
         if (video_capture_fps == 0 ||
             (video_frames_dir.empty() && !video_rgb_out.is_open() && !snes_comparator)) return;
-        video_frames_due = mul_u64_div_floor(now_ns, video_capture_fps, 1000000000);
+        if (now_ns < video_from_ns) return;
+        video_frames_due = mul_u64_div_floor(now_ns - video_from_ns, video_capture_fps, 1000000000);
         const unsigned limit = max_video_frames_override ? max_video_frames_override
             : (recording_seconds ? recording_seconds * video_capture_fps : (extended_audio ? 1800 : 1200));
         while (captured_video_frames < video_frames_due && captured_video_frames < limit) {
             const uint32_t frame_idx = captured_video_frames++;
             const auto requested_ns = next_video_capture_ns;
-            next_video_capture_ns = ((captured_video_frames + 1ULL) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
+            next_video_capture_ns = video_sample_ns(captured_video_frames + 1ULL);
             if (snes_comparator && snes_comparator->stride > 1 && frame_idx % snes_comparator->stride != 0 &&
                 video_frames_dir.empty() && !video_rgb_out.is_open()) continue;
             auto comp_rgb = render_composited_rgb();
@@ -3892,7 +3899,7 @@ public:
             }
         }
         if (captured_video_frames == limit)
-            next_video_capture_ns = ((video_frames_due + 1) * 1000000000ULL + video_capture_fps - 1) / video_capture_fps;
+            next_video_capture_ns = video_sample_ns(video_frames_due + 1);
     }
 
     // Deterministic exact rational multi-clock execution loop.
@@ -4652,6 +4659,7 @@ static int run_custom_board(int argc, const char *const *argv) {
     uint64_t until_us = 0;
     uint32_t timeout_ms = 10000;
     uint32_t video_fps = 0;
+    uint64_t video_from_us = 0;
     bool warp_idle = false, skip_audio = false, skip_video = false, single_steps = false;
     bool rgb_256 = false, snes_audio = false;
     uint64_t snes_stride = 0, snes_top_diffs = 0, snes_diff_scale = 0, snes_audio_first = 0, snes_audio_count = 0;
@@ -5406,6 +5414,12 @@ static int run_custom_board(int argc, const char *const *argv) {
             else if (arg == "--timeout-ms") timeout_ms = static_cast<uint32_t>(parsed);
             else video_fps = static_cast<uint32_t>(parsed);
         }
+        else if (arg == "--video-from-us" && i + 1 < argc) {
+            if (video_from_us || !parse_board_number(argv[++i], video_from_us, 3600000000ULL) || !video_from_us) {
+                print_error_json("invalid_arguments", "supply --video-from-us once in 1..3600000000");
+                return 2;
+            }
+        }
         else if (arg == "--mute-audio" && i + 1 < argc) mute_audio.insert(argv[++i]);
         else if (arg == "--overlay" && i + 1 < argc) overlays.push_back(argv[++i]);
         else if (arg == "--inspect-bank" && i + 1 < argc) inspect_specs.push_back(argv[++i]);
@@ -5516,6 +5530,11 @@ static int run_custom_board(int argc, const char *const *argv) {
         print_error_json("invalid_arguments",
                          "--dashboard requires --play-window, --dashboard-bmp and --dashboard-frames are headless, "
                          "--dashboard-frames requires --video-fps, --dashboard-labels needs an activity output");
+        return 2;
+    }
+    if (video_from_us && (!video_fps || !dump_dir.empty() || (until_us && video_from_us >= until_us))) {
+        print_error_json("invalid_arguments",
+                         "--video-from-us requires --video-fps or --video-rgb, must lie before --until-us and excludes --compare-snes");
         return 2;
     }
     for (const auto &path : {activity_json, dashboard_bmp, panel_frames, rgb_path, snes_report}) {
@@ -5881,7 +5900,8 @@ static int run_custom_board(int argc, const char *const *argv) {
             machine.video_rgb_crop_256 = rgb_256;
         }
         machine.video_capture_fps = video_fps;
-        machine.next_video_capture_ns = (1000000000ULL + video_fps - 1) / video_fps;
+        machine.video_from_ns = video_from_us * 1000;
+        machine.next_video_capture_ns = machine.video_sample_ns(1);
     }
 
     BoardPlayWindow window;
@@ -6014,6 +6034,7 @@ static int run_custom_board(int argc, const char *const *argv) {
             manifest["video"]["rgb_height"] = int64_t(rgb_256 ? 224 : machine.screen_height());
         }
         manifest["video"]["capture_fps"] = static_cast<int64_t>(video_fps);
+        if (video_from_us) manifest["video"]["from_us"] = static_cast<int64_t>(video_from_us);
         manifest["video"]["captured_frames"] = static_cast<int64_t>(machine.captured_video_frames);
         manifest["video"]["dropped_frames"] = static_cast<int64_t>(machine.video_frames_due - machine.captured_video_frames);
         manifest["video"]["samples"] = std::move(machine.video_samples);

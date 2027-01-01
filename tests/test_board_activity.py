@@ -23,11 +23,13 @@ class BoardActivityTest(unittest.TestCase):
         self.root = Path(temp.name)
         # Write the same byte at 1 MiB twice, publish each time, then clear
         # it and publish again. Both the waiting loop and display stay quiet.
-        words = [0xe3a00405, 0xe3a02601, 0xe3a0102a,  # MOV R0,#0x5000000 / R2,#0x100000 / R1,#42
-                 0xe5c21000, 0xe5801008,              # STRB R1,[R2] / STR R1,[R0,#8]
-                 0xe5c21000, 0xe5801008,
-                 0xe3a01000, 0xe5c21000, 0xe5801008,
-                 0xef000000, 0xeafffffd]              # SWI / B back to SWI
+        self.load([0xe3a00405, 0xe3a02601, 0xe3a0102a,  # MOV R0,#0x5000000 / R2,#0x100000 / R1,#42
+                   0xe5c21000, 0xe5801008,              # STRB R1,[R2] / STR R1,[R0,#8]
+                   0xe5c21000, 0xe5801008,
+                   0xe3a01000, 0xe5c21000, 0xe5801008,
+                   0xef000000, 0xeafffffd])             # SWI / B back to SWI
+
+    def load(self, words):
         image = struct.pack(f"<{len(words)}I", *words)
         self.length = len(image)
         (self.root / "probe.arm").write_bytes(image)
@@ -76,6 +78,50 @@ class BoardActivityTest(unittest.TestCase):
             w, h = struct.unpack_from("<ii", data, 18)
             self.assertEqual((w, abs(h)), (width, 960))
         verify_dashboard.verify(self.root / "observed", self.root / "screen.bmp", self.root / "panels")
+
+    def test_late_video(self):
+        # A film that begins late has the last samples of a whole one, with the same times, pixels and panels.
+        # The guest fills the picture with a brighter red every 5 ms.
+        self.load([0xe3a00405, 0xe3a04407, 0xe3a02601, 0xe3a01000,  # MOV R0,#0x5000000 / R4,#0x7000000 / R2,#0x100000 / R1,#0
+                   0xe3a05408, 0xe3855001, 0xe5845004,              # GP1: 320x240
+                   0xe5840004, 0xe3a05403, 0xe5845004,              # GP1: origin (0,0), enable
+                   0xe3a068f0, 0xe3866d05,                          # MOV R6,#0xF00000 / ORR R6,R6,#0x140
+                   0xe2811008, 0xe20110ff, 0xe5c21000,              # ADD R1,R1,#8 / AND R1,R1,#255 / STRB R1,[R2]
+                   0xe3815402, 0xe5845000,                          # GP0: fill with R1, from (0,0), 320x240
+                   0xe3a05000, 0xe5845000, 0xe5846000,
+                   0xe5801008,                                      # STR R1,[R0,#8] publishes it
+                   0xe3a03901, 0xe2533001, 0x1afffffd,              # MOV R3,#0x4000 / SUBS R3,R3,#1 / BNE back to SUBS
+                   0xeafffff2])                                     # B back to ADD
+        labels = {ARM: dict(role="Moving byte", monitor=DRAM + ":0x100000:1")}
+        (self.root / "labels.json").write_text(json.dumps(labels), encoding="ascii")
+        runs = {}
+        for name, late in dict(whole=(), late=("--video-from-us", "40000")).items():
+            report = self.run_board("--video-fps", "50", "--extended-audio", "--evidence", name,
+                                    "--dashboard-labels", "labels.json", "--dashboard-frames", name + "-panels",
+                                    "--video-rgb", name + ".rgb", *late)
+            runs[name] = report, json.loads((self.root / name / "run_manifest.json").read_bytes())
+        (whole, before), (late, after) = runs["whole"], runs["late"]
+        self.assertEqual(late["inspections"], whole["inspections"])
+        before, after = before["video"], after["video"]
+        self.assertEqual((after["from_us"], after["captured_frames"], after["dropped_frames"]), (40000, 2, 0))
+        self.assertNotIn("from_us", before)
+        self.assertEqual([sample["requested_ns"] for sample in before["samples"]],
+                         [20000000, 40000000, 60000000, 80000000])
+        self.assertEqual(len({sample["sha256"] for sample in before["samples"]}), 4)
+        for number, (sample, same) in enumerate(zip(after["samples"], before["samples"][2:])):
+            self.assertEqual({**sample, "file": same["file"]}, same)
+            self.assertEqual((self.root / "late/frames" / sample["file"]).read_bytes(),
+                             (self.root / "whole/frames" / same["file"]).read_bytes())
+            self.assertEqual((self.root / f"late-panels/{number + 1:06d}.bmp").read_bytes(),
+                             (self.root / f"whole-panels/{number + 3:06d}.bmp").read_bytes())
+        self.assertFalse((self.root / "late-panels/000003.bmp").exists())
+        films = [(self.root / name).read_bytes() for name in ("whole.rgb", "late.rgb")]
+        self.assertEqual(films[1], films[0][len(films[0])//2:])
+        for wrong in (["40000"], ["0", "--video-fps", "50"], ["90000", "--video-fps", "50"],
+                      ["40000", "--video-from-us", "40000", "--video-fps", "50"]):
+            report = self.run_board("--evidence", "wrong", "--video-from-us", *wrong, expected=2)
+            self.assertEqual(report["error_code"], "invalid_arguments")
+            self.assertFalse((self.root / "wrong").exists())
 
     def test_invalid_or_existing_output(self):
         self.assertEqual(self.run_board("--gamepad", expected=2)["error_code"], "invalid_arguments")
