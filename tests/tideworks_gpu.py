@@ -333,11 +333,12 @@ class GpuTests(unittest.TestCase):
         self.assertEqual(gpu["vram_reads"] - gpu["display_reads"], 16 * 2 + 8)
         self.assertEqual(gpu["pixels_written"], 64 + 6 + 12)
 
-    def test_indexed_triangle_spans_match_scalar_coverage_and_traffic(self):
-        # Load the same image in both 4bpp and 8bpp formats. Only the
+    def test_triangle_spans_match_scalar_coverage_and_traffic(self):
+        # Load the same image in 4bpp, 8bpp and direct color. Only the
         # texture page changes. Exercise clipped, dithered draws with
-        # negative UV slopes, transparent gaps, and mixed STP entries.
-        def draw(page, track):
+        # negative UV slopes, transparent gaps, and mixed STP entries,
+        # with and without E6 forcing the mask bit.
+        def draw(page, track, force):
             arm = Guest()
             arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
             arm.write(0, 0xe3000000 | X | (Y << 10),
@@ -345,22 +346,94 @@ class GpuTests(unittest.TestCase):
                       0x02ff0000, point(0, 0), pair(32, 24),
                       0xa0000000, pair(512, 256), pair(4, 1), 0x03e0801f, 0x80000000,
                       0xa0000000, pair(640, 0), pair(1, 2), 0x01233210,
-                      0xa0000000, pair(704, 0), pair(2, 2), 0x03020100, 0x00010203)
+                      0xa0000000, pair(704, 0), pair(2, 2), 0x03020100, 0x00010203,
+                      0xa0000000, pair(768, 0), pair(4, 2), 0x03e0801f, 0x80000000, 0x00008000, 0x801f03e0,
+                      0xe6000000 | force)
             for i, cmd in enumerate((0x2c, 0x2d, 0x2e, 0x2f)):
                 y = 6 * i
                 arm.write(0, (cmd << 24) | 0x808155,
                           point(-3, y - 2), 0x40200103, point(25, y + 1), (page | (i << 5)) << 16,
                           point(7, y + 7), 3, point(36, y + 9), 0x0100)
+            # Paint whatever has no mask bit, so the picture shows it.
+            arm.write(0, 0xe6000002, 0x60ffffff, point(0, 0), pair(32, 24))
             arm.code.extend((0xe3a03405, 0xe5831008))
             return self.boot((arm.image(), Guest(worker=True).image()), activity=track)
 
-        reference, expected = draw(0x0a, True)
+        pictures = []
+        for force in (0, 1):
+            reference, expected = draw(0x0a, True, force)
+            wanted = reference["devices"]["ps1.gpu"]
+            pictures.append(expected)
+            for page, track in ((0x8b, False), (0x8b, True), (0x10c, False), (0x10c, True)):
+                with self.subTest(force=force, page=hex(page), track=track):
+                    result, rgb = draw(page, track, force)
+                    gpu, samples = dict(result["devices"]["ps1.gpu"]), 0
+                    self.assertEqual(rgb, expected)
+                    if page & 0x100:
+                        # A direct color has no palette entry to fetch.
+                        samples = wanted["vram_reads"] - gpu["vram_reads"]
+                        self.assertGreater(samples, 200)
+                        gpu["vram_reads"] += samples
+                    self.assertEqual(gpu, wanted)
+                    if track:
+                        bank, other = (dict(r["activity"]["banks"][VRAM]) for r in (result, reference))
+                        bank["reads"] += samples
+                        if samples:  # Its last halfword is the texture's, not the palette's.
+                            self.assertEqual(bank.pop("read_end_exclusive"), video_address(X+320, Y+239))
+                            other.pop("read_end_exclusive")
+                        self.assertEqual(bank, other)
+        self.assertNotEqual(*pictures)
+
+    def test_frame_as_its_own_texture(self):
+        # Smear a marked picture by averaging it with itself a few pixels
+        # away, as a racing game does at speed. Each quad reads what the
+        # rows above and the pixels to the left have just become. The
+        # reference is a scalar model in Python.
+        frame = {}
+        box = [(x, y, 24 + 3*(x % 5), 10 + y % 7, (37*x + 91*y) * 0x10305 & 0xffffff)
+               for y in range(0, 60, 15) for x in range(0, 100, 25)]
+        quads = ((0, 0, 64, 32, 3, 2), (64, 0, 110, 32, -3, 2), (0, 32, 64, 70, 2, -3), (64, 32, 110, 70, -5, -4))
+
+        def triangle(corners):
+            (ax, ay, *_), (bx, by, *_), (cx, cy, *_) = corners
+            area = (ay - by)*(cx - ax) + (bx - ax)*(cy - ay)
+            if area < 0:
+                return triangle((corners[0], corners[2], corners[1]))
+            edges = []
+            for (px, py, *_), (qx, qy, *_) in ((corners[1], corners[2]), (corners[2], corners[0]), (corners[0], corners[1])):
+                edges.append((px, py, py - qy, qx - px))
+            for y in range(min(ay, by, cy), max(ay, by, cy)):
+                for x in range(min(ax, bx, cx), max(ax, bx, cx)):
+                    w = [(x-px)*dx + (y-py)*dy for px, py, dx, dy in edges]
+                    if any(v < 0 or not v and not (dx > 0 or not dx and dy > 0) for v, (_, _, dx, dy) in zip(w, edges)):
+                        continue
+                    u, v = ((sum(a*c[i] for a, c in zip(w, corners)) + area//2)//area for i in (2, 3))
+                    front, back = frame.get((u, v), 0), frame.get((x, y), 0)
+                    if front:
+                        frame[x, y] = 0x8000 | sum(((front >> s & 31) + (back >> s & 31) >> 1) << s for s in (0, 5, 10))
+
+        arm = Guest()
+        arm.write(4, 0, 0x08000001, 0x05000000 | X | (Y << 10), 0x03000000)
+        arm.write(0, 0xe3000000, 0xe407ffff, 0x02000000, 0, pair(480, 256), 0xe6000001)
+        for x, y, w, h, color in box:
+            arm.write(0, 0x60000000 | color, point(x, y), pair(w, h))
+            for py in range(y, y + h):
+                for px in range(x, x + w):
+                    frame[X+px, Y+py] = 0x8000 | color >> 3 & 31 | color >> 6 & 0x3e0 | color >> 9 & 0x7c00
+        for x0, y0, x1, y1, dx, dy in quads:
+            corners = [(X+x, Y+y, X+x+dx if x else X, Y+y+dy if y else Y) for y in (y0, y1) for x in (x0, x1)]
+            words = [0x2f000000]
+            for i, (x, y, u, v) in enumerate(corners):
+                words += pair(x, y), u | v << 8 | (0x100 << 16 if i == 1 else 0)
+            arm.write(0, *words)
+            triangle(corners[:3])
+            triangle(corners[1:])
+        arm.code.extend((0xe3a03405, 0xe5831008))
+        expected = bytes(c << 3 | c >> 2 for y in range(240) for x in range(320)
+                         for c in (frame.get((X+x, Y+y), 0) >> s & 31 for s in (0, 5, 10)))
         for track in (False, True):
-            result, rgb = draw(0x8b, track)
+            result, rgb = self.boot((arm.image(), Guest(worker=True).image()), activity=track)
             self.assertEqual(rgb, expected)
-            self.assertEqual(result["devices"]["ps1.gpu"], reference["devices"]["ps1.gpu"])
-            if track:
-                self.assertEqual(result["activity"]["banks"][VRAM], reference["activity"]["banks"][VRAM])
 
     def test_shaded_palette_reuse_matches_uncached_4bpp(self):
         # Large indexed draws use a cached modulation table. Replace its
